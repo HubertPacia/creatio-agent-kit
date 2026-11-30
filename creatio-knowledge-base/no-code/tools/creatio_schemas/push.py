@@ -31,16 +31,6 @@ def _schemas(package: Path, manager: str):
             yield descriptor.parent
 
 
-def _needs_publish(package: Path) -> str | None:
-    """The reason to compile the configuration after the push (a script or user task), or None; objects and timer starts need none (P-2.26, P-2.27)."""
-    for schema in _schemas(package, "ProcessSchemaManager"):
-        text = (schema / "metadata.json").read_text(encoding="utf-8-sig")
-        for kind, reason in (("ProcessSchemaScriptTask", "script task"), ("ProcessSchemaUserTask", "user task")):
-            if kind in text:
-                return f"{reason} {schema.name}"
-    return None
-
-
 def _git(package: Path, args: list[str], allow_not_repo: bool = False) -> str | None:
     """Run a read-only git command in the package's repository."""
     try:
@@ -582,14 +572,6 @@ COMPILE_HISTORY_SQL = ('select "ProjectName" "project", "CreatedOn"::text "at", 
 COMPILE_END = "Terrasoft.Configuration.ODataEntities.csproj"
 
 
-class PublishError(RuntimeError):
-    """A failed compile-configuration: the whole message chain, and whether a schema of the package is named in it."""
-
-    def __init__(self, text: str, verdict: str):
-        super().__init__(text)
-        self.text, self.verdict = text, verdict
-
-
 def resolve_task(task: Path | str | None, tasks: Path | str | None = None, project: Path | str | None = None) -> Path | None:
     """The task folder: an absolute `task`, or a relative one that exists from here, as it is; otherwise its name under
     `tasks`, else under the project's `paths.tasks` (relative to project.json) - so the push log and the ownership check
@@ -975,36 +957,6 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             raise RuntimeError("; ".join(new))
         return "ok"
 
-    def publish():
-        reason = _needs_publish(package)
-        if not reason:
-            return "not needed"
-        if not dry_run:
-            log(f"publish: needed ({reason})")
-            log("publish: started")
-        began = time.monotonic()
-        try:
-            while True:
-                try:
-                    output = command(["compile-configuration", "-e", env])
-                    break
-                except RuntimeError as exc:  # gap 69: the install's own build still runs right after push-pkg (as compile_package waits)
-                    waited = int(time.monotonic() - began)
-                    if not (COMPILER_BUSY.search(str(exc)) and waited < COMPILE_WAIT_S):
-                        raise
-                    log(f"  ... another compilation is in progress: retry in {COMPILE_POLL_S} s ({waited} s waited)")
-                    time.sleep(COMPILE_POLL_S)
-        except RuntimeError as exc:
-            from .runs import trim_error
-            text = trim_error(str(exc))
-            ours = sorted(d.parent.name for d in package.glob("Schemas/*/descriptor.json")
-                          if re.search(rf"(?<!\w){re.escape(d.parent.name)}(?!\w)", text))
-            raise PublishError(text, "pushed schemas among the failed: " + ", ".join(ours) if ours
-                               else "no schema of this package is named in the error") from exc
-        if output.strip():
-            log(f"  {output.strip().splitlines()[-1]}")
-        return "dry run" if dry_run else "ok"
-
     def scripts():
         names = script_processes(package)
         if not names:
@@ -1063,22 +1015,17 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     steps = (("drift", drift), ("package schemas", package_schemas), *((("build", build_step),) if build else ()), ("stale bin", bin_age), ("bindings", bindings), ("dependencies", dependencies),
              ("foreign files", foreign_files), ("sql dates", sql_dates), ("process dates", process_dates),
              ("clear IsChanged", clear), ("push-pkg", install), ("script compile", scripts), ("compilation log", compilation),
-             ("compile-package", compile_package), ("baseline", check_baseline), ("publish", publish))
+             ("compile-package", compile_package), ("baseline", check_baseline))  # S52: no compile-configuration - push-pkg's own build and compile-package are the whole compile
     def after_push(name):  # the install has landed: the failure line says what state the site is in
         if name not in [n for n, _ in steps][[n for n, _ in steps].index("push-pkg") + 1:]:
             return ""
-        todo = f"run clio compile-configuration -e {env} and push.py verify {pkg_name}" if name == "script compile" else "run the push again"
+        todo = f"read clio last-compilation-log -e {env} and run push.py verify {pkg_name}" if name == "script compile" else "run the push again"
         return f"; the package is on the site (push-pkg ok): {todo}"
 
     ran = 0
     for name, step in steps:
         try:
             result = step()
-        except PublishError as exc:  # the whole error: the cut one hid which schema failed
-            log(f"{name}: FAILED {exc.text}")
-            log(f"{name}: {exc.verdict}")
-            log(f"push FAILED at {name}" + after_push(name))
-            return 1
         except (RuntimeError, OSError, ValueError, KeyError) as exc:
             log(f"{name}: FAILED {str(exc)[:200]}")
             if len(str(exc)) > 200:

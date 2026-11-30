@@ -32,8 +32,9 @@ def test_dry_run_uses_the_library_without_starting_processes():
              patch.object(push_module.subprocess, "run", side_effect=AssertionError("dry run started a process")):
             output = server.push_package(str(pkg), "dev", dry_run=True)
         assert not fake.calls
-        for cmd in ("execute-sql-script", "push-pkg", "last-compilation-log", "compile-configuration"):
+        for cmd in ("execute-sql-script", "push-pkg", "last-compilation-log"):
             assert "clio " + cmd in output, output
+        assert "compile-configuration" not in output, output
         assert output.endswith("exit code 0"), output
 
 
@@ -147,7 +148,7 @@ def test_the_push_answer_is_the_summary_with_a_details_file():
             output = server.push_package(str(pkg), "dev", task=str(task), skip_drift=True, skip_sql_dates=True)
         lines = output.splitlines()
         assert lines[-1] == "exit code 0" and not any(line.startswith("  ") for line in lines), output
-        assert "script compile: ok (0 compiled, 1 not checked)" in lines and "publish: ok" in lines
+        assert "script compile: ok (0 compiled, 1 not checked)" in lines and not any(line.startswith("publish") for line in lines)
         details = Path(next(line for line in lines if line.startswith("details: "))[len("details: "):])
         assert details.parent == task and "  process UsrProcess: script compile not checked (no binaries)" in details.read_text(encoding="utf-8")
 

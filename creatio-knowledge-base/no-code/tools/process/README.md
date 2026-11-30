@@ -337,7 +337,9 @@ has a compiled model, and the push's build does not publish it. `clio compile-co
 add-data processes run straight after `push-pkg`: a new process whose only task is Add data, pushed
 with a bare `clio push-pkg` and no compile, completed and wrote its row on 8.2.3 (S40-T05, P-1.12).
 An earlier note here counted add / modify data among the processes that need the publish; for
-add data that does not hold on 8.2.3. Modify data alone was not re-checked.
+add data that does not hold on 8.2.3. Modify data alone was not re-checked. On 8.3.2 an assembly
+package needs no `compile-configuration` at all: `push.py` (push-pkg, then `compile-package`) left a
+script-task process that ran clean at once (P-2.28); the trap stands for 8.2.3 and non-assembly packages.
 
 ## Keep the schema UId
 

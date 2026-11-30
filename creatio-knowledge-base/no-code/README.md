@@ -149,8 +149,8 @@ lines with a `... N more` tail.
 ## Push
 
 [tools/push/](tools/push/README.md) installs a package in one command (`push.py`): `IsChanged`
-cleared, `clio push-pkg`, the compilation log read, `compile-configuration` when the package has a
-process with a script or a user task, then the probes of the changed items; `--dry-run` shows the
+cleared, `clio push-pkg`, the compilation log read, `compile-package` for an assembly package (never
+`compile-configuration`), then the probes of the changed items; `--dry-run` shows the
 plan, and the files of other active tasks of the loop are checked before anything is pushed. The MCP
 tool is `push_package`.
 

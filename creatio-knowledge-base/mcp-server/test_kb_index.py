@@ -146,7 +146,12 @@ def test_every_tool_has_a_home():
     readme = (here.parent.parent / "README.md").read_text(encoding="utf-8")
     at = readme.lower().find("the human's tools")
     operator = readme[at:].split("\n\n", 1)[0] if at >= 0 else ""  # that paragraph only, not the rest of the README
-    homeless = [n for n in names if not re.search(rf"`{n}[`(]", skills) and not re.search(rf"`{n}[`(]", operator)]
+    from families import FAMILIES
+    family_of = {t: f for f, acts in FAMILIES.items() for t in acts.values()}
+
+    def home(n):  # a folded tool is named by its family since S52-T09: `recipe("get", <id>)` is get_recipe's home
+        return any(re.search(rf"`{m}[`(]", skills) or re.search(rf"`{m}[`(]", operator) for m in {n, family_of.get(n, n)})
+    homeless = [n for n in names if not home(n)]
     assert len(names) > 60 and not homeless, f"tools named in no skill and not in the README operator paragraph: {', '.join(homeless)}"
 
 

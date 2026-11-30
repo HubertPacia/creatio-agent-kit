@@ -793,7 +793,7 @@ def test_layout_folds_insert_merge_and_move_of_every_layer_into_the_grid():
             "  UsrName  row 1 col 1 span 1x1  (placed last in UsrPkg)", "  UsrNote  row 2 col 1 span 2x1  (placed last in UsrRepl)",
             "  UsrDate  row 3 col 2 span 1x1  (placed last in UsrRepl)"], out.getvalue()
     finally:
-        shutil.rmtree(pkg.parent.parent, ignore_errors=True)
+        shutil.rmtree(pkg.parent, ignore_errors=True)  # the mkdtemp folder; its parent is the temp root
 
 
 def test_the_new_schema_is_stamped_with_the_projects_platform_version():

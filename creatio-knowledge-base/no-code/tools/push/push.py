@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Push a package to an environment: clear IsChanged, push-pkg, check compilation, publish, probe.
+Push a package to an environment: clear IsChanged, push-pkg, check compilation, compile-package, probe.
 
     python push.py <package> -e <environment>          push and check
     python push.py <package> -e <environment> --probe  also run probes

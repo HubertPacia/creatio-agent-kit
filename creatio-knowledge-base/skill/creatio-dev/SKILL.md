@@ -59,9 +59,9 @@ change.
    asking before every compile (`project.json` is the consent), the browser-first verification preference and
    `page-smoke` in place of the tester's tiers, OData as a last resort (the backend tier is OData by design).
 3. **Push.** `python no-code/tools/push/push.py <package> -e <clioName> --probe` does the whole sequence: clears
-   the modified flag, `push-pkg`, reads the compilation log, runs `compile-configuration` when a process has a
-   script or user task (otherwise the engine answers "Publish the process before starting it"), probes objects
-   and SQL scripts (a package with processes may need `env/site.py restart`); a push that stops after `push-pkg: ok` has landed: its failure line says to run `compile-configuration` and `push.py verify`, not to push again. `--dry-run` prints the commands; an empty `DependsOn` UId is filled by `push/push.py deps <pkg> -e <env> [--add <Package>]`. Then `probe` of anything else the plan lists (rules with values).
+   the modified flag, `push-pkg`, reads the compilation log, runs `compile-package` for an assembly package (never
+   `compile-configuration`: the site's own build at push-pkg and the package build are the whole compile), probes objects
+   and SQL scripts (a package with processes may need `env/site.py restart`); a push that stops after `push-pkg: ok` has landed: its failure line says to read the compilation log and run `push.py verify`, not to push again. `--dry-run` prints the commands; an empty `DependsOn` UId is filled by `push/push.py deps <pkg> -e <env> [--add <Package>]`. Then `probe` of anything else the plan lists (rules with values).
    `page_audit` over a page before its push and `precommit_check` over the package before every push find what the push would only report later.
    A user made for a case (`manage-user`) gets its password from an environment variable named in `--password-env`: the password is never written into a case, a report, a card or a command line.
 4. **Done.** Report to the author: what was built (the artifacts table with what was really built by which tool, or by

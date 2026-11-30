@@ -666,8 +666,8 @@ def push_package(package: str, env: str, probe: bool = False, dry_run: bool = Fa
     """
     Install a package with the push CLI's checks around it: drift (schemas modified on the site after the package's last
     commit), dropped dependencies, task ownership (`project` + `task`, or `tasks`), SQL dates, IsChanged cleared, push-pkg,
-    the compilation (an assembly package through compile-package; compile-configuration only for processes with script
-    or user tasks, minutes). `probe` also checks objects and SQL scripts; `dry_run` prints the commands and sends nothing.
+    the compilation (the log of push-pkg's own build, then compile-package for an assembly package; never
+    compile-configuration). `probe` also checks objects and SQL scripts; `dry_run` prints the commands and sends nothing.
     `force`, `baseline` and the `skip_*` flags are the CLI's. The answer is one line per step and `details: <file>`; it
     stops when the install would delete a schema the site or git HEAD has, or would overwrite a force-update binding
     value the site holds otherwise. `allow_removed` ("UsrOrder,UsrShipment"): the schemas a merge took out of this package

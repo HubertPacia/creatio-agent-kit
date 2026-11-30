@@ -227,13 +227,20 @@ the DSL `check-process`.
 **P-2.26 A new object's OData endpoint needs no `compile-configuration` on 8.3.2; it is 404 for under a minute after `push-pkg` and then 200:** two packages
 pushed with a new object each (517 s and 448 s, `publish: not needed`): `GET /0/odata/<Entity>?$top=1` answered 200 at 15 s after the first push
 ended, and 404 at 13-34 s and 200 at 46 s after the second. Nothing was compiled or restarted. The 13-minute 404 of S49-T03 is not reproduced
-(wait up to a minute and retry before blaming the push; P-2.16 is the 8.2.3 twin). 8.3.2, run (S50-T01). used by: `push.py` (`_needs_publish`
-keeps script and user tasks only).
+(wait up to a minute and retry before blaming the push; P-2.16 is the 8.2.3 twin). 8.3.2, run (S50-T01). used by: `push.py` (no
+`compile-configuration` step at all since S52).
 
 **P-2.27 A timer-start process (`ProcessSchemaStartTimerEvent`, CRON) is armed by `push-pkg` alone:** with no script task, no user task and no
 `compile-configuration`, `qrtz_triggers` held the CRON trigger `WAITING` (`0 0 0 1 1 ? *`) right after the push; `fire_timer` (delay 20) moved
 it, the run `Completed` 50 s after the due time, and the trigger went back to its yearly date. 8.3.2, run (S50-T01). used by: `push.py`
-(`_needs_publish` has no timer branch).
+(no `compile-configuration` step at all since S52).
+
+**P-2.28 A script-task process in an assembly package runs after `push-pkg` and `compile-package`, with no `compile-configuration`:**
+a process with one script task setting an Out parameter, pushed by `push.py` (push-pkg, the compilation log, `compile-package`; 623 s, nothing
+else), answered `ProcessEngineService.svc/RunProcess` with `processStatus 2` and the parameter's value, and `<Name>/Execute?ResultParameterName=`
+with the same value - no "Publish the process before starting it" (the 8.2.3 trap of the process README; a non-assembly package is not
+re-checked). `clio call-service` 8.1.0.158 reports both answers as failed by its own reader; a logged-in HTTP call sees 200. 8.3.2, run
+(S52-T10). used by: `push.py` (the publish step removed).
 
 **P-2.19 `push-pkg` ignores a changed `DependsOn` while the package descriptor's `ModifiedOnUtc` is unchanged** (the
 `SysPackageDependency` rows stay as they were); with a new date they follow. A client schema whose descriptor date did not

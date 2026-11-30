@@ -89,7 +89,7 @@ def add_process(pkg):
     proc.save()
 
 
-def test_sequence_and_publish():
+def test_sequence_has_no_compile_configuration():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
         add_process(pkg)
@@ -101,9 +101,8 @@ def test_sequence_and_publish():
             (["push-pkg", "UsrPkg", "-e", "dev"], pkg.parent),
             (["sql-rows", fake.calls[6][0][1]], None),
             (["last-compilation-log", "-e", "dev"], None),
-            (["compile-configuration", "-e", "dev"], None),
-        ]
-        assert "publish: started" in logs
+        ]  # a script task process: no compile-configuration (S52), the push's own build and compile-package are the compile
+        assert not any(line.startswith("publish") for line in logs)
         assert '"SysSchemaSource"' in fake.calls[6][0][1] and "'UsrProcess.cs'" in fake.calls[6][0][1]
         assert "  process UsrProcess: script compile not checked (no binaries)" in logs
         assert "script compile: ok (0 compiled, 1 not checked)" in logs
@@ -135,7 +134,7 @@ def test_clear_isChanged_retries_once_on_a_web_timeout():
         assert logs[-1] == "push FAILED at clear IsChanged"
 
 
-def test_publish_on_process_fixture_copy():
+def test_process_fixture_copy_ends_with_compile_package():
     fixtures = HERE.parent.parent / "process" / "tests" / "fixtures"
     source = next(p for p in fixtures.iterdir() if (p / "descriptor.json").is_file())
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,7 +143,7 @@ def test_publish_on_process_fixture_copy():
         add_process(pkg)
         fake = FakeClio()
         assert push(pkg, "dev", fake, log=lambda line: None) == 0
-        assert fake.calls[-1][0] == ["compile-configuration", "-e", "dev"]
+        assert fake.calls[-1][0][0] == "compile-package", fake.calls[-1]  # an assembly package; nothing after it
 
 
 def test_compilation_failure_stops():
@@ -157,18 +156,18 @@ def test_compilation_failure_stops():
         assert any("FAILED" in line and "Errors: 2" in line for line in logs)
 
 
-def test_missing_summary_and_no_publish():
+def test_missing_summary_stops():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, log=logs.append) == 0
-        assert len(fake.calls) == 7 and "publish: not needed" in logs
+        assert len(fake.calls) == 7
         fake, logs = FakeClio(summary="unexpected"), []
         assert push(pkg, "dev", fake, log=logs.append) == 1
         assert any("summary not found" in line for line in logs)
 
 
-def test_publish_reason_is_logged_and_objects_and_timer_starts_need_none():
+def test_objects_timer_starts_and_script_tasks_push_without_compile_configuration():
     with tempfile.TemporaryDirectory() as tmp:  # P-2.26, P-2.27: a new object and a timer-only process are live without the compile
         pkg = package(Path(tmp))
         entity = pkg / "Schemas" / "UsrOrder"
@@ -181,11 +180,11 @@ def test_publish_reason_is_logged_and_objects_and_timer_starts_need_none():
         fake, logs = FakeClio(), []
         fake.site_schemas = []  # the object is new on the site
         assert push(pkg, "dev", fake, log=logs.append) == 0
-        assert "publish: not needed" in logs and not any(line.startswith("publish: needed") for line in logs)
-        add_process(pkg)
+        assert not any(a[0] == "compile-configuration" for a, _ in fake.calls) and not any(line.startswith("publish") for line in logs)
+        add_process(pkg)  # a script task: the same (S52)
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, log=logs.append) == 0
-        assert "publish: needed (script task UsrProcess)" in logs and "publish: started" in logs
+        assert not any(a[0] == "compile-configuration" for a, _ in fake.calls) and not any(line.startswith("publish") for line in logs)
 
 
 def test_dry_run_and_non_process_metadata():
@@ -197,19 +196,19 @@ def test_dry_run_and_non_process_metadata():
         (entity / "metadata.json").write_text("ProcessSchemaScriptTask")
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, dry_run=True, log=logs.append) == 0
-        assert "publish: not needed" in logs
         add_process(pkg)
         logs.clear()
         assert push(pkg, "dev", fake, dry_run=True, log=logs.append) == 0
         assert not fake.calls
-        for cmd in ("execute-sql-script", "push-pkg", "last-compilation-log", "compile-configuration"):
+        for cmd in ("execute-sql-script", "push-pkg", "last-compilation-log"):
             assert any("clio " + cmd in line and "-e dev" in line for line in logs)
+        assert not any("compile-configuration" in line for line in logs)
         for table in TABLES:
             assert any(table in line for line in logs)
-        sent = ("drift", "dependencies", "clear IsChanged", "push-pkg", "compilation log", "publish")
+        sent = ("drift", "dependencies", "clear IsChanged", "push-pkg", "compilation log")
         steps = [line for line in logs if line.split(":")[0] in sent]
-        assert len(steps) == len(sent) and all(line.endswith("dry run") for line in steps if not line.startswith("publish"))
-        assert logs[-1] == "dry run of UsrPkg -> dev: 13 of 15 steps would run, nothing sent" and not any("pushed" in line for line in logs)  # foreign files and baseline are skipped, not counted
+        assert len(steps) == len(sent) and all(line.endswith("dry run") for line in steps)
+        assert logs[-1] == "dry run of UsrPkg -> dev: 12 of 14 steps would run, nothing sent" and not any("pushed" in line for line in logs)  # foreign files and baseline are skipped, not counted
 
 
 def test_clio_run_and_sql_errors():
@@ -1327,28 +1326,6 @@ def test_a_stale_bin_dll_stops_an_assembly_package():
         assert "stale bin: n/a (not an assembly package)" in logs, logs
 
 
-def test_a_publish_error_is_printed_whole_and_names_the_pushed_schema():
-    long = ("Terrasoft.Common.InvalidObjectStateException: compilation failed\n   at Terrasoft.Core.Configuration.Build()\n"
-            "---> System.Exception: " + "x" * 300 + " in UsrProcess\n   at Terrasoft.Core.Process.Compile()\n")
-
-    class Failing(FakeClio):
-        def run(self, args, cwd=None):
-            if args[0] == "compile-configuration":
-                self.calls.append((args, cwd))
-                raise RuntimeError(f"clio exited 1: {long}")
-            return super().run(args, cwd)
-
-    with tempfile.TemporaryDirectory() as tmp:
-        pkg = package(Path(tmp))
-        add_process(pkg)
-        logs = []
-        with patch("creatio_schemas.push._git", return_value=None):
-            assert push(pkg, "dev", Failing(), log=logs.append, skip_drift=True, skip_sql_dates=True) == 1
-        failed = next(line for line in logs if line.startswith("publish: FAILED"))
-        assert "x" * 300 + " in UsrProcess" in failed and "   at " not in failed, failed
-        assert "publish: pushed schemas among the failed: UsrProcess" in logs and logs[-1].startswith("push FAILED at publish; the package is on the site")
-
-
 def test_with_details_the_answer_is_the_summary_and_the_file_has_everything():
     from creatio_schemas.push import details_path
     with tempfile.TemporaryDirectory() as tmp:
@@ -1358,9 +1335,9 @@ def test_with_details_the_answer_is_the_summary_and_the_file_has_everything():
         with patch("creatio_schemas.push._git", return_value=None):
             assert push(pkg, "dev", FakeClio(), log=logs.append, skip_drift=True, skip_sql_dates=True, details=details) == 0
         assert not any(line.startswith("  ") for line in logs) and logs[-1] == f"details: {details}"
-        assert {"script compile: ok (0 compiled, 1 not checked)", "publish: ok", "package schemas: ok"} <= set(logs), logs
+        assert {"script compile: ok (0 compiled, 1 not checked)", "package schemas: ok"} <= set(logs), logs
         text = details.read_text(encoding="utf-8")
-        assert "  process UsrProcess: script compile not checked (no binaries)" in text and "publish: ok" in text
+        assert "  process UsrProcess: script compile not checked (no binaries)" in text
         assert details_path(pkg, Path(tmp) / "task").parent == Path(tmp) / "task" and details_path(pkg).name.startswith("push-UsrPkg-")
 
 
@@ -1785,7 +1762,7 @@ def test_a_failure_after_push_pkg_says_the_package_is_on_the_site():
             logs = []
             assert push(pkg, "dev", FakeClio(), log=logs.append, bin_dir=Path("C:/bin")) == 1
             assert logs[-1] == ("push FAILED at script compile; the package is on the site (push-pkg ok): "
-                                "run clio compile-configuration -e dev and push.py verify UsrPkg")
+                                "read clio last-compilation-log -e dev and run push.py verify UsrPkg")
         logs = []
         assert push(pkg, "dev", FakeClio(summary="Done. Errors: 1\nfoo.cs(1,1): error CS0103: x"), log=logs.append) == 1
         assert logs[-1].startswith("push FAILED at") and logs[-1].endswith(": run the push again"), logs[-1]

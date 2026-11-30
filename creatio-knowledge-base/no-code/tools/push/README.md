@@ -49,7 +49,7 @@ and `push-pkg` skips them; `SysLocalizableValue.IsChanged` is cleared too, for t
 a schema made in the designer kept its strings `IsChanged=true` and push-pkg did not overwrite its Caption), and the step says
 `ok (SysSchema, SysPackageSchemaData, SysPackageSqlScript, SysLocalizableValue of the package's schemas)`.
 
-The publish step (`compile-configuration`) runs only for a process with a script or user task and says why (`publish: needed (script task UsrProcess)`); otherwise `publish: not needed`. A new object (P-2.26: its OData answered 200 within a minute of the push, no compile) and a timer start (P-2.27: the CRON trigger was armed by `push-pkg` alone) need no compile on 8.3.2.
+The push never runs `compile-configuration` (S52): `push-pkg` runs the site's own build (the compilation-log step reads it) and `compile-package` builds an assembly package - a full configuration build rebuilt nothing the push had changed and took up to 30 minutes on a big project. The publish step that ran it for a process with a script or user task is gone; a new object (P-2.26: its OData answered 200 within a minute of the push, no compile) and a timer start (P-2.27: the CRON trigger was armed by `push-pkg` alone) never needed it on 8.3.2.
 
 **How the compile verdict is read** (S48-T01). A clio with `--wait` (8.1.0.158): `compile-package` exits 0 on a good build;
 a non-zero exit is a failure, with two exceptions. `another compilation is in progress` (P-9.9: the install's own build still
@@ -183,8 +183,8 @@ A class of another package the local binaries do not have is a false `CS0103` / 
 `Terrasoft.WebApp/bin` then.
 
 `push.py` does them all in order, stopping at the first failure. A failure after `push-pkg` says the package is on
-the site: `push FAILED at script compile; the package is on the site (push-pkg ok): run clio compile-configuration -e <env>
-and push.py verify <Package>` (the later steps: `run the push again`).
+the site: `push FAILED at script compile; the package is on the site (push-pkg ok): read clio last-compilation-log -e <env>
+and run push.py verify <Package>` (the later steps: `run the push again`).
 Also available as the MCP tool `push_package`, with the same v2 safety options.
 
 ```bash
@@ -212,9 +212,7 @@ A database error (a SQLSTATE line from clio, which exits 0) fails the step: a dr
 does not pass.
 
 Output: one line per step, then a summary line with timing or the failed step. A failed step prints 200 characters of its error and the
-details file the whole text (clio's output is not cut); a failed publish prints the whole error
-(the message chain without the stack frames) and `publish: pushed schemas among the failed: <names>` or `publish: no
-schema of this package is named in the error`. The MCP tool answers the summary only - the step lines and `details:
+details file the whole text (clio's output is not cut). The MCP tool answers the summary only - the step lines and `details:
 <file>`, the whole log (in the task folder when `task` is given, else the temp folder). A dry run performs
 no subprocess calls or writes, reads `dry run` on every step that would have run, and ends with
 `dry run of <pkg> -> <env>: N steps, nothing sent`.

@@ -74,7 +74,7 @@ def test_a_spec_may_state_its_conditions_in_the_shared_grammar():
         text = rs.describe()
         assert "when UsrNumber > 100 and UsrIsActive is null" in text
     finally:
-        shutil.rmtree(tmp.parent, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)  # the mkdtemp folder; its parent is the temp root
 
 
 def test_build_entity_rules_and_edit_them():
