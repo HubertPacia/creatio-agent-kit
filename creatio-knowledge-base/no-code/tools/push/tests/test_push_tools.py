@@ -1768,6 +1768,79 @@ def test_a_failure_after_push_pkg_says_the_package_is_on_the_site():
         assert logs[-1].startswith("push FAILED at") and logs[-1].endswith(": run the push again"), logs[-1]
 
 
+def test_ownership_modes_repo_designer_shared_and_the_drift_line():
+    import hashlib
+    from datetime import datetime, timezone
+    md5 = lambda b: hashlib.md5(b).hexdigest()  # noqa: E731
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = package(root)
+        page = pkg / "Schemas" / "UsrOrderPage"
+        page.mkdir(parents=True)
+        (page / "metadata.json").write_bytes(b'{"MetaData": {}}\r\n')
+        (page / "UsrOrderPage.js").write_bytes(b"define('UsrOrderPage', [], function() {});\r\n")
+        wc_ms = int(datetime(2026, 11, 24, 7, 0, tzinfo=timezone.utc).timestamp()) * 1000
+        (page / "descriptor.json").write_bytes(b'{"Descriptor": {"ModifiedOnUtc": "\\/Date(%d)\\/"}}\r\n' % wc_ms)
+        row = {"Name": "UsrOrderPage", "modifiedOn": "2026-11-26 10:12:33.1", "modifiedBy": "Supervisor", "isChanged": "true",
+               "meta": md5(b"site meta"), "content": md5(b"site body")}
+        project = root / "project.json"
+
+        def run(mode, rows=(row,), **options):
+            project.write_text(json.dumps({"ownership": {"designer": ["Custom", "UsrApp_*"], "shared": ["UsrSales"], "repo": ["UsrModel"],
+                                                         mode: ["UsrPkg"]}}), encoding="utf-8")
+            fake, logs = FakeClio(), []
+            fake.rows = list(rows)
+            with patch("creatio_schemas.push._git", side_effect=fake_git(root)):
+                return push(pkg, "dev", fake, log=logs.append, project=project, **options), logs, fake
+
+        code, logs, fake = run("designer", skip_drift=True)  # refused before anything, --skip-drift and --force do not lift it
+        assert code == 1 and logs[-2:] == ["drift: FAILED designer-owned: pull it first (describe.py review <pkg> after clio pull-pkg)",
+                                           "push FAILED at drift"] and not fake.calls, logs
+        assert run("designer", force=True)[0] == 1
+        shape = ("  UsrOrderPage (changed on the site 2026-11-26 10:12 by Supervisor, IsChanged; "
+                 "site newer by 2 d 3 h, working copy 2026-11-24 07:00)")
+        code, logs, fake = run("shared")  # the drifted schemas with both dates, then the way out
+        assert code == 1 and shape in logs and "drift: FAILED shared: resolve the drift (pull-back or --force --keep-site <Schema,..>)" in logs, logs
+        assert not any(a[0] == "push-pkg" for a, _ in fake.calls)
+        assert run("shared", force=True)[0] == 1  # --force alone does not override a shared drift
+        code, logs, _ = run("repo")  # today's behavior: one line, the same words and the dates
+        assert code == 1 and any(line.startswith("drift: FAILED UsrOrderPage (changed on the site 2026-11-26 10:12 by Supervisor, IsChanged; site newer by 2 d 3 h") for line in logs), logs
+        assert run("repo", rows=[], skip_foreign_files=True)[0] == 0
+        # --keep-site: the folder already holds the site's body (refreshed by pull + review), the named schema is not overwritten
+        (page / "metadata.json").write_bytes(b"site meta")
+        (page / "UsrOrderPage.js").write_bytes(b"site body")
+        code, logs, fake = run("shared", keep_site=["UsrOrderPage"], force=True, skip_foreign_files=True)
+        assert code == 0 and any(l.startswith("drift: ok") and l.endswith("; kept as the site has them: UsrOrderPage") for l in logs), logs
+        assert run("shared", keep_site=["UsrOrderPage"])[0] == 1  # needs --force
+        code, logs, _ = run("shared", keep_site=["UsrGone"], force=True)
+        assert code == 1 and "drift: FAILED --keep-site: not drifted: UsrGone" in logs, logs
+        code, logs, _ = run("repo", keep_site=["UsrOrderPage"], force=True)
+        assert code == 1 and any("--keep-site is for shared packages" in line for line in logs), logs
+        (page / "metadata.json").write_bytes(b'{"MetaData": {}}\r\n')  # the folder still differs from the site: refresh it first
+        code, logs, _ = run("shared", keep_site=["UsrOrderPage"], force=True)
+        assert code == 1 and any("refresh it first" in line for line in logs), logs
+
+
+def test_a_pinned_clio_version_that_differs_is_a_warning_line_once():
+    from creatio_schemas import environment
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        project = Path(tmp) / "project.json"
+        project.write_text(json.dumps({"environment": {"clioVersion": "7.0.0.1"}}), encoding="utf-8")
+        environment._PIN_WARNED = False
+        logs = []
+        assert push(pkg, "dev", FakeClio(), log=logs.append, project=project, skip_foreign_files=True) == 0, logs
+        assert logs[:2] == ["clio: 8.1.0.158", "clio 8.1.0.158 (pinned 7.0.0.1)"], logs[:2]
+        logs = []  # once per process
+        assert push(pkg, "dev", FakeClio(), log=logs.append, project=project, skip_foreign_files=True) == 0
+        assert not any("pinned" in line for line in logs), logs
+        project.write_text(json.dumps({"environment": {"clioVersion": "8.1.0.158"}}), encoding="utf-8")
+        environment._PIN_WARNED = False
+        logs = []  # the pinned one is installed: no line
+        assert push(pkg, "dev", FakeClio(), log=logs.append, project=project, skip_foreign_files=True) == 0
+        assert not any("pinned" in line for line in logs), logs
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -4,6 +4,13 @@ Exposes this knowledge base to an AI assistant over MCP, so the model can look u
 recipe for a concrete task instead of loading all 177 files into context - and, through the
 same server, ask the describe layer about a package, install it and query the environment.
 
+## What a tool answers
+
+Large answers from `env_sql`, `process_runs`, `process_error`, `verify_pushed` and
+`schema_layers` end with `details: <file>`. Read the file with a line limit and cite
+the path and relevant lines in reports. The JSONL file holds one SQL row or one
+rendered text line per entry.
+
 ## What it gives the model
 
 Recipes (`kb_index.py`):
@@ -12,6 +19,8 @@ Recipes (`kb_index.py`):
 | --- | --- |
 | `search_recipes(query, area?, limit?)` | Ranked search by task or symptom. `area` = `ClassicUI` / `FreedomUI` / `RemoteModule` / `Mobile` / `Backend` / `SQL` / `Clio` / `Tools`. |
 | `get_recipe(recipe_id, part?)` | Full text of one recipe: explanation header plus runnable code; `part=traps` only the Trap / Verified / Gap lines (ask first, before writing code of that kind), `summary` the header, `code` the code without it. For clio, a command name (`execute-sql-script`) or a block skill (`clio-sql-and-data`) resolves directly; for a toolkit, `tools/process`. |
+| `search_facts(query, object?, kind?, version?)` | Up to ten platform fact IDs and claims, with verification status. Filter by stock object, schema kind or exact platform version. Pass a fact ID to `get_recipe` for its full ledger record. |
+| `fact_evidence(id)` | Read the evidence card paragraphs that mention a fact when the card is available locally. |
 | `find_api(symbol, limit?)` | Reverse lookup — which recipes use `crt.OpenLookupPageRequest`, `UseAdminRights`, `EntitySchemaQuery`… A bare name also matches the dotted one. |
 | `kb_overview()` | Map of areas, topics and counts — the entry point when the model does not know what exists. |
 | `get_code_style(section?, guide?)` | The style and architecture guides: `guide="csharp"` (default, `../CREATIO_CODE_STYLE.md`) or `guide="frontend"` (`../CREATIO_FRONTEND_CODE_STYLE.md`: Classic UI, Freedom UI, remote modules, mobile); whole or one `##` section by number or heading words (`"logging"`, `"9"`). |
@@ -71,7 +80,7 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 | `record_history(env, record, column?, clusters?, time_zone?, limit?)` | The change log (`Sys<Entity>Log`) of a record: when, who, `was -> became` per column; `clusters` ms adds the other records the same user changed in the window. Read-only. |
 | `column_transitions(env, column, from_?, to?, since?, out?, time_zone?, limit?)` | Every change of `<Entity>.<Column>` over all records from the change log; `out` writes a CSV. Read-only. |
 | `review_download(package, keep?)` | A pulled package against git HEAD: line endings / BOM only, content changes, dependencies, orphan resources, untracked files; `keep` prints the restore lines. |
-| `precommit_check(workspace)` | Staged files that must not be committed (size, archives, binaries, stray roots), then `exit code 1`. |
+| `precommit_check(workspace, project?)` | Staged-file checks and enterprise lint for ESQ in loops, ESQ without a limit, uncached lookup reads, long script tasks, SQL Server syntax and SQL backward compatibility. SQL findings block on PostgreSQL and appear as notes when the database is unspecified. |
 | `sys_setting(code, envs, workspace?)` | A setting's value on each environment and the data bindings of the workspace that set it. |
 | `push_package(package, env, ...)` | `IsChanged` cleared, `push-pkg`, the compilation log, `compile-package` for an assembly package (never `compile-configuration`), the probes of the changed items; `dry_run` shows the plan; `allow_removed` ("UsrOld,UsrGone"): schemas taken out of the package on purpose (the CLI's `--allow-removed`); `build`, `skip_stale_bin` as the CLI's. |
 | `verify_pushed(package, env, schemas?, bin?)` | Is the site running the pushed code: per schema `same` / `differs (metadata or body ...)` / `not on the site`, a script process `not published` / `compile error`, a client schema `not served`; read-only. |
@@ -110,7 +119,7 @@ after a tool they had to work around. The feedback round clusters these lines in
 ## Two lists
 
 `KB_TOOLS` picks the list the server publishes (S52-T03, the default since S52-T09): `families` (the default, 29 tools) or `flat`
-(65 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
+(67 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
 each action in one clause. The functions behind the tools are the same; a family forwards the parameters its action's function
 declares and leaves the rest. A wrong action answers `error: unknown action X; actions: ...` when the dispatcher is called
 directly (a client's schema check refuses it first). The writers `fire_timer`, `set_feature` and `ci_deploy` stay separate tools in both lists, so a
@@ -119,7 +128,7 @@ actions' tools is in the profile. `run_tests` is gone from both lists.
 
 | Family | Actions | Replaces |
 | --- | --- | --- |
-| `recipe` | `search`, `get`, `api`, `overview` | `search_recipes`, `get_recipe`, `find_api`, `kb_overview` |
+| `recipe` | `search`, `get`, `api`, `overview`, `facts`, `evidence` | `search_recipes`, `get_recipe`, `find_api`, `kb_overview`, `search_facts`, `fact_evidence` |
 | `code_style` | `get` | `get_code_style` |
 | `describe` | `package`, `schema`, `item` | `describe_package`, `describe_schema`, `describe_item` |
 | `find` | `schema`, `text`, `caption`, `uid`, `lookups`, `shell` | `find_schema`, `find_text`, `resolve_caption`, `resolve_uid`, `list_lookups`, `shell_source` |
@@ -144,7 +153,7 @@ switch both back together. An answer that names a tool (`Use recipe("get", <id>)
 creatio-author skills name, without `fire_timer`), `tester` (the same with creatio-tester, without `push_package`), or
 `all` - the default, every tool. Set it in the shell that starts the client (`CREATIO_KB_ROLE=tester claude`); the
 server inherits the shell's environment. An unknown value registers every tool and says so on stderr; `tool_stats`
-names the profile in its first line (`profile: tester (39 of 65 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table at the top
+names the profile in its first line (`profile: tester (41 of 67 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table at the top
 of `server.py`. A tool a session needs and its profile lacks is a gap to record with `report_gap`, not a reason to
 switch to `all`.
 
@@ -301,3 +310,87 @@ skills folder; by hand, copy the folder into `.claude/skills/` (Claude Code) or 
 Drop a new file into the right area folder and keep the header block format — it is
 what supplies the title and summary. Nothing else needs updating; the index picks it
 up on the next tool call.
+
+## Tool capabilities
+
+Site writers require a project whose environment kind satisfies the tool's declaration.
+A project path in `env` supplies the target, and a separate `project` argument must
+match the target alias. Site reads accept an alias. Read risk describes the primary
+operation, including site reads that export local evidence. For `env_sql`,
+`write=true` selects the write risk and its prerequisites.
+
+The families list applies each row to the matching action. Published MCP annotations
+describe the highest risk of a tool's possible calls. The stats log marks refused
+calls with `"refused": true`, and `tool_stats` reports their count.
+
+<!-- capabilities:start -->
+| Tool | Risk | Scope | Site write prerequisites | Evidence | May read secrets | May modify tests |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cases_from_package` | write | local | - | yes | no | yes |
+| `ci_backup` | read | site | - | yes | yes | no |
+| `ci_build` | write | local | - | no | no | no |
+| `ci_check` | read | local | - | no | no | no |
+| `ci_deploy` | destructive | site | kind:dev or test, mayBreak | no | yes | no |
+| `ci_hierarchy` | read | local | - | no | no | no |
+| `ci_lint` | read | local | - | no | no | no |
+| `ci_push_all` | write | site | kind:dev or test | yes | yes | no |
+| `ci_verify` | read | site | - | no | yes | no |
+| `column_transitions` | read | site | - | yes | yes | no |
+| `describe_item` | read | local | - | no | no | no |
+| `describe_package` | read | local | - | no | no | no |
+| `describe_schema` | read | site | - | no | yes | no |
+| `describe_table` | read | site | - | no | yes | no |
+| `env_call` | write | site | kind:dev or test | no | yes | no |
+| `env_diff` | read | site | - | yes | yes | no |
+| `env_odata` | read | site | - | no | yes | no |
+| `env_sql` | read / write | site | kind:dev or test | yes | yes | no |
+| `fact_evidence` | read | local | - | no | no | no |
+| `find_api` | read | local | - | no | no | no |
+| `find_record` | read | site | - | no | yes | no |
+| `find_schema` | read | local | - | no | no | no |
+| `find_text` | read | local | - | no | no | no |
+| `fire_timer` | write | site | kind:dev | yes | yes | no |
+| `get_code_style` | read | local | - | no | no | no |
+| `get_recipe` | read | local | - | no | no | no |
+| `index_workspace` | write | local | - | no | no | no |
+| `kb_overview` | read | local | - | no | no | no |
+| `list_lookups` | read | local | - | no | no | no |
+| `lookup_values` | read | site | - | no | yes | no |
+| `make_fixture` | read | site | - | no | yes | no |
+| `merge_layers` | read | site | - | no | yes | no |
+| `merge_package` | read | site | - | no | yes | no |
+| `merge_plan` | read | site | - | no | yes | no |
+| `merge_run` | write | site | kind:dev or test | yes | yes | yes |
+| `page_audit` | read | local | - | no | no | no |
+| `precommit_check` | read | local | - | no | no | no |
+| `process_error` | read | site | - | no | yes | no |
+| `process_runs` | read | site | - | no | yes | no |
+| `process_timers` | read | site | - | no | yes | no |
+| `push_package` | write | site | kind:dev or test | yes | yes | no |
+| `record_context` | read | site | - | no | yes | no |
+| `record_history` | read | site | - | no | yes | no |
+| `report_gap` | write | local | - | yes | no | no |
+| `resolve_caption` | read | local | - | no | no | no |
+| `resolve_uid` | read | local | - | no | no | no |
+| `review_download` | read | local | - | no | no | no |
+| `role_diff` | read | site | - | no | yes | no |
+| `role_members` | read | site | - | no | yes | no |
+| `run_process` | write | site | kind:dev or test | yes | yes | no |
+| `sample_records` | read | site | - | no | yes | no |
+| `schema_deps` | read | local | - | no | no | no |
+| `schema_diff` | read | local | - | no | no | no |
+| `schema_impact` | read | local | - | no | no | no |
+| `schema_layers` | read | site | - | no | yes | no |
+| `schema_snapshot` | read | site | - | yes | yes | no |
+| `search_facts` | read | local | - | no | no | no |
+| `search_recipes` | read | local | - | no | no | no |
+| `set_feature` | write | site | kind:dev | no | yes | no |
+| `shell_source` | read | site | - | no | yes | no |
+| `snapshot_compare` | read | local | - | no | no | no |
+| `sys_setting` | read | site | - | no | yes | no |
+| `tool_stats` | read | local | - | no | no | no |
+| `user_roles` | read | site | - | no | yes | no |
+| `verify_pushed` | read | site | - | yes | yes | no |
+| `who_reads_message` | read | local | - | no | no | no |
+| `who_sets` | read | local | - | no | no | no |
+<!-- capabilities:end -->

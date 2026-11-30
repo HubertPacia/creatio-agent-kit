@@ -145,6 +145,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tasks", type=Path, help="folder containing task folders")
     p.add_argument("--task", type=Path, help="current task folder")
     p.add_argument("--force", action="store_true", help="allow environment drift")
+    p.add_argument("--keep-site", metavar="SCHEMA,...", default="",
+                   help="shared package: drifted schemas that stay as the site has them (needs --force; the folder must hold the site's copy)")
     p.add_argument("--baseline", type=Path, help="file of accepted compilation error lines")
     p.add_argument("--skip-drift", action="store_true", help="skip the environment drift check")
     p.add_argument("--skip-foreign-files", action="store_true", help="skip the task ownership check")
@@ -170,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
                     project=args.project, tasks=args.tasks, task=task, force=args.force, baseline=args.baseline,
                     skip_drift=args.skip_drift, skip_foreign_files=args.skip_foreign_files,
                     skip_sql_dates=args.skip_sql_dates, skip_compile_package=args.skip_compile_package, bin_dir=args.bin,
-                    allow_removed=args.allow_removed.split(","), skip_stale_bin=args.skip_stale_bin, build=args.build)
+                    allow_removed=args.allow_removed.split(","), keep_site=args.keep_site.split(","), skip_stale_bin=args.skip_stale_bin, build=args.build)
     except (FileNotFoundError, KeyError, ValueError, RuntimeError) as e:
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2

@@ -11,8 +11,17 @@ from __future__ import annotations
 
 import os
 import json
+import math
+import re
 import sys
+import tempfile
+from collections import Counter
+from functools import wraps
+from inspect import signature
 from pathlib import Path
+from time import perf_counter, strftime
+
+from mcp.types import ToolAnnotations
 
 # The SDK renamed FastMCP to MCPServer in mcp 2.0. Both expose the same .tool()
 # decorator and .run(), so one shim covers either version.
@@ -33,7 +42,7 @@ PROFILES: dict[str, set[str]] = {
     "list_lookups", "lookup_values", "page_audit", "precommit_check", "process_error", "process_runs", "push_package",
     "report_gap", "resolve_caption", "resolve_uid", "run_process", "sample_records", "schema_deps",
     "schema_diff", "schema_impact", "schema_layers", "search_recipes", "shell_source", "sys_setting", "tool_stats",
-    "verify_pushed", "who_reads_message", "who_sets",
+    "verify_pushed", "who_reads_message", "who_sets", "search_facts", "fact_evidence",
     },
     "tester": {
     "cases_from_package", "column_transitions", "describe_item", "describe_package", "describe_schema",
@@ -42,12 +51,13 @@ PROFILES: dict[str, set[str]] = {
     "process_error", "process_runs", "process_timers", "record_context", "record_history", "report_gap",
     "resolve_uid", "role_diff", "role_members", "run_process", "sample_records", "schema_deps",
     "schema_diff", "schema_layers", "search_recipes", "tool_stats", "user_roles", "verify_pushed", "who_sets",
+    "search_facts", "fact_evidence",
     },
 }
 
 import tool_stats as stats_log
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # stopgap for a venv installed before `families` joined py-modules: goes when the venv is reinstalled
-from families import FAMILIES, FOLDED  # noqa: E402
+from families import CAPABILITIES, FAMILIES, FOLDED  # noqa: E402
 
 
 def _tools() -> str:
@@ -72,7 +82,7 @@ def _call(tool: str, args: str = "") -> str:
 _SEARCH, _GET, _STYLE = _call("search_recipes"), _call("get_recipe"), _call("get_code_style")
 _CLIO_SEARCH, _CLIO_GET = _call("search_recipes", "query, area='Clio'"), _call("get_recipe", "'execute-sql-script'")
 _CLIO_BLOCK = _call("get_recipe", "'clio-sql-and-data'")
-from kb_index import KnowledgeBase, default_root, recipe_part
+from kb_index import KnowledgeBase, Recipe, default_root, recipe_part, tokenize
 
 mcp = _Server(
     "creatio-kb",
@@ -90,7 +100,8 @@ mcp = _Server(
         f"rights, its own MCP server): {_CLIO_SEARCH} finds the "
         f"block skill and the command reference; {_CLIO_GET} "
         f"returns a command's full syntax, options and examples; {_CLIO_BLOCK} "
-        "returns the block's workflow and verified traps."
+        "returns the block's workflow and verified traps. "
+        f"Check every version-sensitive claim with {_call('search_facts', 'query')} before writing it."
     ),
 )
 
@@ -112,19 +123,92 @@ DEFINED: list[str] = []     # every tool this file defines
 REGISTERED: list[str] = []  # the ones the profile let through
 
 
+def _annotations(tools) -> ToolAnnotations:
+    risks = {CAPABILITIES[tool][key] for tool in tools for key in ("risk", "write_risk")} - {""}
+    return ToolAnnotations(readOnlyHint=risks == {"read"}, destructiveHint="destructive" in risks)
+
+
+def _site_prerequisites(tool: str, arguments: dict) -> str:
+    capability = CAPABILITIES[tool]
+    risk = capability["write_risk"] if arguments.get("write") else capability["risk"]
+    if capability["scope"] != "site" or risk == "read":
+        return ""
+    env = arguments["env"].strip()
+    project = arguments.get("project", "").strip()
+    env_project = env.endswith(".json")
+    if env_project and project and Path(env).resolve() != Path(project).resolve():
+        return f"refused: {tool} needs env and project to name the same project"
+    project = project or (env if env_project else "")
+    if not project:
+        return f"refused: {tool} needs the site's kind - pass env=<project.json> (or project=) instead of the alias"
+    try:
+        settings = json.loads(Path(project).read_text(encoding="utf-8-sig"))["environment"]
+        if not isinstance(settings, dict):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"refused: {tool} needs a readable project.json environment"
+    kind = settings.get("kind")
+    for requirement in capability["requires"]:
+        if requirement.startswith("kind:"):
+            kinds = requirement.removeprefix("kind:").split("|")
+            if kind not in kinds:
+                declared = kind if isinstance(kind, str) and kind.isidentifier() else "unknown"
+                return f"refused: {tool} needs kind {' or '.join(kinds)}, the project says {declared} (project.json environment.kind)"
+        elif requirement == "mayBreak" and settings.get("mayBreak") is not True:
+            return f"refused: {tool} needs project.json environment.mayBreak=true"
+    clio_name = settings.get("clioName")
+    if (capability["clio"] or not env_project) and (
+        not isinstance(clio_name, str) or not clio_name.strip() or (env and not env_project and env != clio_name)
+    ):
+        return f"refused: {tool} needs the target to match project.json environment.clioName"
+    arguments["env"] = clio_name if capability["clio"] else project
+    if "project" in arguments:
+        arguments["project"] = project
+    return ""
+
+
+def _guarded(tool, fn, layout=None):
+    """Check the declared capability before dispatching a published tool."""
+    layout = layout or signature(fn)
+    logged = stats_log.instrument(fn)
+
+    @wraps(fn)
+    def invoke(*args, **kwargs):
+        start = perf_counter()
+        call = layout.bind(*args, **kwargs)
+        call.apply_defaults()
+        refusal = _site_prerequisites(tool, call.arguments)
+        if not refusal:
+            return logged(*call.args, **call.kwargs) if CAPABILITIES[tool]["requires"] else logged(*args, **kwargs)
+        if stats_log.enabled():
+            folder = stats_log.stats_folder()
+            row = {"ts": stats_log.datetime.now().isoformat(timespec="seconds"), "tool": tool,
+                   "args": stats_log.lengths(fn, args, kwargs), "chars": len(refusal),
+                   "ms": int((perf_counter() - start) * 1000), "truncated": False, "refused": True}
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                with (folder / f"{stats_log.date.today().isoformat()}.jsonl").open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row) + "\n")
+            except OSError:
+                pass
+        return refusal
+
+    return invoke
+
+
 def _counted_tool(*args, **kwargs):
     """`mcp.tool()` with every tool's call logged (tool_stats.py: names and sizes, never values) and the role profile applied: a tool
     outside it is not registered, the function stays importable. The one place tools are registered."""
-    decorate = _register(*args, **kwargs)
-
     def wrap(fn):
         DEFINED.append(fn.__name__)
+        annotations = _annotations((fn.__name__,))
         if TOOLS == "families" and fn.__name__ in FOLDED:  # a dispatcher below calls it
             return fn
         if ROLE != "all" and fn.__name__ not in PROFILES[ROLE]:
             return fn
         REGISTERED.append(fn.__name__)
-        return decorate(stats_log.instrument(fn))
+        _register(*args, **kwargs, annotations=annotations)(_guarded(fn.__name__, fn))
+        return stats_log.instrument(fn)
     return wrap
 
 
@@ -237,7 +321,14 @@ def get_recipe(recipe_id: str, part: str = "all") -> str:
     (`Frontend/ClassicUI/Fields/HowToFilterLookupField`); a bare file name when unambiguous; for clio a command name
     (`execute-sql-script`), a block skill (`clio-sql-and-data`) or a file toolkit (`tools/objects` ... `tools/uitests`).
     The code is a template: schema and column names and the generated attribute suffixes are replaced with the project's.
+    A platform fact id returns its ledger record and evidence card path.
     """
+    if facts.FACT_ID.fullmatch(recipe_id):
+        record, path = _fact_record(recipe_id)
+        if record is None:
+            return f"No fact with id {recipe_id}."
+        return json.dumps({**record, "evidencePath": path.relative_to(_ROOT.parent).as_posix() if path else None},
+                          ensure_ascii=False)
     base = kb()
     recipe = base.get(recipe_id)
     if recipe is None:
@@ -250,6 +341,10 @@ def get_recipe(recipe_id: str, part: str = "all") -> str:
             f'No recipe with id "{recipe_id}". '
             "Use search_recipes to find the right id."
         )
+    return _recipe_text(recipe, part)
+
+
+def _recipe_text(recipe: Recipe, part: str = "all") -> str:
     header = (
         f"# {recipe.title}\n"
         f"area: {recipe.area}"
@@ -262,6 +357,79 @@ def get_recipe(recipe_id: str, part: str = "all") -> str:
         return header + recipe_part(recipe, part)
     except ValueError as e:
         return f"error: {e}"
+
+
+def _fact_record(id: str) -> tuple[dict | None, Path | None]:
+    record = next((record for record in facts.load() if record["id"] == id.upper()), None)
+    if record is None or not record["card"]:
+        return record, None
+    story, task = record["card"].split("-")
+    tasks = _ROOT.parent / "dev" / "tasks"
+    for folder in (tasks, tasks / "done"):
+        path = next(iter(sorted(folder.glob(f"{story}-*/{task}-*.md"))), None)
+        if path is not None:
+            return record, path
+    return record, None
+
+
+@mcp.tool()
+def search_facts(query: str, object: str = "", kind: str = "", version: str = "") -> str:
+    """Search platform facts by claim or detail. Filter by stock object, schema kind or exact version."""
+    fact_id = query.strip().upper()
+    terms = set() if facts.FACT_ID.fullmatch(fact_id) else set(tokenize(query))
+    candidates = []
+    for record in facts.load():
+        if object and object.casefold() not in {name.casefold() for name in record["objects"]}:
+            continue
+        if kind and kind.casefold() not in {name.casefold() for name in record["kinds"]}:
+            continue
+        if version and version not in record["scope"]["platform"]:
+            continue
+        candidates.append(record)
+    if facts.FACT_ID.fullmatch(fact_id):
+        candidates = [record for record in candidates if record["id"] == fact_id]
+    elif query.strip():
+        candidates = _rank_facts(candidates, terms)
+    lines = [f'{record["id"]} [{record["status"]}] {record["statement"]}' for record in candidates[:10]]
+    return "\n".join(lines) or "No facts matched."
+
+
+def _rank_facts(records: list[dict], terms: set[str]) -> list[dict]:
+    """Rank matching statements and details by BM25."""
+    if not records:
+        return []
+    documents = [Counter(tokenize(f'{record["statement"]} {record["detail"]}')) for record in records]
+    lengths = [sum(document.values()) for document in documents]
+    average = sum(lengths) / len(lengths) or 1
+    frequencies = Counter(term for document in documents for term in terms & document.keys())
+    weights = {term: math.log(1 + (len(records) - count + 0.5) / (count + 0.5))
+               for term, count in sorted(frequencies.items())}
+    scores = []
+    for document, length in zip(documents, lengths):
+        norm = 1.2 * (0.25 + 0.75 * length / average)
+        scores.append(sum(weight * 2.2 * document[term] / (document[term] + norm)
+                          for term, weight in weights.items()))
+    order = sorted(range(len(records)), key=scores.__getitem__, reverse=True)
+    return [records[index] for index in order if scores[index]]
+
+
+@mcp.tool()
+def fact_evidence(id: str) -> str:
+    """Read evidence card paragraphs that mention a platform fact."""
+    record, path = _fact_record(id)
+    if record is None:
+        return f"No fact with id {id}."
+    if path is None:
+        return f'{record["id"]} has no local evidence card.'
+    source = path.read_text(encoding="utf-8-sig")
+    mention = re.compile(rf"(?<![\w-]){re.escape(record['id'])}(?!\w|\.\d)")
+    paragraphs = [paragraph for paragraph in re.split(r"\n\s*\n", source) if mention.search(paragraph)]
+    if not paragraphs:
+        return f'{record["id"]} evidence card {record["card"]} contains no explicit reference to the fact.'
+    card = Recipe(id=record["card"], title=record["card"], area="Evidence", topic="",
+                  path=str(path), rel_path=path.relative_to(_ROOT.parent).as_posix(),
+                  description="", source="\n\n".join(paragraphs))
+    return _recipe_text(card)
 
 
 @mcp.tool()
@@ -328,6 +496,7 @@ def _tools_path() -> None:
 
 
 _tools_path()
+from creatio_schemas import facts  # noqa: E402
 from creatio_schemas.describe import DEFAULT_LIMIT  # noqa: E402
 
 
@@ -776,8 +945,10 @@ def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
     lines = []
+    all_rows = []
     for k, rows, n in answers:
         body = [json.dumps(r, ensure_ascii=False, default=str) for r in rows]
+        all_rows.extend(body)
         if out and rows is last_rows:
             columns = list(dict.fromkeys(c for r in rows for c in r))
             path = Path(out)
@@ -793,7 +964,8 @@ def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write
         lines += shown or [f"affected: {n}" if isinstance(n, int) else "(no rows)"]
     if write and affected:
         lines.append(f"affected: {affected}")
-    return "\n".join(lines) or "(no rows)"
+    preview = "\n".join(lines) or "(no rows)"
+    return _with_details("\n".join(all_rows), ENV_SQL_CAP, "env_sql", preview=preview)
 
 
 @mcp.tool()
@@ -856,7 +1028,54 @@ def env_odata(env: str, entity: str, select: str = "", filter: str = "", top: in
     return "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) or "(no rows)"
 
 
-def _answer(env: str, work, limit: int = DEFAULT_LIMIT) -> str:
+ENV_SQL_CAP = 8000
+DETAILS_CAP = 8000
+
+
+def _with_details(text: str, cap: int, name: str, *, preview: str | None = None) -> str:
+    """Return a line-bounded preview and save an oversize result as JSONL."""
+    inline = text if preview is None else preview
+    if len(inline) <= cap and (preview is None or len(text) <= cap):
+        return inline
+
+    folder = Path(tempfile.gettempdir()) / "creatio-kb"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = strftime("%Y%m%d-%H%M%S")
+    sequence = 1
+    sql = name == "env_sql"
+    lines = text.split("\n") if text else []
+    while True:
+        path = folder / f"{name}-{stamp}-{sequence}.jsonl"
+        try:
+            file = path.open("x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            sequence += 1
+            continue
+        with file:
+            for line in lines:
+                file.write((line if sql else json.dumps(line, ensure_ascii=False)) + "\n")
+        break
+
+    details = f"details: {path}"
+    if sql:
+        details += " (jsonl, one row per line; Read it with limit=)"
+    shown = []
+    size = rows = 0
+    tail = f"showing 0 of {len(lines)} rows; {details}" if sql else details
+    for line in inline.split("\n"):
+        if sql and line.startswith("  ... "):
+            continue
+        next_rows = rows + (sql and line.startswith("{"))
+        next_tail = f"showing {next_rows} of {len(lines)} rows; {details}" if sql else details
+        if size + len(line) + 1 + len(next_tail) > cap:
+            break
+        shown.append(line)
+        size += len(line) + 1
+        rows, tail = next_rows, next_tail
+    return "\n".join([*shown, tail])
+
+
+def _answer(env: str, work, limit: int = DEFAULT_LIMIT, *, details: str = "") -> str:
     """`work(Environment)` -> text, cut to `limit` lines; a failure is `error: ...`."""
     from creatio_schemas.describe import cut
     _tools_path()
@@ -864,6 +1083,10 @@ def _answer(env: str, work, limit: int = DEFAULT_LIMIT) -> str:
         text = work(_site(env))
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
+    if details:
+        text_with_details = _with_details(text, DETAILS_CAP, details)
+        if text_with_details != text:
+            return text_with_details
     return "\n".join(cut(text.splitlines(), limit, "lines")) or "(nothing)"
 
 
@@ -920,7 +1143,7 @@ def process_runs(env: str, process: str = "", record: str = "", since: str = "",
     return _answer(env, lambda e: render_runs(_runs(e, process.strip() or None, record.strip() or None, since.strip() or None,
                                                     until.strip() or None, max(1, min(limit, 200)), max(0, window),
                                                     [n.strip() for n in noise.split(",") if n.strip()], time_zone or None, steps,
-                                                    element.strip() or None, status.strip() or None)))
+                                                    element.strip() or None, status.strip() or None)), details="process_runs")
 
 
 @mcp.tool()
@@ -961,7 +1184,7 @@ def process_error(env: str, log_id: str, time_zone: str = "") -> str:
     kept) and the element it stopped on (`SysProcessElementLog`: caption, status, start). `log_id` is the id
     `process_runs` or `run_process` printed. Read-only."""
     from creatio_schemas.runs import process_error as _error, render_error
-    return _answer(env, lambda e: render_error(_error(e, log_id.strip(), time_zone or None)))
+    return _answer(env, lambda e: render_error(_error(e, log_id.strip(), time_zone or None)), details="process_error")
 
 
 @mcp.tool()
@@ -1218,21 +1441,23 @@ def verify_pushed(package: str, env: str, schemas: str = "", bin: str = "", proj
         layers = [order_line(_layers(site, n)) for n, _ in results]
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         layers = [f"layers: not read ({str(e.args[0] if e.args else e).splitlines()[-1]})"]
-    return "\n".join(lines[:-1] + layers + lines[-1:])
+    return _with_details("\n".join(lines[:-1] + layers + lines[-1:]), DETAILS_CAP, "verify_pushed")
 
 
 @mcp.tool()
-def precommit_check(workspace: str) -> str:
+def precommit_check(workspace: str, project: str = "") -> str:
     """The staged files of a workspace that must not be committed - over 5 MB, an archive (.rar .zip .7z .gz .bak),
     a binary (.dll .exe .pdb) outside Files/Bin of an assembly package, a file outside packages/ and the known roots -
     one line each, then `exit code 1`; `ok` when there is none; outside a git work tree `not a git work tree: nothing checked ...` and `exit code 1`, never `ok`. Also a staged object whose new columns or new schema the last
     `index_workspace(env=)` pass found on the site in another package (reuse it). Lines that do not stop (`no site pass yet`, a
-    physical column) follow as `note:` lines. Read-only (git is only read)."""
+    physical column) follow as `note:` lines. Enterprise lint flags esq-in-loop as a problem and esq-without-limit,
+    lookup-without-cache and script-task-too-long as notes. mssql-only-sql and sql-backward-compatible are problems
+    for PostgreSQL in the optional project.json and notes when the database is unspecified. Read-only."""
     _tools_path()
     from creatio_schemas.describe.review import NotGitTree, precommit
     try:
         notes: list[str] = []
-        problems = precommit(workspace, notes)
+        problems = precommit(workspace, notes, project)
     except NotGitTree:
         return "not a git work tree: nothing checked (the staged-files rules need git)\nexit code 1"
     except (FileNotFoundError, RuntimeError) as e:
@@ -1441,8 +1666,9 @@ def schema_layers(path_or_env: str, schema: str, rule: str = "", workspace: str 
     try:
         env = _site(path_or_env)
         custom = json.loads(Path(project).read_text(encoding="utf-8-sig")).get("environment", {}).get("customLayer") if project else None
-        return "\n".join(render(_layers(env, s, rule or None, custom or CUSTOM_LAYER, workspace or None), env.clio_name or env.url)
+        text = "\n".join(render(_layers(env, s, rule or None, custom or CUSTOM_LAYER, workspace or None), env.clio_name or env.url)
                          for s in (x.strip() for x in schema.split(",")) if s) or "error: give a schema"
+        return _with_details(text, DETAILS_CAP, "schema_layers")
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
 
@@ -1522,7 +1748,9 @@ def tool_stats(days: int = 1) -> str:
     `python mcp-server/tool_stats.py [days]`. Off when the server runs with CREATIO_KB_STATS=0. Reads
     `mcp-server/.stats/<date>.jsonl` and `dev/gaps/gaps.jsonl`, writes nothing."""
     profile = f"profile: all ({len(DEFINED)} tools)" if ROLE == "all" else f"profile: {ROLE} ({len(REGISTERED)} of {len(DEFINED)} tools)"
-    return profile + "\n" + stats_log.summarise(stats_log.read(days), stats_log.read_gaps(), stats_log.read_errors(days))
+    rows = stats_log.read(days)
+    summary = stats_log.summarise(rows, stats_log.read_gaps(), stats_log.read_errors(days))
+    return f"{profile}\nrefused: {sum(row.get('refused') is True for row in rows)}\n{summary}"
 
 
 @mcp.tool()
@@ -1564,7 +1792,7 @@ def report_gap(kind: str, need: str, instead: str, script: str = "", task: str =
 _TYPE_DEFAULT = {str: "", int: 0, bool: False}
 
 
-def _family_tool(name: str, actions: dict[str, str]):
+def _family_tool(name: str, actions: dict[str, str], enforce: bool = False):
     """The dispatcher of one family: `action` first, then the folded tools' parameters (the shared first one under its own name),
     each call forwarded to the member with the parameters it declares; a value left at the dispatcher's default is not forwarded,
     so the member's own default stays in force."""
@@ -1601,7 +1829,7 @@ def _family_tool(name: str, actions: dict[str, str]):
         for p, q in sigs[action].parameters.items():
             if p in kwargs and not (q.default is not inspect.Parameter.empty and kwargs[p] == defaults[p]):
                 send[p] = kwargs[p]
-        return fn(**send)
+        return _guarded(actions[action], fn, sigs[action])(**send) if enforce else fn(**send)
 
     dispatcher.__name__ = dispatcher.__qualname__ = name
     dispatcher.__signature__ = inspect.Signature(params, return_annotation=str)
@@ -1619,12 +1847,12 @@ def _family_tool(name: str, actions: dict[str, str]):
 
 if TOOLS == "families":
     for _name, _actions in FAMILIES.items():
-        _fn = _family_tool(_name, _actions)
+        _fn = _family_tool(_name, _actions, enforce=True)
         _in_profile = ROLE == "all" or any(t in PROFILES[ROLE] for t in _actions.values())
         DEFINED.append(_name)
         if _in_profile:
             REGISTERED.append(_name)
-            _register()(stats_log.instrument(_fn))
+            _register(annotations=_annotations(_actions.values()))(_fn)
     DEFINED[:] = [n for n in DEFINED if n not in FOLDED]
 
 

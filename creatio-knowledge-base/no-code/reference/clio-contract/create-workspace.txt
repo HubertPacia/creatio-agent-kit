@@ -1,0 +1,14 @@
+--addbuildprops	- Create .build-props directory and update project files (when restore step is executed)
+--appcode	-a Application code
+--authappuri	- OAuth Authentication App URI
+--clientid	- OAuth Client ID (OAuth authentication)
+--clientsecret	- OAuth Client Secret (OAuth authentication)
+--directory	- Absolute base directory for --empty workspace creation.
+--empty	- Create a new workspace in a subfolder without connecting to any environment.
+--environment	-e Environment name
+--force	- Bypass safety checks (existing workspace detection and non-empty folder checks).
+--iscreatesolution	- Create MainSolution.slnx solution file (when restore step is executed)
+--isnugetrestore	- Restore CreatioSDK NuGet package (when restore step is executed)
+--login	-l Username for basic authentication
+--password	-p Password for basic authentication
+--uri	-u Server URI (alternative to -e)

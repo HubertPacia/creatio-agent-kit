@@ -3650,6 +3650,154 @@ def test_the_8_3_kinds_are_named():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+def _lint_precommit(root, files, database=None):
+    """Plant files and supply Git's staged view without modifying a repository."""
+    import json
+    from unittest.mock import patch
+    from creatio_schemas.describe.review import precommit
+
+    for rel in files:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"unstaged contents")
+    project = None
+    if database:
+        project = root / "project.json"
+        project.write_text(json.dumps({"environment": {"database": database}}), encoding="utf-8")
+
+    def git(workspace, args):
+        if args[0] == "rev-parse":
+            return "true"
+        if args[0] == "diff":
+            return "\0".join(files)
+        if args[0] == "cat-file":
+            return str(len(files[args[-1][3:]].encode()))
+        assert args[0] == "show", args
+        rel = args[1][3:]
+        if rel not in files:
+            raise RuntimeError("file is absent from the index")
+        return files[rel]
+
+    notes = []
+    with patch("creatio_schemas.describe.review._git", git):
+        return precommit(root, notes, project), notes
+
+
+def test_precommit_esq_in_loop():
+    from tempfile import TemporaryDirectory
+
+    rel = "packages/UsrPkg/Files/cs/UsrOrder.cs"
+    query = 'var q = new EntitySchemaQuery(manager, "Order") { RowCount = 2 };'
+    source = query + '\nforeach (var x in GetItems()) {\n var s = "}";\n q.GetEntityCollection(uc);\n}'
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        problems, notes = _lint_precommit(root, {rel: source})
+        assert len(problems) == 1 and problems[0].startswith(f"{rel}:4: esq-in-loop:"), problems
+        assert "pattern match" in problems[0] and not notes
+        schema = "packages/UsrPkg/Schemas/UsrOrder/UsrOrder.cs"
+        problems, _ = _lint_precommit(root, {schema: f"for (;;) {{ {query} }}"})
+        assert len(problems) == 1 and "esq-in-loop" in problems[0]
+        problems, _ = _lint_precommit(root, {schema: query + "\nwhile (true) q.GetEntityCollection(uc);"})
+        assert len(problems) == 1 and "esq-in-loop" in problems[0]
+        clean = query + '\nwhile (false) { /* q.GetEntityCollection(uc); */ }\nq.GetEntityCollection(uc);'
+        assert _lint_precommit(root, {rel: clean}) == ([], [])
+
+
+def test_precommit_esq_without_limit():
+    from tempfile import TemporaryDirectory
+
+    rel = "packages/UsrPkg/Files/cs/UsrOrder.cs"
+    query = 'var q = new EntitySchemaQuery(manager, "Order");'
+    call = "\nq.GetEntityCollection(uc);"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        problems, notes = _lint_precommit(root, {rel: query + call + "\nq.RowCount = 2;"})
+        assert not problems and len(notes) == 1 and notes[0].startswith(f"{rel}:2: esq-without-limit:"), notes
+        for limit in ("q.RowCount = 2;", "q.Top(2);",
+                      'q.Filters.Add(q.CreateFilterWithParameters(FilterComparisonType.Equal, "Id", id));'):
+            assert _lint_precommit(root, {rel: f"{query}\n{limit}{call}"}) == ([], [])
+        other = query + '\nvar other = new EntitySchemaQuery(manager, "Order") { RowCount = 2 };'
+        _, notes = _lint_precommit(root, {rel: other + call + "\nother.GetEntityCollection(uc);"})
+        assert len(notes) == 1 and f"{rel}:3: esq-without-limit:" in notes[0], notes
+
+
+def test_precommit_lookup_without_cache():
+    from contextlib import closing
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.describe import store
+    from creatio_schemas.describe.index import index_path
+
+    rel = "packages/UsrPkg/Files/cs/UsrOrder.cs"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with closing(store.connect(index_path(root / "packages" / "UsrPkg"))) as con, con:
+            con.executemany("insert into nodes (package, name, kind, parent) values (?, ?, 'object', ?)",
+                            [("UsrPkg", "UsrStatus", "BaseLookup"), ("UsrPkg", "UsrOrderStatus", "UsrStatus")])
+        for name in ("UsrOrderStatus", "UsrOrderLookup", "SysSettings"):
+            query = f'var q = new EntitySchemaQuery(manager, "{name}");'
+            source = "class UsrOrder { void Read() {\n" + query + "\n} }"
+            problems, notes = _lint_precommit(root, {rel: source})
+            assert not problems and len(notes) == 1 and notes[0].startswith(f"{rel}:2: lookup-without-cache:"), notes
+            assert _lint_precommit(root, {rel: source.replace(query, query + ' q.CacheItemName = "UsrOrder";')}) == ([], [])
+        unrelated = 'class UsrOrder { void Read() { var q = new EntitySchemaQuery(manager, "Order"); } }'
+        assert _lint_precommit(root, {rel: unrelated}) == ([], [])
+        settings = 'class UsrOrder { object Read() => SysSettings.GetValue(uc, "UsrStatus"); }'
+        problems, notes = _lint_precommit(root, {rel: settings})
+        assert not problems and len(notes) == 1 and notes[0].endswith("cache the SysSettings read"), notes
+
+
+def test_precommit_script_task_too_long():
+    import json
+    from tempfile import TemporaryDirectory
+
+    rel = "packages/UsrPkg/Schemas/UsrRunTests_Process/metadata.json"
+    task = {"A2": "UsrScript", "BL1": "Terrasoft.Core.Process.ProcessSchemaScriptTask"}
+    schema = {"ManagerName": "ProcessSchemaManager", "BK4": [task]}
+    with TemporaryDirectory() as tmp:
+        for count in (60, 61):
+            task["CH1"] = "return true;\r\n" * count
+            text = json.dumps({"MetaData": {"Schema": schema}}, indent=2)
+            problems, notes = _lint_precommit(Path(tmp), {rel: text})
+            assert not problems
+            assert len(notes) == (count > 60), notes
+            if notes:
+                assert "script-task-too-long: UsrScript has 61 lines" in notes[0]
+                assert "a service in Files/cs, the task calls it" in notes[0]
+
+
+def test_precommit_mssql_only_sql():
+    from tempfile import TemporaryDirectory
+
+    folder = "packages/UsrPkg/SqlScripts/UsrOrder/"
+    files = {folder + "descriptor.json": '{"SqlScript":{"BackwardCompatibilityConfirmed":true}}'}
+    rel = folder + "UsrOrder.sql"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        files[rel] = "SELECT TOP 1 ISNULL(Id, GETDATE()) FROM [dbo].UsrOrder WITH (NOLOCK)"
+        problems, notes = _lint_precommit(root, files, "PostgreSQL")
+        assert len(problems) == 5 and not notes, problems
+        assert all(hit.startswith(f"{rel}:1: mssql-only-sql:") for hit in problems)
+        assert _lint_precommit(root, files) == ([], problems)
+        assert _lint_precommit(root, files, "MSSQL") == ([], [])
+        files[rel] = "SELECT 'GETDATE()' FROM UsrOrder -- WITH (NOLOCK)\nLIMIT 1"
+        assert _lint_precommit(root, files, "PostgreSQL") == ([], [])
+
+
+def test_precommit_sql_backward_compatible():
+    from tempfile import TemporaryDirectory
+
+    rel = "packages/UsrPkg/SqlScripts/UsrOrder/descriptor.json"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        files = {rel: '{"SqlScript":{"BackwardCompatibilityConfirmed":false}}'}
+        problems, notes = _lint_precommit(root, files, "PostgreSQL")
+        assert len(problems) == 1 and not notes and problems[0].startswith(f"{rel}:1: sql-backward-compatible:"), problems
+        assert _lint_precommit(root, files) == ([], problems)
+        files[rel] = files[rel].replace("false", "true")
+        assert _lint_precommit(root, files, "PostgreSQL") == ([], [])
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

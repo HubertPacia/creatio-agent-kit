@@ -248,6 +248,17 @@ and prints the lines holding `--grep` with their numbers (exit 1 when the site s
 module is not a file of its own on the 8.3.2 test site (404 at every path tried; the Classic body only names it in a `define`
 dependency): its strings are checked in `SysLocalizableValue`.
 
+## Ownership (S55-T07)
+
+`ownership` in project.json (`{"repo": [...], "designer": [...], "shared": [...]}`, package names or `*` patterns; a package not listed is `repo`; `--project` names the file) sets what the `drift` step does:
+
+- `repo`: as before - a schema the site changed since the package's last commit stops the push, `--force` pushes anyway.
+- `designer`: the push is refused first of all (`--force` and `--skip-drift` do not lift it): `designer-owned: pull it first (describe.py review <pkg> after clio pull-pkg)`.
+- `shared`: on drift every schema is listed, then the push stops with `shared: resolve the drift (pull-back or --force --keep-site <Schema,..>)`. `--force` alone does not override. `--keep-site UsrA,UsrB` (with `--force`) leaves those schemas as the site has them: each must be drifted and the folder must already hold the site's copy (pulled and sorted by `review`), else the push stops (`refresh it first`).
+
+A drift line names the site's date and author, `IsChanged`, and - when the folder's descriptor is dated - which side is newer and by how long:
+`UsrOrderPage (changed on the site 2026-11-26 10:12 by Supervisor, IsChanged; site newer by 2 d 3 h, working copy 2026-11-24 07:00)`.
+
 ## Traps
 
 - The script-or-user-task detection reads the package's process metadata files looking for

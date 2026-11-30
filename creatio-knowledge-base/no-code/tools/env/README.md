@@ -487,6 +487,15 @@ state it starts from). `record.py transitions` / `column_transitions <Entity>.<C
   assembly named like its namespace is tried first (`Terrasoft.Core.DB.Select` - about 1 s); a short
   name scans the folder (a few seconds on a 446-assembly `bin/`).
 
+## The clio contract
+
+The kit wraps about twenty clio commands, and clio updates itself on startup unless told not to. `agent_setup.py` runs `clio autoupdate --disable`
+(`agent_setup.py --check` prints the state), `no-code/reference/clio-contract/` holds the options of every wrapped command from `clio <command> --help`
+(`VERSION`: the clio they were taken from), and `python no-code/tools/clio_contract.py check` prints one line per command whose options changed
+(`push-pkg: option --force removed`), ends with `clio <installed> against snapshots of <pinned>: N differences` and exits 1 on any. After a
+deliberate clio upgrade run `clio_contract.py snapshot`, read the diff and commit it. `environment.clioVersion` of project.json is the pinned
+version; `push.py` (after its `clio:` line) and the SQL path of `Environment` print `clio <installed> (pinned <x>)` once per process when they differ - a warning, not a stop.
+
 ## Traps
 
 - Credentials never appear in an error, a log line or `repr(Environment)`; evidence files hold the

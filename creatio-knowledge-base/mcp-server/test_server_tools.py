@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib
+import json
 import os
 import shutil
 import sys
@@ -898,7 +899,7 @@ def test_two_lists_families_is_the_default_and_a_nonsense_value_falls_back():
         assert len(names) == 29 and set(FAMILIES) <= names and "run_tests" not in names and not FOLDED & names, (value, len(names))
         assert ("unknown KB_TOOLS 'nonsense'" in err) == (value == "nonsense"), err
     out, err = _families_run("flat", _NAMES)
-    assert len(json.loads(out)) == 65 and not err.strip()
+    assert len(json.loads(out)) == 67 and not err.strip()
     # an answer that names a tool names it as the published list has it (gap 100)
     calls = "print(server._call('get_recipe', '<id>') + '|' + server._call('env_sql', 'e') + '|' + server._call('get_code_style'))"
     assert _families_run("families", calls)[0] == 'recipe("get", <id>)|env_sql(e)|code_style("get")'
@@ -952,6 +953,33 @@ def test_every_family_action_reaches_its_member_and_an_unknown_action_is_one_lin
         assert process("runs", env="dev") == {"env": "dev"} and process("runs", env="dev", limit=5, steps=True) == {"env": "dev", "limit": 5, "steps": True}
     with patch.object(server, "describe_package", lambda *a, **kw: kw):
         assert describe("package", package="UsrPkg", limit=0) == {"package": "UsrPkg", "limit": 0}
+
+
+def test_fact_recipe_search_get_and_evidence():
+    from families import FAMILIES
+    recipe = server._family_tool("recipe", FAMILIES["recipe"])
+    matches = recipe("facts", "OData compile configuration", kind="OBJECT", version="8.3.2").splitlines()
+    assert any(line.startswith("P-2.26 [verified]") for line in matches)
+    assert len(recipe("facts", "").splitlines()) == 10
+    assert "P-3.6 [verified]" in recipe("facts", "", object="contact")
+    assert recipe("facts", "P-2.26", version="8.2.3") == "No facts matched."
+    assert recipe("facts", "P-2.26", object="Contact") == "No facts matched."
+    assert recipe("facts", "P-2.26", kind="data") == "No facts matched."
+    assert json.loads(recipe("get", "n-28"))["status"] == "unverified"
+    assert "No fact" in recipe("get", "P-999")
+    assert "No fact" in recipe("evidence", "P-999")
+    with tempfile.TemporaryDirectory() as tmp, patch.object(server, "_ROOT", Path(tmp) / "kb"):
+        record = json.loads(recipe("get", "p-2.26"))
+        assert record["card"] == "S50-T01" and record["proof"] == "run" and record["evidencePath"] is None
+        assert "no local evidence card" in recipe("evidence", "P-2.26")
+        path = Path(tmp) / "dev/tasks/done/S50-usr/T01-evidence.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("## Report\n\nP-2.260 is another fact.", encoding="utf-8")
+        assert "no explicit reference" in recipe("evidence", "P-2.26")
+        path.write_text("## Report\n\nP-2.26. An OData check returned 200.\n\nOther text.", encoding="utf-8")
+        assert json.loads(recipe("get", "P-2.26"))["evidencePath"] == "dev/tasks/done/S50-usr/T01-evidence.md"
+        evidence = recipe("evidence", "P-2.26")
+        assert "An OData check returned 200." in evidence and "Other text." not in evidence
 
 
 def test_family_profiles_follow_the_members_and_the_kept_names():
@@ -1079,6 +1107,165 @@ def test_verify_pushed_resolves_a_name_through_a_project_env():
         assert seen == [pkg], seen
         assert missing.startswith("error: no package folder named UsrNone: looked under ") and str(Path(tmp) / "ws" / "packages") in missing \
             and str(Path.cwd() / "packages") in missing, missing
+
+
+def _capability_table():
+    rows = ["| Tool | Risk | Scope | Site write prerequisites | Evidence | May read secrets | May modify tests |",
+            "| --- | --- | --- | --- | --- | --- | --- |"]
+    for tool, cap in sorted(server.CAPABILITIES.items()):
+        risk = cap["risk"] + (f' / {cap["write_risk"]}' if cap["write_risk"] else "")
+        requirements = ", ".join(cap["requires"]).replace("|", " or ") or "-"
+        flags = ["yes" if cap[key] else "no" for key in ("produces_evidence", "may_read_secrets", "may_modify_tests")]
+        rows.append("| " + " | ".join([f"`{tool}`", risk, cap["scope"], requirements, *flags]) + " |")
+    return "\n".join(rows)
+
+
+def test_capability_coverage_readme_and_published_annotations():
+    import asyncio
+    import json
+    from families import FAMILIES
+
+    flat, _ = _families_run("flat", _NAMES)
+    assert set(json.loads(flat)) == set(server.CAPABILITIES)
+    readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+    assert readme.split("<!-- capabilities:start -->\n")[1].split("\n<!-- capabilities:end -->")[0] == _capability_table()
+    for published in asyncio.run(server.mcp.list_tools()):
+        members = FAMILIES[published.name].values() if published.name in FAMILIES else [published.name]
+        risks = {server.CAPABILITIES[t][key] for t in members for key in ("risk", "write_risk")} - {""}
+        hints = published.annotations.model_dump(by_alias=True)
+        assert hints["readOnlyHint"] == (risks == {"read"}), published.name
+        assert hints["destructiveHint"] == ("destructive" in risks), published.name
+
+
+def test_published_site_writes_check_the_project_before_dispatch():
+    import asyncio
+    import json
+
+    def call(tool, **arguments):
+        result = asyncio.run(server.mcp.call_tool(tool, arguments))
+        return result.content[0].text
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        project = folder / "project.json"
+        package = folder / "UsrPkg"
+        package.mkdir()
+        (package / "descriptor.json").write_text("{}", encoding="utf-8")
+
+        def write_project(kind, may_break=False):
+            project.write_text(json.dumps({"environment": {"kind": kind, "clioName": "dev", "mayBreak": may_break}}),
+                               encoding="utf-8")
+
+        with patch.dict(os.environ, {"CREATIO_KB_STATS_DIR": tmp, "CREATIO_KB_STATS": "1"}), \
+                patch.object(push_module, "push", return_value=0) as push, \
+                patch.object(server, "_site") as site, patch.object(server, "_ci", return_value="ok") as ci:
+            site.return_value.sql.return_value = [{"UsrStatus": "ok"}]
+            args = {"package": str(package), "env": str(project), "dry_run": True}
+            write_project("prod")
+            assert call("push_package", **args) == (
+                "refused: push_package needs kind dev or test, the project says prod (project.json environment.kind)")
+            assert call("env_sql", env=str(project), sql="select 1") == '{"UsrStatus": "ok"}'
+            assert call("env_sql", env=str(project), sql="select 1", write=True).startswith("refused: env_sql needs kind")
+            push.assert_not_called()
+            assert site.call_count == 1
+            write_project("dev")
+            assert call("push_package", **args) == "exit code 0"
+            assert push.call_args.args[1] == "dev" and push.call_args.kwargs["project"] == project
+            assert call("push_package", **(args | {"env": "dev"})).startswith("refused: push_package needs the site's kind")
+            assert call("push_package", **(args | {"env": "test", "project": str(project)})).endswith("environment.clioName")
+            assert call("push_package", **(args | {"env": str(folder / "missing.json")})).endswith("readable project.json environment")
+            assert call("ci_deploy", packages=tmp, env=str(project)).endswith("environment.mayBreak=true")
+            ci.assert_not_called()
+            write_project("test", may_break=True)
+            assert call("ci_deploy", packages=tmp, env=str(project)) == "ok"
+            assert ci.call_args.args[1][3] == "dev"
+            writer = {"env": "dev", "path": tmp, "child": "UsrOrder", "parent": "UsrPkg", "evidence": tmp}
+            assert (call("merge", action="run", **writer) if server.TOOLS == "families" else call("merge_run", **writer)).startswith(
+                "refused: merge_run needs the site's kind")
+            reader = {"env": "dev", "entity": "UsrOrder"}
+            with patch("creatio_schemas.testdata.make_fixture", return_value="ok"):
+                assert (call("records", action="fixture", **reader) if server.TOOLS == "families" else call("make_fixture", **reader)) == "ok"
+            rows = server.stats_log.read(1)
+            assert len([r for r in rows if r.get("refused") is True]) == 7
+            assert "refused: 7" in call("tool_stats").splitlines()
+
+
+def test_with_details_uses_the_temp_folder_and_keeps_each_answer():
+    full = "UsrOrder\n" * 100
+    with tempfile.TemporaryDirectory() as tmp, patch.object(server.tempfile, "gettempdir", return_value=tmp), \
+            patch.object(server, "strftime", return_value="20261130-120000"):
+        assert server._with_details("UsrOrder", 250, "schema_layers") == "UsrOrder"
+        assert not list(Path(tmp).iterdir())
+        for sequence in (1, 2):
+            answer = server._with_details(full, 250, "schema_layers")
+            path = Path(tmp) / "creatio-kb" / f"schema_layers-20261130-120000-{sequence}.jsonl"
+            assert answer.startswith("UsrOrder\n")
+            assert len(answer) <= 250 and answer.endswith(f"details: {path}")
+            assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == full.split("\n")
+
+
+def test_env_sql_details_contain_every_row():
+    rows = [{"Id": i, "Name": "UsrOrder"} for i in range(500)]
+    with tempfile.TemporaryDirectory() as tmp, patch.object(server.tempfile, "gettempdir", return_value=tmp), \
+            patch.object(server, "_site", return_value=_SqlEnv(rows[:5])) as site:
+        assert "details:" not in server.env_sql("dev", "select 1")
+        assert not list(Path(tmp).iterdir())
+        site.return_value = _SqlEnv(rows)
+        lines = server.env_sql("dev", "select 1", limit=0).splitlines()
+        shown = len(lines) - 1
+        assert 0 < shown < 500
+        assert lines[-1].startswith(f"showing {shown} of 500 rows; details: ")
+        assert len("\n".join(lines)) <= server.ENV_SQL_CAP
+        assert [json.loads(line) for line in lines[:-1]] == rows[:shown]
+        path, = (Path(tmp) / "creatio-kb").glob("env_sql-*.jsonl")
+        assert str(path) in lines[-1]
+        assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == rows
+        assert server.env_sql("dev", "select 1", limit=2).splitlines()[-1].startswith("showing 2 of 500 rows;")
+
+
+def _assert_large_answer(name, call):
+    full = "UsrOrder started\nstopped on: UsrStatus\n" + "UsrOrder detail\n" * 600
+    with tempfile.TemporaryDirectory() as tmp, patch.object(server.tempfile, "gettempdir", return_value=tmp):
+        answer = call(full)
+        path, = (Path(tmp) / "creatio-kb").glob(f"{name}-*.jsonl")
+        assert answer.startswith("UsrOrder started\nstopped on: UsrStatus\n")
+        assert len(answer) <= server.DETAILS_CAP
+        assert answer.splitlines()[-1] == f"details: {path}"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_process_runs_details():
+    def call(full):
+        with patch.object(server, "_site"), patch("creatio_schemas.runs.process_runs"), \
+                patch("creatio_schemas.runs.render_runs", return_value=full):
+            return server.process_runs("dev")
+    assert _assert_large_answer("process_runs", call).count("UsrOrder detail") == 600
+
+
+def test_process_error_details():
+    def call(full):
+        with patch.object(server, "_site"), patch("creatio_schemas.runs.process_error"), \
+                patch("creatio_schemas.runs.render_error", return_value=full):
+            return server.process_error("dev", "5d2a1c3e-0000-4000-8000-000000000001")
+    assert _assert_large_answer("process_error", call).count("UsrOrder detail") == 600
+
+
+def test_verify_pushed_details():
+    def call(full):
+        with patch.object(server, "_site"), patch("creatio_schemas.cli.resolve_package"), \
+                patch("creatio_schemas.verify.verify", return_value=[]), \
+                patch("creatio_schemas.verify.render", return_value=full + "1 same, 0 not"):
+            return server.verify_pushed("UsrPkg", "dev")
+    assert _assert_large_answer("verify_pushed", call)[-1] == "1 same, 0 not"
+
+
+def test_schema_layers_details():
+    def call(full):
+        with patch.object(server, "_site", return_value=_SqlEnv([])), \
+                patch("creatio_schemas.describe.layers.schema_layers"), \
+                patch("creatio_schemas.describe.layers.render", return_value=full):
+            return server.schema_layers("dev", "UsrOrder")
+    assert _assert_large_answer("schema_layers", call).count("UsrOrder detail") == 600
 
 
 if __name__ == "__main__":

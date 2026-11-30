@@ -1,0 +1,7 @@
+--environment	-e Environment name
+--login	-l User login (administrator permission required)
+--maintainer	-m Maintainer name
+--output-directory	- Directory that anchors the .clio-pages
+--password	-p User password
+--schema-name	- Page schema name to read
+--uri	-u Application uri

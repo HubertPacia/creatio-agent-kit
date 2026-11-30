@@ -1,0 +1,14 @@
+--body	- Full raw JavaScript schema body (a
+--body-file	- Path to a file containing the body.
+--dry-run	- Validate only and do not save
+--environment	-e Environment name
+--expected-checksum	- Baseline SysSchema checksum of the
+--force	- Skip the external-modification check
+--login	-l User login (administrator permission required)
+--maintainer	-m Maintainer name
+--mode	- Write mode: 'replace' (default) or
+--optional-properties	- JSON array of {key, value} objects to
+--password	-p User password
+--resources	- Valid JSON object of resource key-value
+--schema-name	- Page schema name to update
+--uri	-u Application uri

@@ -39,7 +39,7 @@ say so in chat and stop.
    that page (`where env=<name>` when another package registers it).
 3. **Write the tests.** Any tier, every tool: `.act` cases in the test framework, each saved in the folder of its tier under
    `<workspace>/tests/<Pkg>/` (`integration/` for backend, process and in-Creatio cases, `e2e/` for page cases, `unit/` for C#, the
-   page files in `pages/`; never in the task folder) as `<task id>-<AC>.act` with the headers `# ac:`, `# task:` and `# schema:`;
+   page files in `pages/`; never in the task folder) as `<task id>-<AC>.act` with the headers `# ac:`, `# task:` and `# schema:` (a C# unit test file: `// ac: AC-02`, `// task: 012`, `// schema: <Name>` in its first lines);
    a re-test (round 2 or 3, a regression row) is `run(package=<Pkg>, project=<project.json>)`: the three folders, nothing picked by hand
    (`recipe("get", "tools/uitests")`, the `creatio-tests` MCP: `dsl`, `cases`,
    `validate`, `run`, `analyse`, `schemas`, `last_report`). A page file comes from the package first - `pages.py from-schema <pkg> <Page> --out
@@ -53,9 +53,10 @@ say so in chat and stop.
    removed by the case.
 4. **Run.** Validate before a live run. Keep the full output of every failing command in
    `evidence/AC-nn-report-N.txt`.
-5. **Report.** Every criterion passed: `success-report.md`. Otherwise `report-N.md` where N is
+   When a `details:` file matters to a criterion, copy it into `evidence/` using its path and cite the copy in the report.
+5. **Report.** Keep the output of every `pass` row too (`evidence/AC-nn-run-N.txt`: the framework's report file for a case run, the command output for a probe or a unit run) and run `python no-code/tools/uitests/evidence.py manifest <task folder> --report <report>` before writing; paste its last line (`manifest: N criteria, N artifacts, site <id>`) under `## Coverage`, then run `python no-code/tools/uitests/trace.py <task folder> --project <project.json> --md` and paste the table under `## Traceability` (a criterion with no case or no evidence is not a pass: fix it or report the row). Every criterion passed: `success-report.md`. Otherwise `report-N.md` where N is
    one more than the reports present; one row per criterion, results from the vocabulary, a
-   `Tests written` list, a short `Notes for the author` (the author reads it and hands the rows to the dev) with what the evidence shows - not how
+   `Tests written` list (the whole report at most 6,000 characters: longer output goes to `evidence/` and the report names the path and the decisive line), a short `Notes for the author` (the author reads it and hands the rows to the dev) with what the evidence shows - not how
    to fix it. A step the DSL cannot express is a framework gap: write it into the case as `# framework: <what the step needs>` (the case
    is listed, not run), mark the criterion's row `not tested (framework gap)` with the gap's number, and call
    `report_gap(kind="framework", need=<the step>, instead=<what you did: a probe, nothing>)` at that moment, not at the end.

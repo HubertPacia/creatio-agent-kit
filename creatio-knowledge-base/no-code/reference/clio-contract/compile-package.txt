@@ -1,0 +1,10 @@
+--authappuri	- OAuth app URI
+--clientid	- OAuth client id
+--clientsecret	- OAuth client secret
+--environment	-e Environment name
+--login	-l User login (administrator permission required)
+--maintainer	-m Maintainer name
+--password	-p User password
+--uri	-u Application uri
+--wait	- Block until the environment reports that
+--wait-timeout	- Max seconds to wait for each package build

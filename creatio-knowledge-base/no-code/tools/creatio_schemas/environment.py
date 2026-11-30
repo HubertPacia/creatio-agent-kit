@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
@@ -131,6 +132,25 @@ def _run_clio(args: list[str]) -> tuple[int, str]:
     return r.returncode, r.stdout + r.stderr
 
 
+_PIN_WARNED = False
+
+
+def pinned_version(project: Path | str | None) -> str | None:
+    """`environment.clioVersion` of a project.json: the clio the project is pinned to."""
+    if not project:
+        return None
+    return (json.loads(Path(project).read_text(encoding="utf-8-sig")).get("environment") or {}).get("clioVersion")
+
+
+def pin_note(installed: str, pinned: str | None) -> str | None:
+    """`clio <installed> (pinned <x>)` once per process when the installed clio is not the pinned one: a warning, not a stop."""
+    global _PIN_WARNED
+    if not pinned or installed == pinned or _PIN_WARNED:
+        return None
+    _PIN_WARNED = True
+    return f"clio {installed} (pinned {pinned})"
+
+
 _GUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _LOOKUP_EQ = re.compile(rf"(?<![\w/'])([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\beq\b)\s*({_GUID})\b")
 
@@ -149,7 +169,7 @@ class Environment:
     """One Creatio site. `opener` (urllib-style `.open(request, timeout=)`) and `clio_run` are for tests."""
 
     def __init__(self, url: str, login: str, password: str, net_core: bool = False, clio_name: str | None = None,
-                 opener=None, clio_run=None, timeout: int = 120):
+                 opener=None, clio_run=None, timeout: int = 120, clio_pinned: str | None = None):
         if not url:
             raise ValueError("an environment url is required")
         self.url = url.rstrip("/") + "/"
@@ -157,6 +177,7 @@ class Environment:
         self.net_core, self.clio_name, self.timeout = net_core, clio_name, timeout
         self._opener = opener or urllib.request.build_opener()
         self._clio_run = clio_run or _run_clio
+        self.clio_pinned = clio_pinned
         self._cookies: dict[str, str] = {}
         self._logged_in = False
 
@@ -177,7 +198,8 @@ class Environment:
                 net_core = bool(_clio_env(e["clioName"], settings).get("IsNetCore"))
             except (FileNotFoundError, KeyError):
                 net_core = False
-        return cls(e.get("url", ""), e.get("login", ""), e.get("password", ""), bool(net_core), e.get("clioName"), **kw)
+        return cls(e.get("url", ""), e.get("login", ""), e.get("password", ""), bool(net_core), e.get("clioName"),
+                   clio_pinned=e.get("clioVersion"), **kw)
 
     # -- HTTP ------------------------------------------------------------------ #
 
@@ -311,6 +333,11 @@ class Environment:
     def _need_clio(self) -> str:
         if not self.clio_name:
             raise ValueError("SQL runs through clio: the environment needs its clio name (from_clio, or project.json clioName)")
+        if self.clio_pinned:
+            found = re.search(r"clio:\s*(\S+)", self._clio_run(["ver"])[1])
+            note = pin_note(found.group(1) if found else "unknown", self.clio_pinned)
+            if note:
+                print(note, file=sys.stderr)
         return self.clio_name
 
     def sql(self, text: str, counts: list | None = None) -> list[dict]:

@@ -6,6 +6,7 @@
     "login": "Supervisor",
     "password": "change-me",
     "platformVersion": "8.2.3",
+    "clioVersion": "8.1.0.158",
     "database": "PostgreSQL",
     "mayBreak": true,
     "customLayer": "Custom"
@@ -31,6 +32,11 @@
   "sandbox": {
     "objects": ["UsrOrder", "UsrShipment"],
     "records": { "UsrOrder": ["5d2a1c3e-0000-4000-8000-000000000001"] }
+  },
+  "ownership": {
+    "repo": ["UsrModel", "UsrCode"],
+    "designer": ["Custom", "UsrApp_*"],
+    "shared": ["UsrSales"]
   },
   "readOnly": [
     "C:\\Creatio\\workspaces\\client-prod-copy"

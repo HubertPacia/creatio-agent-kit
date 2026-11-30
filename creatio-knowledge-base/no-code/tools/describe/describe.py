@@ -260,6 +260,14 @@ def main(argv=None) -> int:
     mk.add_argument("-e", "--env", help="clio environment name: the site's layer order, Custom layers, logged process runs")
     mk.add_argument("--project", help="project.json holding the environment")
     mk.add_argument("--apply", action="store_true", help="write, move and delete the files (without it: print only)")
+    ac = sub.add_parser("arch-check", help="architecture.json: every object defined in a domain package and every layer there that adds columns; read-only, exit 1 when there is one")
+    ac.add_argument("path")
+    ac.add_argument("--config", required=True, help="architecture.json: the level-1 package, the domain packages, the exceptions")
+    asp = sub.add_parser("arch-split", help="the arch-check findings moved into the level-1 package: definitions with their UId, new columns with theirs (required flag and default stay in the domain layer); --apply writes; exit 1 on a stop")
+    asp.add_argument("path")
+    asp.add_argument("schemas", nargs="*", metavar="Schema", help="only these (default: every finding)")
+    asp.add_argument("--config", required=True)
+    asp.add_argument("--apply", action="store_true", help="write the files (without it: the plan only)")
     mr = sub.add_parser("merge-run", help="merge-package with tests, snapshots and push around it, evidence in a folder; without --apply a rehearsal; exit 1 on a stop, red case or difference, 3 when paused")
     mr.add_argument("path")
     mr.add_argument("child")
@@ -318,6 +326,15 @@ def main(argv=None) -> int:
         return columns_check_command(args)
     if args.command in ("snapshot", "compare"):
         return snapshot_command(args)
+    if args.command in ("arch-check", "arch-split"):
+        from creatio_schemas.describe.architecture import arch_check, arch_split
+        try:
+            text, code = arch_check(args.path, args.config) if args.command == "arch-check" else arch_split(args.path, args.config, args.schemas, args.apply)
+        except (ValueError, KeyError, OSError, RuntimeError, QueryError) as e:
+            print(f"error: {_message(e)}", file=sys.stderr)
+            return 2
+        print(text)
+        return code
     if args.command == "merge-run":
         from creatio_schemas.describe.merge_run import Engines, merge_run
         try:

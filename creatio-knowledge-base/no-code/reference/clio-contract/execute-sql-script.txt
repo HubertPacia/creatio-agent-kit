@@ -1,0 +1,10 @@
+--destination-path	-d Path to save the result file
+--environment	-e Environment name
+--file	-f Path to the SQL script file
+--login	-l User login (administrator permission required)
+--maintainer	-m Maintainer name
+--password	-p User password
+--silent	- Suppress console output
+--uri	-u Application uri
+--view	-v Output format: table, json, csv, xlsx (default: table)
+pos 0	Value Sql script to execute

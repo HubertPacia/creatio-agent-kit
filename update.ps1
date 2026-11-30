@@ -4,6 +4,7 @@ $root = $PSScriptRoot
 
 git -C $root fetch --prune
 git -C $root pull --ff-only
+# --skills reads the profile stored by `agent_setup.py --profile` (~/.claude/creatio-agent-kit.json), so a pull keeps lite or team.
 if (Get-Command py -ErrorAction SilentlyContinue) { py -3 "$root\agent_setup.py" --skills } else { python "$root\agent_setup.py" --skills }
 
 $servers = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*$root*mcp-server\server.py*" })
@@ -13,3 +14,4 @@ foreach ($p in $servers) {
 }
 if ($servers.Count -eq 0) { "no MCP server of the kit was running" }
 "next: /mcp in Claude Code reconnects the servers (or start a new session)"
+if (Get-Command py -ErrorAction SilentlyContinue) { py -3 "$root\agent_setup.py" --doctor } else { python "$root\agent_setup.py" --doctor }

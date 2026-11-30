@@ -7,6 +7,10 @@ import tempfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(TOOLS))
+from creatio_schemas.facts import load  # noqa: E402
+from sync_facts import parse  # noqa: E402
+
 IGNORE = shutil.ignore_patterns("__pycache__", "fixtures", ".creatio-*")
 
 
@@ -43,6 +47,37 @@ def test_block_is_written_and_a_second_run_changes_nothing():
 def test_the_repository_readmes_are_in_sync():
     out = run(TOOLS)
     assert all(line.startswith("same") for line in out.splitlines()), out  # run the script and commit the READMEs
+
+
+def test_the_facts_ledger_is_in_sync():
+    records = parse()
+    assert load() == records
+    assert sum(record["status"] == "verified" for record in records) == 150
+    assert sum(record["status"] == "unverified" for record in records) == 14
+    by_id = {record["id"]: record for record in records}
+    assert by_id["P-2.26"]["scope"] == {"platform": ["8.3.2"]}
+    assert by_id["P-1.16"]["proof"] == "run+read"
+    assert by_id["P-5.5"]["scope"]["deployment"] == [".NET Framework"]
+
+
+def test_malformed_facts_report_the_line():
+    cases = [
+        ("**P-1 UsrOrder**", 1, "fact outside a section"),
+        ("## Data\n\n**P-X UsrOrder**", 3, "invalid fact paragraph"),
+        ("## Data\n\n**P-1 UsrOrder**\n**P-2 UsrOrder**", 3, "invalid fact paragraph"),
+        ("## Data\n\n**P-1 UsrOrder**\n\n**P-1 UsrOrder**", 5, "duplicate fact"),
+        ("## Not verified\n\n| N-X | UsrOrder | middle | run |", 3, "invalid unverified row"),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "platform-facts.md"
+        for text, line, reason in cases:
+            source.write_text(text, encoding="utf-8")
+            try:
+                parse(source)
+            except ValueError as exc:
+                assert str(exc).startswith(f"platform-facts.md:{line}: {reason}")
+            else:
+                raise AssertionError(f"parser accepted {reason}")
 
 
 if __name__ == "__main__":

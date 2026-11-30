@@ -39,7 +39,15 @@ With the software already there (or on macOS and Linux) run the registration alo
 ```bash
 py -3 agent_setup.py                 # python3 on macOS and Linux; --dry-run prints the commands, --check plans only
 py -3 agent_setup.py --agents codex  # one agent instead of every one found: claude, codex, copilot
+py -3 agent_setup.py --profile lite  # the smaller wiring below; the choice is stored in ~/.claude/creatio-agent-kit.json and `update.ps1` keeps it
 ```
+
+| Profile | Wires | For |
+|---|---|---|
+| `team` (default) | `creatio-kb` (every tool), `creatio-tests`, the other servers, all six skills | a team running the author/dev/tester loop |
+| `lite` | `creatio-kb` with `CREATIO_KB_ROLE=dev`, the other servers (no `creatio-tests`), the skills `creatio-kb` and `creatio-dev` (works alone from a `task.md` and a `project.json`) | one developer who wants the knowledge base, the push and the gate; switch to `team` by running the setup with `--profile team` |
+
+`--check` prints the chosen profile, the servers and the skills it would wire.
 
 The script creates the virtual environments of both MCP servers once, then, for every agent CLI it finds, registers
 `creatio-kb`, `creatio-tests`, `context7`, `microsoft-learn`, (with the .NET 10 SDK) `roslyn-codelens` and (with clio on

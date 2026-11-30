@@ -197,12 +197,15 @@ class NotGitTree(RuntimeError):
     """The workspace is not a git work tree (S46-T08)."""
 
 
-def precommit(workspace: Path | str, notes: list[str] | None = None) -> list[str]:
+def precommit(workspace: Path | str, notes: list[str] | None = None, project: Path | str | None = None) -> list[str]:
     """`<path>: <reason>` for each staged file (added, copied, modified, renamed) that must not be committed: over 5 MB,
     an archive, a binary outside `packages/<P>/Files/Bin` of an assembly package, a file outside `packages/` and the
     known roots, a system setting value binding (`setting_bindings`), an object whose new columns or new schema the site already has
     (`site_clashes`, S31-T12; `notes` collects what does not stop: `no site pass yet`, a physical column). Paths are relative to the
-    workspace; files outside it are not looked at."""
+    workspace. The optional project selects the target database for staged SQL lint."""
+    from ..text import mask
+    from . import lint
+
     workspace = Path(workspace).resolve()
     if not workspace.is_dir():
         raise FileNotFoundError(f"{workspace} is not a folder")
@@ -215,6 +218,15 @@ def precommit(workspace: Path | str, notes: list[str] | None = None) -> list[str
     staged = [p for p in _git(workspace, ["diff", "--cached", "--name-only", "-z", "--relative", "--diff-filter=ACMR"]).split("\0") if p]
     out = []
     allowed = allowed_settings(workspace)
+    database = None
+    if project:
+        project_path = workspace / project
+        try:
+            database = (json.loads(project_path.read_text(encoding="utf-8-sig")).get("environment") or {}).get("database")
+        except (OSError, ValueError, AttributeError) as e:
+            raise RuntimeError(f"could not read project: {e}") from e
+    lookups = None
+    checked_sql = set()
     for rel in staged:
         parts, low = rel.split("/"), rel.lower()
         out += setting_bindings(workspace, rel, allowed)
@@ -229,6 +241,38 @@ def precommit(workspace: Path | str, notes: list[str] | None = None) -> list[str
             out.append(f"{rel}: a binary outside Files/Bin of an assembly package")
         if parts[0] != "packages" and parts[0] not in KNOWN_ROOTS:
             out.append(f"{rel}: outside packages/ (known roots: {', '.join(KNOWN_ROOTS)})")
+        if len(parts) < 5 or parts[0] != "packages":
+            continue
+        findings = []
+        if low.endswith(".cs") and (parts[2:4] == ["Files", "cs"] or
+                                     (len(parts) == 5 and parts[2] == "Schemas" and parts[4] == parts[3] + ".cs")):
+            text = _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff")
+            code = mask(text)
+            if lookups is None:
+                lookups = lint.indexed_lookups(workspace)
+            findings.extend(lint.esq_in_loop(rel, code))
+            findings.extend(lint.esq_without_limit(rel, text, code))
+            findings.extend(lint.lookup_without_cache(rel, text, code, lookups))
+        elif len(parts) == 5 and parts[2] == "Schemas" and parts[4] == "metadata.json":
+            text = _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff")
+            findings.extend(lint.script_task_too_long(rel, text))
+        elif len(parts) == 5 and parts[2] == "SqlScripts" and database in (None, "PostgreSQL"):
+            descriptor = "/".join(parts[:4] + ["descriptor.json"])
+            if low.endswith(".sql"):
+                findings.extend(lint.mssql_only_sql(rel, _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff")))
+            if (low.endswith(".sql") or rel == descriptor) and descriptor not in checked_sql:
+                checked_sql.add(descriptor)
+                try:
+                    data = json.loads(_git(workspace, ["show", f":./{descriptor}"]).lstrip("\ufeff"))
+                except (RuntimeError, ValueError):
+                    data = {}
+                findings.extend(lint.sql_backward_compatible(descriptor, data))
+        for path, line, rule, message in findings:
+            finding = f"{path}:{line}: {rule}: {message}"
+            if rule == "esq-in-loop" or (rule in {"mssql-only-sql", "sql-backward-compatible"} and database == "PostgreSQL"):
+                out.append(finding)
+            elif notes is not None:
+                notes.append(finding)
     return out
 
 

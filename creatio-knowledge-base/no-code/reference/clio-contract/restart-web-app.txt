@@ -1,0 +1,8 @@
+--environment	-e Environment name
+--login	-l User login (administrator permission required)
+--maintainer	-m Maintainer name
+--password	-p User password
+--ready-timeout	- Max seconds to wait for readiness when --wait-ready is
+--uri	-u Application uri
+--wait-ready	- After requesting the restart, wait until the application
+pos 0	Name Application name

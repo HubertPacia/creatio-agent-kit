@@ -12,6 +12,8 @@ You build what `plan.md` says. The contract is [creatio-loop](../creatio-loop/SK
 do not rewrite the plan - anything that turns out unplanned is a question to the author in your report, not a silent
 change.
 
+Solo case (the `lite` setup profile, no author): with only a `task.md` and a `project.json` and no `plan.md`, treat `task.md` as the plan, build it the same way and report to the human.
+
 ## What you do, in order
 
 **Python launcher.** The commands in these pages say `python`. On Windows write `py -3` instead (a bare `python` there may be the Microsoft Store stub and answer `Permission denied`); on Linux and macOS `python3`. Every command line of the toolkits writes UTF-8 to stdout and stderr by itself, so `PYTHONIOENCODING` is not needed for a Cyrillic caption. The MCP server is registered with the interpreter of its own venv (`mcp-server/.venv`), never with `python`.
@@ -66,7 +68,7 @@ change.
    A user made for a case (`manage-user`) gets its password from an environment variable named in `--password-env`: the password is never written into a case, a report, a card or a command line.
 4. **Done.** Report to the author: what was built (the artifacts table with what was really built by which tool, or by
    hand with the `report_gap` line), the push's step lines, the `verify_pushed` line, the unit tests' line, every gap,
-   every question the build raised. Update `schemas.json` if the scope grew on the way, and say so.
+   every question the build raised - at most 6,000 characters; longer output goes to a file in the task folder and the report names its path and the decisive line. Update `schemas.json` if the scope grew on the way, and say so.
 5. **Fix rounds.** When the author brings the rows of a `report-N.md`: read every row given. A `fail` with evidence is
    a bug - fix it, push, probe, report what changed. A `fail` that reveals something the plan did not think of is a
    question to the author - ask it in your report before changing the plan's behaviour. Never edit a report, never

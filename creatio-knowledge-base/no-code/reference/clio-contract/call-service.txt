@@ -1,0 +1,7 @@
+--auth-app-uri	- OAuth app URI
+--client-id	- OAuth client id
+--client-secret	- OAuth client secret
+--maintainer	- Maintainer name. Long form only for this command, because -m is taken
+--service-path	- Route service path, relative to the application root
+--silent	- Use default behavior without user interaction
+--timeout	- Request timeout in milliseconds. 60000 when omitted

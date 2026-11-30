@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import fnmatch
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .clio import Clio
+from .environment import pin_note, pinned_version
 from .files import read_text, write_text
 from .schema import Descriptor
 
@@ -198,7 +200,34 @@ def _dated_after(descriptor: Path, site: str | None) -> bool:
     return ms // 1000 >= int(site_s)
 
 
-def _same_as_working_copy(package: Path, row: dict) -> bool:
+def ownership_mode(project: Path | str | None, package: str) -> str:
+    """`designer`, `shared` or `repo` for a package name: the first of project.json `ownership` whose patterns (fnmatch) match;
+    a package not listed, or no project, is `repo`."""
+    owned = (json.loads(Path(project).read_text(encoding="utf-8-sig")).get("ownership") or {}) if project else {}
+    return next((m for m in ("designer", "shared", "repo") if any(fnmatch.fnmatchcase(package, p) for p in owned.get(m) or [])), "repo")
+
+
+def _span(seconds: float) -> str:
+    """`2 d 3 h`, `5 h 10 min`, `12 min`: the two largest units of a gap."""
+    m = int(abs(seconds) // 60)
+    d, h, m = m // 1440, m % 1440 // 60, m % 60
+    return f"{d} d {h} h" if d else f"{h} h {m} min" if h else f"{m} min"
+
+
+def drift_line(package: Path, row: dict) -> str:
+    """One drifted schema: when and by whom the site changed it, and (the folder's descriptor is dated) which side is newer and by how long."""
+    line = f"{row['Name']} (changed on the site {str(row.get('modifiedOn') or '')[:16]} by {row.get('modifiedBy') or '?'}"
+    line += ", IsChanged" if str(row.get("isChanged")).lower() in ("true", "1") else ""
+    try:
+        wc = int(re.search(r"/Date\((\d+)", (package / "Schemas" / str(row["Name"]) / "descriptor.json").read_text(encoding="utf-8-sig")).group(1)) // 1000
+        site = int(datetime.fromisoformat(str(row["modifiedOn"]).split(".")[0]).replace(tzinfo=timezone.utc).timestamp())
+    except (OSError, AttributeError, ValueError, TypeError, KeyError):
+        return line + ")"
+    when = datetime.fromtimestamp(wc, timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return f"{line}; {'site' if site > wc else 'working copy'} newer by {_span(site - wc)}, working copy {when})"
+
+
+def _same_as_working_copy(package: Path, row: dict, by_body: bool = False) -> bool:
     """A site schema newer than the commit is this push's own when the folder's descriptor is dated at or after it (downloaded
     from that state, maybe edited since: nothing of the site's is lost), or when its MetaData and largest body have the md5 of
     the folder's metadata.json and .js/.cs (line endings tolerated) and it is not `IsChanged` (the push clears it; a designer
@@ -207,7 +236,7 @@ def _same_as_working_copy(package: Path, row: dict) -> bool:
     folder = package / "Schemas" / str(row.get("Name"))
     if _dated_after(folder / "descriptor.json", row.get("modifiedOn")):
         return True
-    if str(row.get("isChanged")).lower() in ("true", "1"):
+    if not by_body and str(row.get("isChanged")).lower() in ("true", "1"):
         return False
     meta, body = folder / "metadata.json", _body_file(folder, folder.name)
     if not row.get("meta") or not meta.is_file() or _compare(str(row["meta"]), meta.read_bytes()) not in (None, "line endings"):
@@ -629,7 +658,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
           force: bool = False, baseline: Path | None = None, skip_drift: bool = False,
           skip_foreign_files: bool = False, skip_sql_dates: bool = False,
           skip_compile_package: bool = False, bin_dir: Path | None = None, allow_removed: list[str] | None = None,
-          skip_stale_bin: bool = False, build: bool = False) -> int:
+          skip_stale_bin: bool = False, build: bool = False, keep_site: list[str] | None = None) -> int:
     package = Path(package).resolve()
     allowed = sorted({s.strip() for s in allow_removed or [] if s.strip()})
     try:
@@ -642,6 +671,8 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     start = time.monotonic()
     version = clio.version()
     log(f"clio: {version}")
+    if note := pin_note(version, pinned_version(project)):
+        log(note)
     statements = [f'update "{table}" set "IsChanged"=false' for table in ISCHANGED_TABLES]
     statements.append(LOCALIZABLE_CLEAR.format(uid=str(descriptor.get("UId") or "").replace("'", "''")))  # D82
     commit, changed, compilation_log = None, None, ""
@@ -676,7 +707,12 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             raise RuntimeError(f"invalid git commit timestamp: {commit}") from exc
         changed = _changed_files(package)
 
+    mode = ownership_mode(project, pkg_name)
+    keep = {s.strip() for s in keep_site or [] if s.strip()}
+
     def drift():
+        if mode == "designer":
+            raise RuntimeError("designer-owned: pull it first (describe.py review <pkg> after clio pull-pkg)")
         if skip_drift:
             return "skipped"
         if dry_run:
@@ -699,12 +735,27 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             detail(f"  {exc}")
             return "not checked (clio returned no result)"
         foreign = [r for r in rows if not _same_as_working_copy(package, r)]
-        lines = [f"{r['Name']} (changed on the site {str(r.get('modifiedOn') or '')[:16]} by {r.get('modifiedBy') or '?'}"
-                 + (", IsChanged)" if str(r.get("isChanged")).lower() in ("true", "1") else ")") for r in foreign]
+        if keep:  # shared: the named schemas stay as the site has them, so the folder must already hold the site's copy
+            if not force:
+                raise RuntimeError("--keep-site needs --force")
+            if mode != "shared":
+                raise RuntimeError(f"--keep-site is for shared packages ({pkg_name} is {mode}-owned)")
+            unknown = sorted(keep - {r["Name"] for r in rows})
+            stale = sorted(r["Name"] for r in rows if r["Name"] in keep and not _same_as_working_copy(package, r, by_body=True))
+            if unknown or stale:
+                raise RuntimeError("--keep-site: " + "; ".join(([f"not drifted: {', '.join(unknown)}"] if unknown else [])
+                                   + ([f"the folder differs from the site, refresh it first (clio pull-pkg, describe.py review): {', '.join(stale)}"] if stale else [])))
+            foreign = [r for r in foreign if r["Name"] not in keep]
+        lines = [drift_line(package, r) for r in foreign]
+        if mode == "shared" and lines:
+            for line in lines:
+                log(f"  {line}")
+            raise RuntimeError("shared: resolve the drift (pull-back or --force --keep-site <Schema,..>)")
         if lines and not force:
             raise RuntimeError(", ".join(lines))
+        kept = f"; kept as the site has them: {', '.join(sorted(keep))}" if keep else ""
         ours = f" ({len(rows) - len(foreign)} newer than the commit, dated before the folder or same as the working copy)" if len(rows) > len(foreign) else ""
-        return f"forced ({len(foreign)} changed: {', '.join(lines)})" if lines else "ok" + ours
+        return f"forced ({len(foreign)} changed: {', '.join(lines)})" if lines else "ok" + ours + kept
 
     def package_schemas():
         if dry_run:

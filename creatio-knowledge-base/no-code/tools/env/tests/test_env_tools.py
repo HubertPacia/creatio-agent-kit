@@ -581,6 +581,17 @@ def test_cancel_runs_posts_cancel_execution_on_a_dev_project_and_reads_the_log_b
         folder.rmdir()
 
 
+def test_a_pinned_clio_version_that_differs_is_one_stderr_line():
+    from creatio_schemas import environment
+    environment._PIN_WARNED = False
+    err = io.StringIO()
+    e = Environment("https://s", "u", "p", clio_name="dev", clio_run=lambda args: (0, "[INF] - clio:   8.1.0.158\n"), clio_pinned="7.0.0.1")
+    with contextlib.redirect_stderr(err):
+        e._need_clio()
+        e._need_clio()
+    assert err.getvalue() == "clio 8.1.0.158 (pinned 7.0.0.1)\n", err.getvalue()
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

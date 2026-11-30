@@ -17,6 +17,8 @@ re-registers without duplicates.
     py -3 agent_setup.py --agents codex      # one or more of claude, codex, copilot (comma-separated)
     py -3 agent_setup.py --dry-run           # print the commands only
     py -3 agent_setup.py --check             # what would be set up, register nothing
+    py -3 agent_setup.py --profile lite      # lite: creatio-kb (role dev) + the creatio-kb and creatio-dev skills; team (default): everything
+    py -3 agent_setup.py --doctor [--project <project.json>]   # one JSON object, ready + checks, exit 1 when not ready; update.ps1 ends with it
     py -3 agent_setup.py --skills            # refresh the installed skill copies only (update.ps1 runs it after the pull)
 Where each agent keeps it: Claude Code `claude mcp` (user scope) and ~/.claude/skills; Codex ~/.codex/config.toml
 and ~/.agents/skills; Copilot ~/.copilot/mcp-config.json and ~/.agents/skills (Copilot reads ~/.agents/skills too).
@@ -26,9 +28,13 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -38,8 +44,22 @@ ARGS = sys.argv[1:]
 DRY_RUN = "--dry-run" in ARGS
 WIN = sys.platform == "win32"
 HOME = Path.home()
-SKILLS = ("creatio-kb", "creatio-author", "creatio-dev", "creatio-tester", "creatio-loop", "creatio-merge")
+PROFILES = {"lite": ("creatio-kb", "creatio-dev"), "team": ("creatio-kb", "creatio-author", "creatio-dev", "creatio-tester", "creatio-loop", "creatio-merge")}
+PROFILE_FILE = HOME / ".claude" / "creatio-agent-kit.json"  # read by update.ps1 through --skills, so a pull keeps the profile
 SKILL_HOMES = {"claude": HOME / ".claude" / "skills", "codex": HOME / ".agents" / "skills", "copilot": HOME / ".agents" / "skills"}
+
+
+def stored_profile() -> str:
+    try:
+        return json.loads(PROFILE_FILE.read_text(encoding="utf-8")).get("profile", "team")
+    except (OSError, ValueError):
+        return "team"
+
+
+PROFILE = ARGS[ARGS.index("--profile") + 1] if "--profile" in ARGS and ARGS.index("--profile") + 1 < len(ARGS) else stored_profile()
+if PROFILE not in PROFILES:
+    sys.exit(f"unknown profile {PROFILE!r}: lite or team")
+SKILLS = PROFILES[PROFILE]
 
 
 def python_launcher() -> list[str] | None:
@@ -120,6 +140,19 @@ def register(agent: str, exe: str, name: str, command: list[str] | None = None, 
         run(f"{agent}: add {name}", [exe, "mcp", "add"] + (["--transport", "http", name, url] if url else [name, *env_args, "--", *command]))
 
 
+def clio_autoupdate_state(clio: str) -> str:
+    """What `clio autoupdate` answers: the kit pins clio, so an unattended update must stay off (README of env/, "The clio contract")."""
+    out = subprocess.run([clio, "autoupdate"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    return next((line.split(" - ", 1)[-1] for line in out.splitlines() if "utomatic" in line), "unknown")
+
+
+def clio_contract_check() -> int:
+    """`clio_contract.py check`: the installed clio against the snapshots of no-code/reference/clio-contract; 1 on a difference."""
+    r = subprocess.run([sys.executable, str(KB / "no-code" / "tools" / "clio_contract.py"), "check"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    print("clio contract: " + (r.stdout.strip() or r.stderr.strip()))
+    return r.returncode
+
+
 def decline_clio_telemetry() -> None:
     """clio's MCP asks every agent for telemetry consent until `~/.clio/telemetry/consent.json` holds an answer (`CLIO_TELEMETRY_HOME`
     moves it); written once as `denied`, never over an existing answer. The shape is clio's `ConsentState` (clio 8.1.0.158)."""
@@ -157,7 +190,81 @@ def venv_python(server_dir: Path, launcher: list[str], install: list[str]) -> Pa
     return py
 
 
+def check_result(ok: bool, detail: str, fix: str) -> dict:
+    return {"status": "ok" if ok else "failed", "detail": detail, "fix": "" if ok else fix}
+
+
+def same_tree(a: Path, b: Path) -> bool:
+    """Two folders hold the same files with the same bytes (__pycache__ aside)."""
+    def files(root: Path) -> dict[str, bytes]:
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    return a.is_dir() and b.is_dir() and files(a) == files(b)
+
+
+def registered_servers(agent: str) -> set[str]:
+    """The MCP server names in the agent's own user config file; no agent process is started."""
+    try:
+        if agent == "claude":
+            return set(json.loads((HOME / ".claude.json").read_text(encoding="utf-8")).get("mcpServers", {}))
+        if agent == "copilot":
+            return set(json.loads((HOME / ".copilot" / "mcp-config.json").read_text(encoding="utf-8-sig")).get("mcpServers", {}))
+        return set(re.findall(r'^\[mcp_servers\."?([\w.-]+?)"?\]', (HOME / ".codex" / "config.toml").read_text(encoding="utf-8"), re.M))
+    except (OSError, ValueError):
+        return set()
+
+
+def venv_of(server_dir: Path) -> Path:
+    return server_dir / ".venv" / ("Scripts/python.exe" if WIN else "bin/python")
+
+
+def doctor(project_file: str | None = None) -> dict:
+    """This machine's readiness as data: {"ready": bool, "checks": {name: {status, detail, fix}}}; a failed check names its fix."""
+    checks = {"python": check_result(sys.version_info >= (3, 10), sys.version.split()[0], "install Python 3.10 or newer")}
+    gone = [str(v) for v in [venv_of(KB / "mcp-server")] + ([venv_of(TESTS / "mcp-server")] if PROFILE == "team" else []) if not v.exists()]
+    checks["venv"] = check_result(not gone, "missing: " + ", ".join(gone) if gone else "found", "py -3 agent_setup.py")
+    wanted = {"creatio-kb", "context7", "microsoft-learn"} | ({"creatio-tests"} if PROFILE == "team" else set())
+    found = find_agents()
+    lacking = {a: sorted(wanted - registered_servers(a)) for a in found}
+    lacking = {a: m for a, m in lacking.items() if m}
+    checks["mcp_servers"] = check_result(bool(found) and not lacking, "; ".join(f"{a}: missing {', '.join(m)}" for a, m in lacking.items())
+                                         or ", ".join(found) or "no agent CLI found", "py -3 agent_setup.py")
+    stale = [f"{a}/{s}" for a in found for s in SKILLS if not same_tree(KB / "skill" / s, SKILL_HOMES[a] / s)]
+    checks["skills"] = check_result(bool(found) and not stale, "differ or missing: " + ", ".join(stale) if stale else f"{len(SKILLS)} identical", "py -3 agent_setup.py --skills")
+    clio = shutil.which("clio")
+    ver = re.search(r"clio:\s*(\S+)", subprocess.run([clio, "ver"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout) if clio else None
+    checks["clio"] = check_result(bool(ver), ver.group(1) if ver else "not on PATH", "dotnet tool install -g clio")
+    if PROFILE == "team":
+        built = glob.glob(str(TESTS / "src" / "CreatioAutoTests.Cli" / "bin" / "**" / "CreatioAutoTests.Core.dll"), recursive=True)
+        checks["test_framework"] = check_result(bool(built), "built" if built else "no CreatioAutoTests.Core.dll under src/CreatioAutoTests.Cli/bin", f"dotnet build {TESTS}")
+    if project_file:
+        project = json.loads(Path(project_file).read_text(encoding="utf-8-sig"))
+        env, ws = project.get("environment") or {}, (project.get("package") or {}).get("workspace")
+        try:
+            urllib.request.urlopen(urllib.request.Request(env.get("url", "")), timeout=15)
+            up, why = True, "answers"
+        except urllib.error.HTTPError:  # any HTTP answer means the site is up
+            up, why = True, "answers"
+        except (OSError, ValueError) as exc:
+            up, why = False, str(exc)[:120]
+        checks["site"] = check_result(up, why, "start the site, or fix environment.url in project.json")
+        fresh, why = False, "no fingerprint file"
+        try:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(json.loads((Path(ws) / ".creatio-env" / f"{env.get('clioName')}.json").read_text(encoding="utf-8-sig"))["takenAt"])
+            fresh, why = age < timedelta(days=7), f"{age.days} days old"
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        checks["fingerprint"] = check_result(fresh, why, f"py -3 creatio-knowledge-base/no-code/tools/env/fingerprint.py --project {project_file}")
+    return {"ready": all(c["status"] == "ok" for c in checks.values()), "checks": checks}
+
+
 def main() -> None:
+    if "--doctor" in ARGS:
+        report = doctor(ARGS[ARGS.index("--project") + 1] if "--project" in ARGS else None)
+        print(json.dumps(report, indent=2))
+        sys.exit(0 if report["ready"] else 1)
+    if "--profile" in ARGS and not DRY_RUN and "--check" not in ARGS:
+        PROFILE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PROFILE_FILE.write_text(json.dumps({"profile": PROFILE}), encoding="utf-8")
     if "--skills" in ARGS:
         for agent in find_agents():
             install_skills(agent)
@@ -172,16 +279,21 @@ def main() -> None:
     print("Agents: " + (", ".join(f"{n} ({e})" for n, e in agents.items()) or "none found (claude, codex, copilot not on PATH)"))
     clio = shutil.which("clio")
     if "--check" in ARGS:
-        print("Servers: creatio-kb, creatio-tests, context7, microsoft-learn" + (", roslyn-codelens" if roslyn else " (roslyn-codelens skipped: no .NET 10 SDK)")
+        print(f"Profile: {PROFILE}")
+        print("Servers: creatio-kb" + (" (CREATIO_KB_ROLE=dev)" if PROFILE == "lite" else ", creatio-tests") + ", context7, microsoft-learn" + (", roslyn-codelens" if roslyn else " (roslyn-codelens skipped: no .NET 10 SDK)")
               + (", clio" if clio else " (clio skipped: not on PATH - dotnet tool install -g clio)"))
         print("Skills: " + ", ".join(SKILLS))
+        if clio:
+            print("clio auto-update: " + clio_autoupdate_state(clio) + " (setup runs `clio autoupdate --disable`)")
+            if clio_contract_check():
+                sys.exit(1)
         return
     if not agents:
         sys.exit("No agent CLI found. Install Claude Code, Codex CLI or GitHub Copilot CLI, or add one to PATH.")
 
     # The servers of this kit: one venv each, created once.
     kb_py = venv_python(KB / "mcp-server", launcher, ["-e", str(KB / "mcp-server")])
-    tests_py = venv_python(TESTS / "mcp-server", launcher, ["mcp>=2.0"])
+    tests_py = venv_python(TESTS / "mcp-server", launcher, ["mcp>=2.0"]) if PROFILE == "team" else None
     if roslyn:
         run("dotnet tool: RoslynCodeLens.Mcp", ["dotnet", "tool", "update", "-g", "RoslynCodeLens.Mcp"])
     else:
@@ -189,13 +301,15 @@ def main() -> None:
     context7 = ["npx", "-y", "@upstash/context7-mcp"] + (["--api-key", os.environ["CONTEXT7_API_KEY"]] if os.environ.get("CONTEXT7_API_KEY") else [])
     if clio:
         decline_clio_telemetry()
+        run("clio: autoupdate --disable", [clio, "autoupdate", "--disable"])  # the kit pins clio; a run must not change it underneath
     else:
         print("\nclio skipped: not on PATH (dotnet tool install -g clio), its MCP server is not registered.")
 
     for agent, exe in agents.items():
         print(f"\n#### {agent}: {exe}")
-        register(agent, exe, "creatio-kb", [str(kb_py), str(KB / "mcp-server" / "server.py")])
-        register(agent, exe, "creatio-tests", [str(tests_py), str(TESTS / "mcp-server" / "server.py")])
+        register(agent, exe, "creatio-kb", [str(kb_py), str(KB / "mcp-server" / "server.py")], env={"CREATIO_KB_ROLE": "dev"} if PROFILE == "lite" else None)
+        if tests_py:
+            register(agent, exe, "creatio-tests", [str(tests_py), str(TESTS / "mcp-server" / "server.py")])
         register(agent, exe, "context7", context7)
         register(agent, exe, "microsoft-learn", url="https://learn.microsoft.com/api/mcp")
         if roslyn:  # Creatio package csproj files are SDK-style (net472), which is what the server requires

@@ -1,0 +1,4 @@
+--as-app	-a Create an application descriptor, a
+--build	-b Optional Creatio build archive or extracted directory used to download
+--environment	-e Optional environment list used for download-configuration scenarios
+--schema-name-prefix	- "" to generate without a prefix on purpose - as two

@@ -355,6 +355,27 @@ def test_tests_init_without_test_binaries_says_so_and_exits_1():
         assert "test binaries: missing - set paths.unitTestBin" in out.getvalue(), out.getvalue()
 
 
+def test_sync_warns_when_the_site_fingerprint_disagrees():  # S55-T01
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "framework" / "Configuration").mkdir(parents=True)
+        (root / "ws" / ".creatio-env").mkdir(parents=True)
+        (root / "ws" / ".creatio-env" / "dev.json").write_text('{"platformVersion": "8.3.2.4199"}', encoding="utf-8")
+        data = {"environment": {"url": "https://dev.example.com", "login": "Supervisor", "password": "x", "clioName": "dev", "platformVersion": "8.1.0"},
+                "package": {"workspace": str(root / "ws")}}
+        source = root / "project.json"
+        source.write_text(json.dumps(data), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            project.sync(source, root / "framework")
+            assert "fingerprint says 8.3.2.4199" in err.getvalue()
+            err.truncate(0)
+            data["environment"]["platformVersion"] = "8.3.2"
+            source.write_text(json.dumps(data), encoding="utf-8")
+            project.sync(source, root / "framework")
+        assert err.getvalue() == ""
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

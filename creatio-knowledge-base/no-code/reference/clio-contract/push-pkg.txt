@@ -1,0 +1,7 @@
+--environment	-e Environment name
+--login	-l User login (administrator permission
+--maintainer	-m Maintainer name
+--password	-p User password
+--skip-backup	- Skip package backup before install only
+--uri	-u Application uri
+pos 0	Package name Name/path of package folder or path for zip or gz

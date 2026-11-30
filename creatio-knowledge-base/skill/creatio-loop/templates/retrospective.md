@@ -1,3 +1,4 @@
+<!-- Size: the retrospective keeps its own size (it is read once); the 6,000-character report cap does not apply. -->
 # retrospective.md - the prompt
 
 The human gives the text below the line to the author or the tester (any agent that worked with the kit's MCP

@@ -99,12 +99,24 @@ def package_folders(project: dict, base: Path, package: str | None = None) -> di
     return folders
 
 
+def site_version(project: dict) -> str | None:
+    """`platformVersion` of the site's fingerprint (`<workspace>/.creatio-env/<clioName>.json`, env/fingerprint.py) when the file exists."""
+    ws, name = (project.get("package") or {}).get("workspace"), (project.get("environment") or {}).get("clioName")
+    try:
+        return json.loads((Path(ws) / ".creatio-env" / f"{name}.json").read_text(encoding="utf-8-sig")).get("platformVersion") if ws and name else None
+    except (OSError, ValueError):
+        return None
+
+
 def sync(project_file: Path, framework: Path | None = None, package: str | None = None) -> list[str]:
     project = read_json(project_file)
     env = project.get("environment")
     if not isinstance(env, dict) or any(not isinstance(env.get(k), str) or not env[k].strip()
                                         for k in ("url", "login", "password")):
         raise ValueError("project.json must contain environment.url, login and password")
+    seen, typed = site_version(project), env.get("platformVersion")
+    if seen and typed and not (seen.startswith(typed) or typed.startswith(seen)):
+        print(f"warning: project.json says platformVersion {typed}, the site's fingerprint says {seen}", file=sys.stderr)
     paths = project.get("paths")
     configured = paths.get("testFramework") if isinstance(paths, dict) else None
     if framework is None:
@@ -259,7 +271,7 @@ def tests_init(project_file: Path, run=None) -> tuple[list[str], bool]:
         lines.append("workspace: created (clio create-workspace --empty)")
     data = read_json(settings)
     wanted = {"Packages": list(dict.fromkeys([*(data.get("Packages") or []), pkg])),
-              "ApplicationVersion": (project.get("environment") or {}).get("platformVersion") or data.get("ApplicationVersion")}
+              "ApplicationVersion": site_version(project) or (project.get("environment") or {}).get("platformVersion") or data.get("ApplicationVersion")}
     changed = [k for k, v in wanted.items() if data.get(k) != v]
     if changed:
         data.update(wanted)

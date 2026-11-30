@@ -38,7 +38,8 @@ project's own rules; since v2.1 also `package.consumers` (packages pushed and co
 one, the test package among them), `environment.customLayer` (the customisation package, `Custom`
 by default), `tests.runner` (the process or service that runs in-Creatio tests and its category
 parameter), `sandbox` (the objects and record ids a case may write to) and `environment.kind` (`dev` on a site an
-agent may change behind the business logic: `fire_timer` and the framework's `# dev-only` cases refuse without it). Credentials live here
+agent may change behind the business logic: `fire_timer` and the framework's `# dev-only` cases refuse without it) and `environment.clioVersion` (the clio the project is pinned to; a toolkit prints `clio <installed> (pinned <x>)` when they differ). `ownership` (S55-T07) says who edits a package: `{"repo": [...], "designer": [...], "shared": [...]}`, package names or `*` patterns, a package not listed is `repo`. `push.py` pushes a
+`repo` package as ever, refuses a `designer` one (pull it first: `describe.py review <pkg>` after `clio pull-pkg`) and stops a `shared` one on drift (`--force --keep-site <Schema,..>` keeps the named schemas as the site has them). Credentials live here
 only; the test framework's own config is produced from it by `project.py sync`. Every agent reads it before touching anything; values from it are never
 copied into a repository file.
 
@@ -125,10 +126,14 @@ three folders in one report. `project.py sync` writes the folders into the frame
 
 ## Evidence
 
-A `pass` row cites the command and its decisive line. A `fail` or `blocked` row cites a file in
-`evidence/` with the full output (`evidence/AC-03-report-2.txt`). `blocked` means the criterion
+Every row cites a file in `evidence/` with the full output (`evidence/AC-03-run-1.txt`): the framework's report file for a case run,
+the command output for a probe or a unit run - `pass` rows too, with the command and its decisive line beside it. Before the success
+report the tester runs `python no-code/tools/uitests/evidence.py manifest <task folder> --report <report>`; it writes
+`evidence/manifest.json` (artifact, sha256, proof type, site per criterion) and exits 1 on a `pass` row without an artifact. `blocked` means the criterion
 cannot be tested or contradicts `task.md`; it is the human's decision, the tester states why.
 Results vocabulary, nothing else: `pass` | `fail` | `blocked` | `not tested`.
+
+**Report size.** A report (`report-N.md`, `success-report.md`, `failed.md`) is at most 6,000 characters (about 1,500 tokens); a dev's `## Report` answer to the author is the same. Anything longer - a push log, a test output, evidence - goes to a file in the task folder (`evidence/`, `details:`) and the report names the path and the decisive line. `retrospective.md` keeps its own size (it is read once).
 
 ## Two write paths
 

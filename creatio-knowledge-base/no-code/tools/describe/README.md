@@ -68,6 +68,8 @@ python describe.py find-text <workspace|package> <regex> [--kind page|object|...
 | `merge-plan` | the plan of collapsing each schema's replacing layers into one: target, additions, conflicts, dependencies; read-only, exit 1 on a conflict |
 | `merge` | the replacing layers of one object or page collapsed into one layer of the target package; prints the files, --apply writes them; exit 1 when it stops |
 | `merge-package` | one child package folded into its parent: layers merged, the rest moved with the UId kept, DependsOn redirected; --apply writes; exit 1 on a stop |
+| `arch-check` | architecture.json: every object defined in a domain package and every layer there that adds columns; read-only, exit 1 when there is one |
+| `arch-split` | the arch-check findings moved into the level-1 package: definitions with their UId, new columns with theirs (required flag and default stay in the domain layer); --apply writes; exit 1 on a stop |
 | `merge-run` | merge-package with tests, snapshots and push around it, evidence in a folder; without --apply a rehearsal; exit 1 on a stop, red case or difference, 3 when paused |
 | `compare` | two snapshot files: + - ~ lines; exit 1 on a difference |
 | `export` | a snapshot for reading without the tools: one text file per schema, one per package |
@@ -611,6 +613,42 @@ word, then a part, and at equal match object > page / process / DCM / rules > co
 same way. One line per hit: `column    UsrOrder.UsrDate 'Дата заявки'  UsrPkg`, `lookup    UsrOrderStatus 'Відхилено' = Rejected  Data/UsrStatus  UsrPkg`.
 `--culture <c>` or `all` re-reads the items' resources in that culture (the hit names it); lookup values are searched in the primary culture only (a binding's
 index keeps its first 40 values). No hit: `no caption holds "<text>"; closest: 'A', 'B'`. The first call on a task text that names things in business words.
+
+## The package architecture: arch-check and arch-split
+
+`architecture.json` (S53, the principle of the human's package-hierarchy article: each package is a layer, dependencies point
+downward, level 1 is the data model - objects and their columns, nothing else, so a rollback of the logic keeps the data):
+
+```json
+{"levels": [{"level": 1, "package": "UsrModel", "dependsOn": ["CrtBase"]},
+            {"level": 4, "packages": ["UsrSales", "UsrService"]}],
+ "exceptions": [{"schema": "UsrLegacy", "package": "UsrSales", "why": "retired next release"}]}
+```
+
+`describe.py arch-check <workspace> --config architecture.json` reads the domain packages (every level but 1) and prints one
+line per finding: `object <Obj> defined in <pkg>: move to <L1>` (a definition outside level 1) and `columns <Obj> in <pkg>: N new
+(<names>): split to <L1>` - a `*` after a name marks a required column, `=` one with a default (they stay in the domain
+layer). An exception prints `keep`; a layer that stores the whole schema prints `keep ... by hand`. Exit 1 when there is a
+finding - the gate of CI and of `precommit_check` once the config exists.
+
+`describe.py arch-split <workspace> [<Obj> ...] --config architecture.json [--apply]` does the moves, definitions first:
+
+- a definition moves whole with its schema UId, its resources and `.cs`; the package UId in its metadata (`B6`) becomes level 1's;
+- a new column moves with its UId into level 1's copy of the object - the definition when level 1 holds it, else a replacing
+  layer `arch-split` creates there (the identity lines of a designer layer, new UIds, no base fetch needed); `A3` / `A4`
+  (created / modified in schema) become that copy's UId; the required flag (`E2`) and the default (`E12`) are taken off the
+  moved column and written back in the domain layer as lines on the now inherited column, so the effective object is the
+  same; the column's captions move with it;
+- a domain layer left with nothing of its own (identity lines, the designer's `E16` flags on inherited columns, an order) is
+  deleted; otherwise it stays with its lines;
+- dependencies: every package that loses something gains `DependsOn` level 1; level 1 gains the package that defines a lookup
+  a moved column points at (unless the lookup is in a domain or is moved in the same run - then `stop cycle: ... move <Lookup>
+  first`), and the config's `dependsOn` when it is created (a plain package, `Maintainer` from the first package it takes
+  from). UIds come from the workspace descriptors, or from another package's `DependsOn` entry naming the package.
+
+Without `--apply` the plan. Files only: push level 1 first, then the packages that gained it; `A5` of a moved column (the
+package Id) stays as it was, as `merge` leaves it. Proof after an apply: `snapshot <Obj> --workspace` before and after and
+`compare` - only the `layers:` line may differ.
 
 ## Snapshot and merge of a page
 

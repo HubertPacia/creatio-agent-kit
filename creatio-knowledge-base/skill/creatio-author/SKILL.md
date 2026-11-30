@@ -46,7 +46,7 @@ read both once, so that your briefs name what each role already knows.
    report you want back (the artifacts really built, by which tool; the push's step lines; the verify line; the unit
    tests' line; every gap; the stops; the wall time - names and numbers, no file contents). Wait for it; never work
    on the task meanwhile.
-4. **Review the dev.** Read its report against `plan.md`, the newest `push-<Pkg>-*.log` of the task folder and
+4. **Review the dev.** A dev answer or tester report over 6,000 characters is not read: send it back with one line ("report over 6,000 characters: move the output to a file and name its path and the decisive line") and resume the same subagent. Read its report against `plan.md`, the newest `push-<Pkg>-*.log` of the task folder and
    `verify_pushed`: every artifact of the table built, every push step `ok`, `N same, 0 not`, the tests green. A
    missing artifact, a `by hand` the plan did not grant, a push that stopped, a test that is red: back to the dev
    with the exact rows (resume the same subagent: it keeps its context). A scope the dev grew: `schemas.json` and
@@ -59,7 +59,7 @@ read both once, so that your briefs name what each role already knows.
    a UI case, `check-process` for a process); the evidence files per criterion; `success-report.md` or
    `report-N.md`; the same hard rules; the report you want back (the criteria table, the cases and their result lines,
    the gaps, what was done by hand, the rows left on the site, the wall time).
-6. **Review the tester.** `success-report.md`: every criterion `pass`, its `## Coverage` section answers every schema of `schemas.json` (an unexplained `not covered` line goes back), no row left on the site, the cases' result
+6. **Review the tester.** `success-report.md`: every criterion `pass`, the `manifest: N criteria, N artifacts, site <id>` line under `## Coverage` and an `evidence/manifest.json` whose every `pass` has an artifact (otherwise it goes back as a `report-N.md` naming the row), a `## Traceability` table from `trace.py` with no orphan criterion (a criterion with no case or no evidence goes back; an orphan case is a note, a regression case of an earlier task is legitimate), its `## Coverage` section answers every schema of `schemas.json` (an unexplained `not covered` line goes back), no row left on the site, the cases' result
    lines in the evidence - the task is done. `report-N.md`: read every row. A `fail` with evidence is a bug: list the
    rows for the dev and go back to 3 (the same dev subagent, resumed). A `fail` that reveals what the plan did not
    think of: a plan change is yours (`plan.md`, a new criterion, `schemas.json`), a behaviour change is the human's

@@ -677,6 +677,23 @@ mandatory. run. used by: `HowToDrainQueueTableWithAttemptLimit`, the C# style gu
 **P-11.3 An in-memory C# queue with a Quartz worker loses its content on an application restart;** dedupe by key
 and a 60 s window. source. used by: `HowToDrainQueueTableWithAttemptLimit`, the C# style guide.
 
+## Enterprise lint evidence
+
+**P-L1 GetEntityCollection retrieves the query result.** A collection read in a loop can therefore repeat query work.
+The staged C# check uses brace matching to flag collection reads and ESQ construction in loop bodies.
+[Creatio Academy ORM reference](https://academy.creatio.com/docs/developer/back_end_development/data_operations_back_end/orm/overview)
+
+**P-L2 ESQ collections have a platform cap controlled by MaxEntityRowCount.** The staged C# check looks for an explicit
+limit or primary-key filter before fetching a collection.
+[Creatio Academy delivery guidance](https://academy.creatio.com/guides/dev/development-on-creatio-platform/development-tools/delivery/customize-delivery-process/overview)
+
+**P-L3 ESQ supports a result cache keyed by CacheItemName.** It can use a custom ICacheStore through Cache. The staged C#
+check looks for those identifiers when a class reads a lookup.
+[Creatio Academy cache reference](https://academy.creatio.com/docs/7-16/developer/back_end_development/data_storage_and_cache/overview)
+
+**P-L4 Process script tasks store their C# body as decoded CH1 text.** The process toolkit returns that text from
+script get. The lint threshold of 60 lines is kit policy. See P-A3 for how the platform generates the code.
+
 ## Not verified (do not turn into recipes as they stand)
 
 | Id | Claim | Owner | The check that would verify it |
