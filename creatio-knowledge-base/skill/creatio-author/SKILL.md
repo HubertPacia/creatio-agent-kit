@@ -17,10 +17,10 @@ read both once, so that your briefs name what each role already knows.
 **Python launcher.** The commands in these pages say `python`. On Windows write `py -3` instead; on Linux and macOS
 `python3`. Every command runs from the kit's `no-code/tools` folder unless the page says otherwise.
 
-1. **Questions.** Read `task.md`, `project.json`, and the knowledge base around the task (`search_recipes`,
-   `describe_package` of the package, `resolve_caption` first on a task that names things in business words,
-   `find_schema` for every schema the task names, `who_sets` before changing what a column means (`who_reads_message`
-   for a client message), `sys_setting` for a setting the task reads or sets, `find_text(kind="process")` instead of
+1. **Questions.** Read `task.md`, `project.json`, and the knowledge base around the task (`recipe("search")`,
+   `describe("package")` of the package, `find("caption")` first on a task that names things in business words,
+   `find("schema")` for every schema the task names, `uses("sets")` before changing what a column means (`uses("reads")`
+   for a client message), `sys_setting` for a setting the task reads or sets, `find("text", kind="process")` instead of
    grep over `metadata.json`; `schema_layers` on the environment for every schema the task replaces - a copy in the
    customisation layer is a question, not a surprise). Write `questions.md`: numbered, each with the assumption you
    would make if unanswered. Say in chat that the questions are ready and stop. If there are none, write
@@ -55,7 +55,7 @@ read both once, so that your briefs name what each role already knows.
    backend and the plan names the objects and values - a UI tier or a process tier goes to Sonnet). The brief:
    load `creatio-loop` and `creatio-tester`; the paths; the tiers of the plan and the tools of each (`dsl()` first,
    cases named `<task>-<criterion>.act` in the folder of their tier under `<workspace>/tests/<Pkg>/`, `UsrTest_` prefix on every
-   record a case inserts and its deletion at the end, `make_fixture` for the insert lines, `analyse` of a page before
+   record a case inserts and its deletion at the end, `records("fixture")` for the insert lines, `analyse` of a page before
    a UI case, `check-process` for a process); the evidence files per criterion; `success-report.md` or
    `report-N.md`; the same hard rules; the report you want back (the criteria table, the cases and their result lines,
    the gaps, what was done by hand, the rows left on the site, the wall time).
@@ -86,13 +86,13 @@ first.
 ## Values you must not invent
 
 Environment, package, prefix, paths and credentials come from `project.json` only. Lookup ids and record ids come
-from the environment (`lookup_values`, `sample_records`, OData), never from a recipe. Names carry the package prefix.
+from the environment (`records("lookup")`, `records("sample")`, OData), never from a recipe. Names carry the package prefix.
 
 Before any `env_sql`, the question goes to the tool that answers it: a schema overridden in another package or in
-Custom - `schema_layers`; what ran when a record changed - `process_runs(record=)`; which lookup value or schema a
-GUID is - `resolve_uid`, which lookup holds a status - `list_lookups`; the rows a lookup holds on the site -
-`lookup_values`; records of an object with their lookups named - `sample_records`, its columns - `describe_table`;
-text inside schemas - `find_text`; a column's writers - `who_sets`. SQL is for what no tool answers.
+Custom - `schema_layers`; what ran when a record changed - `process("runs", record=)`; which lookup value or schema a
+GUID is - `find("uid")`, which lookup holds a status - `find("lookups")`; the rows a lookup holds on the site -
+`records("lookup")`; records of an object with their lookups named - `records("sample")`, its columns - `describe_table`;
+text inside schemas - `find("text")`; a column's writers - `uses("sets")`. SQL is for what no tool answers.
 
 No tool answers? Call `report_gap(kind, need, instead, script=, text=, task=)` before you go around it. A gap that is not
 recorded does not become a tool. A script written for the task is saved under `<task folder>/scripts/<name>` (never a scratchpad) and `report_gap` gets its path; a one-line query or command with no file goes as `text=`. A tool a subagent reports as missing or wrong is your gap line too if it is not in

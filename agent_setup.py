@@ -4,7 +4,7 @@ Sets up the kit for the AI agents on this machine: Claude Code, Codex CLI and Gi
 For every agent found it registers the MCP servers at user scope and installs the four Creatio skills;
 the servers' virtual environments are created once. Every step is idempotent: re-running updates or
 re-registers without duplicates.
-  creatio-kb       MCP      the knowledge base, the toolkits, the describe and environment layers (44 tools)
+  creatio-kb       MCP      the knowledge base, the toolkits, the describe and environment layers (29 tools; KB_TOOLS=flat: 65)
   creatio-tests    MCP      the test framework: the DSL, the cases, validate, run, analyse (11 tools)
   context7         MCP      up-to-date library docs (Angular, RxJS, npm packages)
   microsoft-learn  MCP      official .NET / C# documentation (remote, HTTP)
@@ -17,6 +17,7 @@ re-registers without duplicates.
     py -3 agent_setup.py --agents codex      # one or more of claude, codex, copilot (comma-separated)
     py -3 agent_setup.py --dry-run           # print the commands only
     py -3 agent_setup.py --check             # what would be set up, register nothing
+    py -3 agent_setup.py --skills            # refresh the installed skill copies only (update.ps1 runs it after the pull)
 Where each agent keeps it: Claude Code `claude mcp` (user scope) and ~/.claude/skills; Codex ~/.codex/config.toml
 and ~/.agents/skills; Copilot ~/.copilot/mcp-config.json and ~/.agents/skills (Copilot reads ~/.agents/skills too).
 """
@@ -157,6 +158,10 @@ def venv_python(server_dir: Path, launcher: list[str], install: list[str]) -> Pa
 
 
 def main() -> None:
+    if "--skills" in ARGS:
+        for agent in find_agents():
+            install_skills(agent)
+        return
     launcher = python_launcher()
     if launcher is None:
         sys.exit("Neither " + ("py -3" if WIN else "python3") + " nor python works; install Python before registering servers.")

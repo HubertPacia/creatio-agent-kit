@@ -48,6 +48,30 @@ PROFILES: dict[str, set[str]] = {
 import tool_stats as stats_log
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # stopgap for a venv installed before `families` joined py-modules: goes when the venv is reinstalled
 from families import FAMILIES, FOLDED  # noqa: E402
+
+
+def _tools() -> str:
+    tools = os.environ.get("KB_TOOLS", "families").strip().lower() or "families"
+    if tools not in ("flat", "families"):
+        print(f"creatio-kb: unknown KB_TOOLS {tools!r}, publishing the families list (flat or families)", file=sys.stderr)
+        return "families"
+    return tools
+
+
+TOOLS = _tools()  # S52-T03/T09: `families` (default) one tool per noun with an `action`, `flat` one tool per function
+
+
+def _call(tool: str, args: str = "") -> str:
+    """How an agent calls `tool` on the published list: `get_recipe(<id>)` on flat, `recipe("get", <id>)` on families."""
+    if TOOLS == "families" and tool in FOLDED:
+        family, action = next((f, a) for f, acts in FAMILIES.items() for a, t in acts.items() if t == tool)
+        return f'{family}("{action}"' + (f", {args})" if args else ")")
+    return f"{tool}({args})"
+
+
+_SEARCH, _GET, _STYLE = _call("search_recipes"), _call("get_recipe"), _call("get_code_style")
+_CLIO_SEARCH, _CLIO_GET = _call("search_recipes", "query, area='Clio'"), _call("get_recipe", "'execute-sql-script'")
+_CLIO_BLOCK = _call("get_recipe", "'clio-sql-and-data'")
 from kb_index import KnowledgeBase, default_root, recipe_part
 
 mcp = _Server(
@@ -58,15 +82,15 @@ mcp = _Server(
         "modules, Mobile SDK handler modules, and C# server code. "
         "Search this knowledge base BEFORE writing Creatio code - it carries the "
         "project's idioms, naming rules and known traps that general knowledge "
-        "does not have. Start with search_recipes, then get_recipe for the full "
-        "example. Before writing code read get_code_style: guide='csharp' for C#, "
+        f"does not have. Start with {_SEARCH}, then {_GET} for the full "
+        f"example. Before writing code read {_STYLE}: guide='csharp' for C#, "
         "guide='frontend' for Classic UI, Freedom UI, remote modules and mobile - the "
         "formatting, naming and architecture rules of Creatio platform code. "
         "The Clio area covers the clio CLI (packages, SQL, schemas, pages, apps, "
-        "rights, its own MCP server): search_recipes(query, area='Clio') finds the "
-        "block skill and the command reference; get_recipe('execute-sql-script') "
-        "returns a command's full syntax, options and examples; get_recipe("
-        "'clio-sql-and-data') returns the block's workflow and verified traps."
+        f"rights, its own MCP server): {_CLIO_SEARCH} finds the "
+        f"block skill and the command reference; {_CLIO_GET} "
+        f"returns a command's full syntax, options and examples; {_CLIO_BLOCK} "
+        "returns the block's workflow and verified traps."
     ),
 )
 
@@ -84,15 +108,6 @@ def _role() -> str:
 ROLE = _role()
 
 
-def _tools() -> str:
-    tools = os.environ.get("KB_TOOLS", "flat").strip().lower() or "flat"
-    if tools not in ("flat", "families"):
-        print(f"creatio-kb: unknown KB_TOOLS {tools!r}, publishing the flat list (flat or families)", file=sys.stderr)
-        return "flat"
-    return tools
-
-
-TOOLS = _tools()  # S52-T03: `flat` (default) one tool per function, `families` one tool per noun with an `action`
 DEFINED: list[str] = []     # every tool this file defines
 REGISTERED: list[str] = []  # the ones the profile let through
 
@@ -210,7 +225,7 @@ def search_recipes(query: str, area: str = "", limit: int = 8) -> str:
         if summary:
             lines.append(f"    {summary}")
         lines.append("")
-    lines.append("Use get_recipe(<id>) to read the full recipe with its code.")
+    lines.append(f"Use {_call('get_recipe', '<id>')} to read the full recipe with its code.")
     return "\n".join(lines)
 
 
@@ -276,7 +291,7 @@ def find_api(symbol: str, limit: int = 10) -> str:
         lines.append(f"[{recipe.area}] {recipe.id}   ({count} mention(s))")
         lines.append(f"    {recipe.title}")
     lines.append("")
-    lines.append("Use get_recipe(<id>) to read one.")
+    lines.append(f"Use {_call('get_recipe', '<id>')} to read one.")
     return "\n".join(lines)
 
 
@@ -301,7 +316,7 @@ def get_code_style(section: str = "", guide: str = "csharp") -> str:
     if text is None:
         return f"No {guide} guide next to the knowledge base (csharp = CREATIO_CODE_STYLE.md, frontend = CREATIO_FRONTEND_CODE_STYLE.md)."
     if not text:
-        return f'No section matches "{section}". Call get_code_style() with no argument to see the headings.'
+        return f'No section matches "{section}". Call {_STYLE} with no argument to see the headings.'
     return text
 
 

@@ -15,8 +15,8 @@ share it. The read-only rule is a page business rule on `UsrShipment_FormPage`. 
 | Kind | Name | Change | How |
 |---|---|---|---|
 | object | `UsrShipment` | new column `UsrLabel` (Text 250) | `objects.py column add` |
-| C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `get_recipe("HowToUseEntityEventListener")`, `push.py` compile |
-| unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | `get_code_style("architecture")` 3.8 |
+| C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `recipe("get", "HowToUseEntityEventListener")`, `push.py` compile |
+| unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | `code_style("get", "architecture")` 3.8 |
 | process | `UsrShipmentLabel_Process` | new | `proc.py` (`script set`, parameters) |
 | page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | by hand: no toolkit writes Freedom UI business rules yet (`report_gap missing` when the step runs) |
 

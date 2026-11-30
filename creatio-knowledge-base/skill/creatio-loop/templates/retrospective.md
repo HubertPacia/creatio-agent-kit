@@ -43,7 +43,7 @@ process cases, UI cases).
 ## 2. What went well
 
 Which tools, skills, recipes and rules saved you time or caught a mistake. Name the tool and the moment
-(`describe_schema` before reading files found the replacing layer; `verify_pushed` showed the site ran the old
+(`describe("schema")` before reading files found the replacing layer; `verify_pushed` showed the site ran the old
 body; the `IsChanged` rule in `push_package`). One line each.
 
 ## 3. What went badly

@@ -85,7 +85,7 @@ Run from `creatio-knowledge-base/no-code/tools`. `E` is the evidence folder.
 - skip the tests before because "nothing changed yet": they are what makes the tests after a proof;
 - push the removed layers' packages before the target;
 - touch processes, DCM or rule addons: the toolkit refuses them (`merge writes objects and pages only`); they stay as they are;
-- read or copy a client's record values into a case: the fixture's values are made up; `sample_records` is for looking;
+- read or copy a client's record values into a case: the fixture's values are made up; `records("sample")` is for looking;
 - commit, branch or push to git.
 
 No tool answers a step? Call `report_gap(kind="missing"|"misbehaved"|"by-hand", need, instead, script=<the file you wrote>, text=<a one-line query or command with no file>, task=)`

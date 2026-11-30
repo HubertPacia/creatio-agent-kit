@@ -23,22 +23,22 @@ change.
    A task that adds columns or objects runs `describe.py index <workspace> -e <clioName>` (MCP `index_workspace(path,
    env=)`) first: the site's columns and schemas the workspace does not hold, with their packages - reuse one before adding it
    (`objects.py column ... add` and `precommit` stop on a duplicate).
-2. **Build.** Use the toolkits, not hand-written metadata: `get_recipe("tools/objects")`,
+2. **Build.** Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
-   `tools/usertask`; `describe_schema` / `describe_item` before reading any file. A new object with its
+   `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
    --column Name:Type[:flags] --lookup Column:Lookup:Row,Row --pages --dry-run`, read the diff, run it, then refine
    with the toolkits); it refuses an existing schema. A package the plan says is new starts with `scaffold.py package <Pkg> --project <project.json> [--depends CrtCoreBase,..]` (an assembly package with its DependsOn UIds, the folders and the csproj, no template class), not `clio new-pkg`. A REST service schema is `scaffold.py source <pkg> <Name> --service`, not one typed by
    hand (on 8.2.3 a source code schema cannot see `Files/cs` types on the site, and the local `--build` hides it). C# goes into
-   `Files/cs` per `get_code_style("3.7")` and gets a unit test per `get_code_style("3.8")`, kept in
+   `Files/cs` per `code_style("get", "3.7")` and gets a unit test per `code_style("get", "3.8")`, kept in
    `<workspace>/tests/<Pkg>/unit/` (`dotnet test` of that folder is green before the hand-over; a class without a test is named in your report)
    (`project.py tests-init <project.json>` once per package, then project.json's `commands.unitTests` green before you say
    done - it rebuilds the dll against the test binaries, so push with `push.py --build` (`push_package(..., build=True)`)).
    Client code (a Classic schema, a Freedom UI page, a remote module) follows
-   `get_code_style(guide="frontend")`: its review checklist is the last thing to read before the push. For a
+   `code_style("get", guide="frontend")`: its review checklist is the last thing to read before the push. For a
    Freedom UI page, clio's MCP gives the component and request catalogue of the site's exact platform version:
    `get-component-info` (list mode first, then the component), `get-request-info`; a runtime question about the shell -
-   how a stock component loads, what a request handler does - is `shell_source(env, pattern)`, the site's own code (an
+   how a stock component loads, what a request handler does - is `find("shell", env, pattern)`, the site's own code (an
    observation, `N-` until a probe proves it); `validate-page` lints the page
    (run it BEFORE your change too: a Designer-made page carries findings of its own - literal captions, a button
    without `processName` - and only the findings new after your edit are yours to fix or to report)
@@ -80,11 +80,11 @@ package prefix.
 
 Before any `env_sql`, the question goes to the tool that answers it: a schema overridden in another
 package or in Custom, or a push whose changes are not visible - `schema_layers`; what ran when a record changed -
-`process_runs(record=)`; what my edit changed - `schema_diff`; which lookup value or schema a GUID is -
-`resolve_uid`, which lookup holds a status - `list_lookups`; the rows a lookup holds on the site - `lookup_values`;
-records of an object with their lookups named - `sample_records`, its columns - `describe_table`; text inside schemas - `find_text`; a column's writers
-- `who_sets` (when it lands). A process script body is changed with `proc.py script set`, never by a patch over
-the JSON. A process whose only start is a timer has no run until it fires and `run_process` refuses it: `process_timers` lists its start trigger and `fire_timer` (dev sites only) moves it to now + N s, firing it with an empty record. SQL is for what no tool answers, and a writing statement needs `write=true`. One record written or changed from a tool is `env_call POST|PATCH|DELETE odata/<Object>` (`env/call.py` on the CLI); `env_odata` reads; a table with no object is read with `env_sql`; a backend case's `seed` line (dev-only) writes a fixture row, `make_fixture` gives its shape.
+`process("runs", record=)`; what my edit changed - `diff("schema")`; which lookup value or schema a GUID is -
+`find("uid")`, which lookup holds a status - `find("lookups")`; the rows a lookup holds on the site - `records("lookup")`;
+records of an object with their lookups named - `records("sample")`, its columns - `describe_table`; text inside schemas - `find("text")`; a column's writers
+- `uses("sets")` (when it lands). A process script body is changed with `proc.py script set`, never by a patch over
+the JSON. A process whose only start is a timer has no run until it fires and `process("run")` refuses it: `process("timers")` lists its start trigger and `fire_timer` (dev sites only) moves it to now + N s, firing it with an empty record. SQL is for what no tool answers, and a writing statement needs `write=true`. One record written or changed from a tool is `env_call POST|PATCH|DELETE odata/<Object>` (`env/call.py` on the CLI); `records("odata")` reads; a table with no object is read with `env_sql`; a backend case's `seed` line (dev-only) writes a fixture row, `records("fixture")` gives its shape.
 
 No tool answers? Call `report_gap(kind, need, instead, script=, text=, task=)` before you go around it: `missing` before
 your own script or query, `by-hand` after a value found by trial, `misbehaved` after a tool you worked around. Pass
@@ -93,13 +93,13 @@ recorded does not become a tool.
 
 ## Reading C#: `members` first, Roslyn for the graph
 
-A C# file (`Files/cs/<Name>.cs` or a source code schema) is read through the describe layer: `describe_item(path,
+A C# file (`Files/cs/<Name>.cs` or a source code schema) is read through the describe layer: `describe("item", path,
 <file or schema>, "members")` gives one-line signatures, `"member <Type.Name>"` one body, `"operations"` the ESQ,
 SQL, saves and process starts by line. Never `Grep` over `Files/cs`. For a question over the whole solution - who
 calls this method, what breaks if its signature changes, where an interface is implemented, the hierarchy of a type -
 ask the `roslyn-codelens` MCP: `load_solution(project.json paths.solution)` once (the server asks to trust the
 path the first time, `trust_solution`), then `find_callers`, `find_references`, `analyze_change_impact`,
 `get_type_hierarchy`, `find_implementations`. Example: a task changes `UsrOrderEventListener.OnSaved`;
-`find_callers("UsrOrderEventListener.OnSaved")` lists the two services that call it, `describe_item(path,
+`find_callers("UsrOrderEventListener.OnSaved")` lists the two services that call it, `describe("item", path,
 "Files/cs/UsrOrderEventListener.cs", "member UsrOrderEventListener.OnSaved")` gives the body to change, and the
 unit test of 3.8 covers the callers Roslyn named.

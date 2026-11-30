@@ -109,8 +109,8 @@ after a tool they had to work around. The feedback round clusters these lines in
 
 ## Two lists
 
-`KB_TOOLS` picks the list the server publishes (S52-T03): `flat` (the default, 65 tools, one per function above) or `families`
-(29): one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
+`KB_TOOLS` picks the list the server publishes (S52-T03, the default since S52-T09): `families` (the default, 29 tools) or `flat`
+(65 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
 each action in one clause. The functions behind the tools are the same; a family forwards the parameters its action's function
 declares and leaves the rest. A wrong action answers `error: unknown action X; actions: ...` when the dispatcher is called
 directly (a client's schema check refuses it first). The writers `fire_timer`, `set_feature` and `ci_deploy` stay separate tools in both lists, so a
@@ -135,7 +135,8 @@ actions' tools is in the profile. `run_tests` is gone from both lists.
 Kept under their own names in both lists (17): `env_sql`, `env_call`, `describe_table`, `sys_setting`, `set_feature`, `fire_timer`, `ci_deploy`, `push_package`, `verify_pushed`, `precommit_check`, `index_workspace`, `page_audit`, `cases_from_package`, `schema_layers`, `schema_impact`, `report_gap`, `tool_stats`. The skills must name the list the server publishes:
 `python .helpers/switch_tools.py families` rewrites the tool names in `skill/*/SKILL.md` and `skill/*/templates/*.md`,
 `python .helpers/switch_tools.py flat` maps them back byte for byte, and `--check` says which list they name (exit 1 when mixed).
-Switch the skills and the `KB_TOOLS` of the client's server entry together.
+The repository's skills name the families list; switch them to `flat` only for a server that runs with `KB_TOOLS=flat`, and
+switch both back together. An answer that names a tool (`Use recipe("get", <id>)`) names it as the published list has it.
 
 ## Profiles
 
@@ -143,7 +144,7 @@ Switch the skills and the `KB_TOOLS` of the client's server entry together.
 creatio-author skills name, without `fire_timer`), `tester` (the same with creatio-tester, without `push_package`), or
 `all` - the default, every tool. Set it in the shell that starts the client (`CREATIO_KB_ROLE=tester claude`); the
 server inherits the shell's environment. An unknown value registers every tool and says so on stderr; `tool_stats`
-names the profile in its first line (`profile: tester (39 of 65 tools)`). The sets are the `PROFILES` table at the top
+names the profile in its first line (`profile: tester (39 of 65 tools)` on the flat list; on the families list the count is the profile's families and kept names). The sets are the `PROFILES` table at the top
 of `server.py`. A tool a session needs and its profile lacks is a gap to record with `report_gap`, not a reason to
 switch to `all`.
 

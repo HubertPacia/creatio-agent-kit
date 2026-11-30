@@ -1,5 +1,6 @@
 """MCP push tool checks with a temporary fixture and no environment."""
 
+import contextlib
 import importlib
 import os
 import shutil
@@ -394,10 +395,10 @@ def test_a_tool_call_logs_names_and_sizes_and_the_summary_reads_the_log():
     try:
         with patch.dict(os.environ, {"CREATIO_KB_STATS_DIR": str(folder), "CREATIO_KB_STATS": "1"}):
             secret = "C:/secret/UsrPassword-value.txt"
-            answer = server.snapshot_compare(secret, "other.txt")  # a cheap tool: an error text, no environment
+            answer = server.cases_from_package(secret)  # a cheap tool kept in both lists: an error text, no environment
             lines = [json.loads(l) for f in folder.glob("*.jsonl") for l in f.read_text(encoding="utf-8").splitlines()]
-            assert len(lines) == 1 and lines[0]["tool"] == "snapshot_compare", lines
-            assert lines[0]["args"] == {"before": len(secret), "after": len("other.txt")} and lines[0]["chars"] == len(answer) and lines[0]["truncated"] is False
+            assert len(lines) == 1 and lines[0]["tool"] == "cases_from_package", lines
+            assert lines[0]["args"] == {"package": len(secret)} and lines[0]["chars"] == len(answer) and lines[0]["truncated"] is False
             assert set(lines[0]) == {"ts", "tool", "args", "chars", "ms", "truncated"} and isinstance(lines[0]["ms"], int)
             assert "secret" not in "".join(f.read_text(encoding="utf-8") for f in folder.glob("*.jsonl")), "no argument value in the log"
             # a `... N more` tail marks the call as truncated
@@ -405,7 +406,7 @@ def test_a_tool_call_logs_names_and_sizes_and_the_summary_reads_the_log():
             assert json.loads(next(folder.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])["truncated"] is True
         with patch.dict(os.environ, {"CREATIO_KB_STATS_DIR": str(folder), "CREATIO_KB_STATS": "0"}):
             before = next(folder.glob("*.jsonl")).read_text(encoding="utf-8")
-            server.snapshot_compare("a", "b")
+            server.cases_from_package("a")
             assert next(folder.glob("*.jsonl")).read_text(encoding="utf-8") == before, "off with CREATIO_KB_STATS=0"
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -600,7 +601,7 @@ def test_process_tools_run_and_read_the_log():
 def test_merge_run_is_a_registered_rehearsal_that_names_an_unknown_environment():
     import server
 
-    assert "merge_run" in {t.name for t in server.mcp._tool_manager.list_tools()}
+    assert server._call("merge_run").split("(")[0] in {t.name for t in server.mcp._tool_manager.list_tools()}  # merge_run, or the family merge
     out = server.merge_run(".", "UsrChild", "UsrBase", "nosuchenv", "evidence")
     assert out.startswith("error:") and "nosuchenv" in out, out
 
@@ -752,7 +753,7 @@ def test_history_and_timer_tools_answer_refuse_and_write_only_on_a_dev_project()
         assert "was due 2026-11-21 07:18:00" in fired and "now due" in fired and "(in 5 s)" in fired, fired
         assert sum(s.startswith("update qrtz_triggers set next_fire_time = ") for s in fake.statements) == 1
     names = {t.name for t in server.mcp._tool_manager.list_tools()} if hasattr(server.mcp, "_tool_manager") else None
-    assert names is None or {"record_history", "column_transitions", "process_timers", "fire_timer"} <= names
+    assert names is None or {server._call(n).split("(")[0] for n in ("record_history", "column_transitions", "process_timers", "fire_timer")} <= names
 
 
 def test_ci_tools_run_the_pipeline_in_process_and_capture_its_output():
@@ -841,7 +842,7 @@ def _profile_run(role):
     import subprocess
     code = ("import asyncio, json, server; names = sorted(t.name for t in asyncio.run(server.mcp.list_tools())); "
             "print(json.dumps([names, server.tool_stats(1).splitlines()[0]]))")
-    env = dict(os.environ, CREATIO_KB_STATS="0")
+    env = dict(os.environ, CREATIO_KB_STATS="0", KB_TOOLS="flat")  # the profiles are sets of flat names; their families view has its own test
     env.pop("CREATIO_KB_ROLE", None)
     if role is not None:
         env["CREATIO_KB_ROLE"] = role
@@ -887,14 +888,20 @@ def _families_run(tools, code, role=None):
 _NAMES = "print(json.dumps(sorted(t.name for t in asyncio.run(server.mcp.list_tools()))))"
 
 
-def test_two_lists_flat_is_the_default_and_a_nonsense_value_falls_back():
+def test_two_lists_families_is_the_default_and_a_nonsense_value_falls_back():
     import json
     from families import FAMILIES, FOLDED
-    for value in (None, "flat", " FLAT ", "nonsense"):
+    for value in (None, "families", " FAMILIES ", "nonsense"):
         out, err = _families_run(value, _NAMES)
         names = set(json.loads(out))
-        assert len(names) == 65 and not set(FAMILIES) & names and "run_tests" not in names and FOLDED <= names, (value, len(names))
+        assert len(names) == 29 and set(FAMILIES) <= names and "run_tests" not in names and not FOLDED & names, (value, len(names))
         assert ("unknown KB_TOOLS 'nonsense'" in err) == (value == "nonsense"), err
+    out, err = _families_run("flat", _NAMES)
+    assert len(json.loads(out)) == 65 and not err.strip()
+    # an answer that names a tool names it as the published list has it (gap 100)
+    calls = "print(server._call('get_recipe', '<id>') + '|' + server._call('env_sql', 'e') + '|' + server._call('get_code_style'))"
+    assert _families_run("families", calls)[0] == 'recipe("get", <id>)|env_sql(e)|code_style("get")'
+    assert _families_run("flat", calls)[0] == "get_recipe(<id>)|env_sql(e)|get_code_style()"
 
 
 def test_families_register_the_families_and_the_kept_tools_only():
@@ -1019,7 +1026,7 @@ def test_search_recipes_returns_a_single_hit_whole_and_lists_an_area():
         one = server.search_recipes("HowToLoadDataWithSdkModel", "FreedomUI")
     many = server.search_recipes("lookup", "FreedomUI")
     assert one.startswith('1 recipe for "HowToLoadDataWithSdkModel"') and "primaryColumnValue" in one and "viewConfigDiff" in one, one[:300]
-    assert "recipe(s) for" in many and "Use get_recipe(<id>)" in many and "viewConfigDiff" not in many
+    assert "recipe(s) for" in many and f"Use {server._call('get_recipe', '<id>')}" in many and "viewConfigDiff" not in many
     assert server.search_recipes("", "Tools").count("[Tools]") > 1 and not hasattr(server, "list_recipes")
 
 
@@ -1051,7 +1058,8 @@ def test_site_takes_a_clio_name_or_a_project_path():
                            ("describe_table", ("UsrOrder",)), ("sample_records", ("UsrOrder",)), ("lookup_values", ("UsrStatus",)),
                            ("make_fixture", ("UsrOrder",)), ("run_process", ("UsrProcess",)), ("process_runs", ())):
             seen.clear()
-            getattr(server, tool)("p/project.json", *args)
+            with contextlib.suppress(AttributeError):  # the fake has no run_process; on flat the instrumented tool answers error:, on families the bare function raises
+                getattr(server, tool)("p/project.json", *args)
             assert seen == [(None, "p/project.json")], (tool, seen)
 
 
