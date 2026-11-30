@@ -31,7 +31,7 @@ PROFILES: dict[str, set[str]] = {
     "describe_item", "describe_package", "describe_schema", "describe_table", "env_call", "env_odata", "env_sql",
     "find_api", "find_schema", "find_text", "get_code_style", "get_recipe", "index_workspace", "kb_overview",
     "list_lookups", "lookup_values", "page_audit", "precommit_check", "process_error", "process_runs", "push_package",
-    "report_gap", "resolve_caption", "resolve_uid", "run_process", "run_tests", "sample_records", "schema_deps",
+    "report_gap", "resolve_caption", "resolve_uid", "run_process", "sample_records", "schema_deps",
     "schema_diff", "schema_impact", "schema_layers", "search_recipes", "shell_source", "sys_setting", "tool_stats",
     "verify_pushed", "who_reads_message", "who_sets",
     },
@@ -40,12 +40,14 @@ PROFILES: dict[str, set[str]] = {
     "describe_table", "env_call", "env_odata", "env_sql", "find_api", "find_record", "find_schema", "find_text",
     "fire_timer", "get_code_style", "get_recipe", "kb_overview", "list_lookups", "lookup_values", "make_fixture",
     "process_error", "process_runs", "process_timers", "record_context", "record_history", "report_gap",
-    "resolve_uid", "role_diff", "role_members", "run_process", "run_tests", "sample_records", "schema_deps",
+    "resolve_uid", "role_diff", "role_members", "run_process", "sample_records", "schema_deps",
     "schema_diff", "schema_layers", "search_recipes", "tool_stats", "user_roles", "verify_pushed", "who_sets",
     },
 }
 
 import tool_stats as stats_log
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # stopgap for a venv installed before `families` joined py-modules: goes when the venv is reinstalled
+from families import FAMILIES, FOLDED  # noqa: E402
 from kb_index import KnowledgeBase, default_root, recipe_part
 
 mcp = _Server(
@@ -80,6 +82,17 @@ def _role() -> str:
 
 
 ROLE = _role()
+
+
+def _tools() -> str:
+    tools = os.environ.get("KB_TOOLS", "flat").strip().lower() or "flat"
+    if tools not in ("flat", "families"):
+        print(f"creatio-kb: unknown KB_TOOLS {tools!r}, publishing the flat list (flat or families)", file=sys.stderr)
+        return "flat"
+    return tools
+
+
+TOOLS = _tools()  # S52-T03: `flat` (default) one tool per function, `families` one tool per noun with an `action`
 DEFINED: list[str] = []     # every tool this file defines
 REGISTERED: list[str] = []  # the ones the profile let through
 
@@ -91,6 +104,8 @@ def _counted_tool(*args, **kwargs):
 
     def wrap(fn):
         DEFINED.append(fn.__name__)
+        if TOOLS == "families" and fn.__name__ in FOLDED:  # a dispatcher below calls it
+            return fn
         if ROLE != "all" and fn.__name__ not in PROFILES[ROLE]:
             return fn
         REGISTERED.append(fn.__name__)
@@ -1324,34 +1339,6 @@ def ci_push_all(packages: str, env: str, package: str = "", retry: bool = False,
 
 
 @mcp.tool()
-def run_tests(env: str = "", project: str = "", category: str = "", test: str = "", package: str = "") -> str:
-    """The in-Creatio tests of a project (the integration tier) through the runner `project.json` `tests.runner` names:
-    the failed tests first with their messages, the passed ones, `N passed, M failed`, then a warning when the test
-    package (`package`, default `tests.package`) changed on the site after its last successful compilation - the tests
-    then ran on the old dll. `category` or `test` (a test class) selects; `env` a clio name, or `project` a project.json.
-    Ends with `exit code 1` when a test failed, 2 when nothing could be run. Runs the tests: whatever they write is written."""
-    import importlib.util
-    import io
-    from contextlib import redirect_stderr, redirect_stdout
-    _tools_path()
-    spec = importlib.util.spec_from_file_location("env_unit", _ROOT / "no-code" / "tools" / "env" / "unit.py")
-    unit = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(unit)
-    if bool(category.strip()) == bool(test.strip()):
-        return "error: give category or test (a test class), one of them"
-    argv = ["run", "--category", category.strip()] if category.strip() else ["run", "--class", test.strip()]
-    argv += ["--project", project] if project.strip() else ["-e", env.strip()]
-    argv += ["--package", package.strip()] if package.strip() else []
-    out = io.StringIO()
-    try:
-        with redirect_stdout(out), redirect_stderr(out):
-            code = unit.main(argv)
-    except SystemExit as e:  # argparse refused the arguments
-        code = e.code if isinstance(e.code, int) else 2
-    return out.getvalue().rstrip() + f"\nexit code {code}"
-
-
-@mcp.tool()
 def who_sets(path: str, target: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
     """
     Every place that WRITES a column: `<Entity>.<Column>` or `<Entity>.<Column> = <value>`. Process
@@ -1557,6 +1544,73 @@ def report_gap(kind: str, need: str, instead: str, script: str = "", task: str =
     if kind == "missing" and not line["script"]:
         answer += "; no script, no text: the workaround is lost"
     return answer
+
+
+_TYPE_DEFAULT = {str: "", int: 0, bool: False}
+
+
+def _family_tool(name: str, actions: dict[str, str]):
+    """The dispatcher of one family: `action` first, then the folded tools' parameters (the shared first one under its own name),
+    each call forwarded to the member with the parameters it declares; a value left at the dispatcher's default is not forwarded,
+    so the member's own default stays in force."""
+    import inspect
+    import typing
+    from typing import Literal
+    members = {action: globals()[tool] for action, tool in actions.items()}
+    sigs = {action: inspect.signature(fn) for action, fn in members.items()}
+    hints = {action: typing.get_type_hints(fn) for action, fn in members.items()}
+    firsts = {next(iter(sig.parameters), None) for sig in sigs.values()}
+    shared = firsts.pop() if len(firsts) == 1 else None
+    order: list[str] = [shared] if shared else []
+    for sig in sigs.values():
+        order += [p for p in sig.parameters if p not in order]
+    params = [inspect.Parameter("action", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Literal[tuple(actions)])]
+    defaults: dict[str, object] = {}
+    for p in order:
+        have = [(a, sigs[a].parameters[p]) for a in actions if p in sigs[a].parameters]
+        kind = hints[have[0][0]].get(p, str)
+        member_defaults = [q.default for _, q in have if q.default is not inspect.Parameter.empty]
+        required = p == shared and len(member_defaults) == 0
+        # one default when every member agrees on it, else the type's empty value
+        agreed = member_defaults[0] if len(member_defaults) == len(have) and all(d == member_defaults[0] for d in member_defaults) else _TYPE_DEFAULT.get(kind, None)
+        defaults[p] = agreed
+        params.append(inspect.Parameter(p, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=kind,
+                                        default=inspect.Parameter.empty if required else agreed))
+
+    def dispatcher(action, *args, **kwargs):
+        if action not in actions:
+            return f"error: unknown action {action}; actions: {', '.join(actions)}"
+        kwargs.update(zip(sigs[action].parameters, args))  # recipe("get", "x"): the extras are the member's own parameters, in its order
+        fn = globals()[actions[action]]  # looked up per call: the module's function, as the flat tool is
+        send = {}
+        for p, q in sigs[action].parameters.items():
+            if p in kwargs and not (q.default is not inspect.Parameter.empty and kwargs[p] == defaults[p]):
+                send[p] = kwargs[p]
+        return fn(**send)
+
+    dispatcher.__name__ = dispatcher.__qualname__ = name
+    dispatcher.__signature__ = inspect.Signature(params, return_annotation=str)
+    dispatcher.__annotations__ = {p.name: p.annotation for p in params} | {"return": str}
+    clauses = []
+    for action, fn in members.items():
+        text = " ".join((fn.__doc__ or "").split())
+        text = text.split(". ")[0]
+        if len(text) > 160:  # whole words only
+            text = text[:160] if text[160] == " " else text[:160].rsplit(" ", 1)[0]
+        clauses.append(f"{action}: {text}")
+    dispatcher.__doc__ = f"{name}: " + "; ".join(clauses)
+    return dispatcher
+
+
+if TOOLS == "families":
+    for _name, _actions in FAMILIES.items():
+        _fn = _family_tool(_name, _actions)
+        _in_profile = ROLE == "all" or any(t in PROFILES[ROLE] for t in _actions.values())
+        DEFINED.append(_name)
+        if _in_profile:
+            REGISTERED.append(_name)
+            _register()(stats_log.instrument(_fn))
+    DEFINED[:] = [n for n in DEFINED if n not in FOLDED]
 
 
 def main() -> None:

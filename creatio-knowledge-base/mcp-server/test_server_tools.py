@@ -589,19 +589,6 @@ def test_process_tools_run_and_read_the_log():
         assert server.process_runs("dev", record="UsrOrder:x").startswith("error: 'x' is not an Id")
         error = server.process_error("dev", run)
         assert "stopped on: Read order (Error" in error and error.splitlines()[-1] == "Expression expected", error
-    tests = ProcessEnv({'from "SysPackage" p': [{"changed": "2026-11-11T09:00:00", "compiled": "2026-11-11T08:00:00"}]})
-    tests.call_service = lambda path, body=None, method="POST": env_module.Response(200, '[{"Name": "T1", "Success": true}, {"Name": "T2", "Success": false, "Message": "expected 3"}]')
-    with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: tests)):
-        assert server.run_tests("dev", category="UsrOrders") == "error: no in-Creatio test runner configured: set project.json tests.runner or pass --runner\nexit code 2"
-    with tempfile.TemporaryDirectory() as tmp:
-        project = Path(tmp) / "project.json"
-        project.write_text('{"environment": {"clioName": "dev", "url": "https://p.example"}, "tests": {"runner": "rest/UsrTests/Run", "package": "UsrTests"}}', encoding="utf-8")
-        with patch.object(env_module.Environment, "from_project", classmethod(lambda cls, path, **kw: tests)):
-            answer = server.run_tests(project=str(project), test="UsrOrderTest")
-        assert answer.splitlines() == ["FAIL  T2  - expected 3", "ok    T1", "1 passed, 1 failed",
-                                       "warning: the test package's dll is older than its last push (UsrTests changed 2026-11-11T09:00:00, compiled 2026-11-11T08:00:00)",
-                                       "exit code 1"], answer
-    assert server.run_tests("dev").startswith("error: give category or test")
     with tempfile.TemporaryDirectory() as tmp:  # the git tools answer an error line, never a traceback
         assert server.review_download(tmp).startswith("error: ") and "no descriptor.json" in server.review_download(tmp)
         assert server.precommit_check(str(Path(tmp) / "none")).startswith("error: ")
@@ -879,6 +866,97 @@ def test_role_profiles_register_their_tools_only():
     assert names == everything and "unknown CREATIO_KB_ROLE 'reviewer'" in err and first.startswith("profile: all"), err
     names, _, first = _profile_run(" Tester ")
     assert names == server.PROFILES["tester"], "the value is read case- and space-blind"
+
+
+def _families_run(tools, code, role=None):
+    """`code` run in a fresh subprocess with the server imported under KB_TOOLS=<tools> (None: unset): (stdout last line, stderr)."""
+    import subprocess
+    env = dict(os.environ, CREATIO_KB_STATS="0")
+    for key in ("KB_TOOLS", "CREATIO_KB_ROLE"):
+        env.pop(key, None)
+    if tools is not None:
+        env["KB_TOOLS"] = tools
+    if role is not None:
+        env["CREATIO_KB_ROLE"] = role
+    run = subprocess.run([sys.executable, "-c", "import asyncio, json, server\n" + code], cwd=Path(__file__).resolve().parent, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip().splitlines()[-1], run.stderr
+
+
+_NAMES = "print(json.dumps(sorted(t.name for t in asyncio.run(server.mcp.list_tools()))))"
+
+
+def test_two_lists_flat_is_the_default_and_a_nonsense_value_falls_back():
+    import json
+    from families import FAMILIES, FOLDED
+    for value in (None, "flat", " FLAT ", "nonsense"):
+        out, err = _families_run(value, _NAMES)
+        names = set(json.loads(out))
+        assert len(names) == 65 and not set(FAMILIES) & names and "run_tests" not in names and FOLDED <= names, (value, len(names))
+        assert ("unknown KB_TOOLS 'nonsense'" in err) == (value == "nonsense"), err
+
+
+def test_families_register_the_families_and_the_kept_tools_only():
+    import json
+    from families import FAMILIES, FOLDED, kept
+    flat = set(json.loads(_families_run("flat", _NAMES)[0]))
+    out, err = _families_run("families", "print(json.dumps({t.name: (t.input_schema['properties'].get('action') or {}) for t in asyncio.run(server.mcp.list_tools())}))")
+    schemas = json.loads(out)
+    names = set(schemas)
+    assert not err.strip() and names == set(FAMILIES) | kept(flat) and not FOLDED & names and len(names) == 29, names ^ (set(FAMILIES) | kept(flat))
+    assert FOLDED <= flat and len(kept(flat)) == 17 and {"fire_timer", "set_feature", "ci_deploy", "env_sql"} <= names
+    for family, actions in FAMILIES.items():
+        assert (schemas[family].get("enum") or [schemas[family]["const"]]) == list(actions), family
+
+
+def test_every_family_action_reaches_its_member_and_an_unknown_action_is_one_line():
+    from families import FAMILIES
+    members = {t: getattr(server, t) for actions in FAMILIES.values() for t in actions.values() if hasattr(server, t)}
+    assert len(members) == sum(len(a) for a in FAMILIES.values()), "a member the flat module no longer defines"
+    # the module imported flat holds the functions; the dispatchers are built by the same code over them
+    import inspect
+    import typing
+    seen = []
+    for family, actions in FAMILIES.items():
+        dispatcher = server._family_tool(family, actions)
+        assert list(inspect.signature(dispatcher).parameters)[0] == "action" and typing.get_args(inspect.signature(dispatcher).parameters["action"].annotation) == tuple(actions)
+        assert dispatcher.__doc__.startswith(family + ": ") and all(f"{a}: " in dispatcher.__doc__ for a in actions)
+        for action, tool in actions.items():
+            real = inspect.signature(members[tool])
+            args = {p: ("x" if q.annotation in (str, "str") else 7 if q.annotation in (int, "int") else True) for p, q in real.parameters.items()
+                    if q.default is inspect.Parameter.empty}
+            with patch.object(server, tool, lambda *a, _t=tool, **kw: seen.append((_t, kw)) or "ok"):
+                assert dispatcher(action, **args) == "ok", (family, action)
+            assert seen[-1] == (tool, args), (family, action, seen[-1])
+        assert dispatcher("nope") == f"error: unknown action nope; actions: {', '.join(actions)}"
+    seen.clear()
+    recipe = server._family_tool("recipe", FAMILIES["recipe"])
+    with patch.object(server, "get_recipe", lambda *a, **kw: seen.append((a, kw)) or "ok"):
+        assert recipe("get", "HowToX") == "ok" and seen[-1] == ((), {"recipe_id": "HowToX"})  # the action and the member's arguments, positionally
+    doc = server._family_tool("process", FAMILIES["process"]).__doc__
+    assert " with the; runs: " in doc
+    assert all(f"; {a}: " in doc for a in ("runs", "timers", "error")) and doc.startswith("process: run: "), doc  # cut at a space, never mid-word
+    # a value at the dispatcher's default is not forwarded (the member's own default holds); another value is
+    process = server._family_tool("process", FAMILIES["process"])  # built before the patch: the signatures come from the real functions
+    describe = server._family_tool("describe", FAMILIES["describe"])
+    with patch.object(server, "process_runs", lambda *a, **kw: kw):
+        assert process("runs", env="dev") == {"env": "dev"} and process("runs", env="dev", limit=5, steps=True) == {"env": "dev", "limit": 5, "steps": True}
+    with patch.object(server, "describe_package", lambda *a, **kw: kw):
+        assert describe("package", package="UsrPkg", limit=0) == {"package": "UsrPkg", "limit": 0}
+
+
+def test_family_profiles_follow_the_members_and_the_kept_names():
+    import json
+    from families import FAMILIES, kept
+    flat = set(json.loads(_families_run("flat", _NAMES)[0]))
+    for role in ("dev", "tester"):
+        want = {f for f, actions in FAMILIES.items() if set(actions.values()) & server.PROFILES[role]} | kept(server.PROFILES[role] & flat)
+        out, err = _families_run("families", _NAMES, role)
+        assert set(json.loads(out)) == want and not err.strip(), (role, set(json.loads(out)) ^ want)
+        line, _ = _families_run("families", "print(server.tool_stats(1).splitlines()[0])", role)
+        assert line == f"profile: {role} ({len(want)} of 29 tools)", line
+    assert "fire_timer" not in json.loads(_families_run("families", _NAMES, "dev")[0]) and "push_package" not in json.loads(_families_run("families", _NAMES, "tester")[0])
 
 
 def test_a_tool_that_raises_answers_an_error_line_and_is_logged():

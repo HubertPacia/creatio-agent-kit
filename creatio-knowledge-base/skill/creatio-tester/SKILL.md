@@ -49,7 +49,7 @@ say so in chat and stop.
    (`integration/`, `# writes`): `insert` / `update` over OData, then `check-record ... has` / `check-count` on what the
    backend did - a lookup filter as `Col/Id=$alias`. Seed rows a case does not own (a lookup value, a parent record)
    go through clio's `execute-dataservice-batch` (1-100 records, validators and listeners run) - never SQL inserts. A listener or a required column that must refuse a write is proved with `insert|update ... expect error "<text>"` in a backend case (a refused insert binds no alias; a write that is saved fails the step). The record a case inserts comes from `make_fixture(env, entity, workspace)` (made-up values of the object's shape; pass `package.workspace` of project.json so the object's required columns count); a real record is read with `sample_records`, never copied into a case. Backend cases over OData, process cases, probes (`objects.py probe`, `rules.py probe`, `sqlscripts.py probe`; a process is proved by a process case),
-   unit tests in `tests/<Pkg>/unit/` for a class the dev left untested (`run_tests` runs them inside Creatio; `cases_from_package` drafts the backend cases a package's listeners and scripts call for). Test data carries the prefix `project.json` names and is
+   unit tests in `tests/<Pkg>/unit/` for a class the dev left untested (`cases_from_package` drafts the backend cases a package's listeners and scripts call for). Test data carries the prefix `project.json` names and is
    removed by the case.
 4. **Run.** Validate before a live run. Keep the full output of every failing command in
    `evidence/AC-nn-report-N.txt`.

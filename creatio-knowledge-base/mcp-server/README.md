@@ -70,7 +70,6 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 | `fire_timer(env, process, record, project, timer?, delay?, time_zone?)` | Moves one pending timer to now + `delay` s (`update qrtz_triggers`). WRITES, and is refused (`refused: <env> is not a dev environment`) unless `project` marks the environment `kind: dev`. |
 | `record_history(env, record, column?, clusters?, time_zone?, limit?)` | The change log (`Sys<Entity>Log`) of a record: when, who, `was -> became` per column; `clusters` ms adds the other records the same user changed in the window. Read-only. |
 | `column_transitions(env, column, from_?, to?, since?, out?, time_zone?, limit?)` | Every change of `<Entity>.<Column>` over all records from the change log; `out` writes a CSV. Read-only. |
-| `run_tests(env?, project?, category?, test?, package?)` | The in-Creatio tests: failures first, `N passed, M failed`, a warning when the test dll is older than the package; `exit code` 0/1/2. |
 | `review_download(package, keep?)` | A pulled package against git HEAD: line endings / BOM only, content changes, dependencies, orphan resources, untracked files; `keep` prints the restore lines. |
 | `precommit_check(workspace)` | Staged files that must not be committed (size, archives, binaries, stray roots), then `exit code 1`. |
 | `sys_setting(code, envs, workspace?)` | A setting's value on each environment and the data bindings of the workspace that set it. |
@@ -88,7 +87,7 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 The describe and environment tools import `../no-code/tools` at startup (standard library only);
 the environment tools also need `clio` on the PATH with the environment registered. The `ci_*` tools run the
 kit's `../../ci-cd/pipeline.py` and `clio-ext.py` in-process with their output captured, so the kit must be checked out
-whole; the in-Creatio unit tests are `run_tests`, the UI cases the `run` tool of the creatio-tests server.
+whole; the unit tier and the UI cases are the `run` tool of the creatio-tests server.
 
 Search is lexical BM25 with a title bonus and a light stemmer (`pagination` finds
 `paginate`, `files` finds `file`), built in memory at startup. No API keys, no network,
@@ -108,13 +107,43 @@ tests, or a server installed outside the source tree: the kit root is taken as t
 source tree and `pip install -e`). The text of a gap is checked for a password, token or key and refused; a script is copied as it is. The skills tell the author and the tester to call it before a self-written script runs, before a raw query no tool covers, and
 after a tool they had to work around. The feedback round clusters these lines into new tools; the scripts are the prototypes.
 
+## Two lists
+
+`KB_TOOLS` picks the list the server publishes (S52-T03): `flat` (the default, 65 tools, one per function above) or `families`
+(29): one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
+each action in one clause. The functions behind the tools are the same; a family forwards the parameters its action's function
+declares and leaves the rest. A wrong action answers `error: unknown action X; actions: ...` when the dispatcher is called
+directly (a client's schema check refuses it first). The writers `fire_timer`, `set_feature` and `ci_deploy` stay separate tools in both lists, so a
+client's per-tool permission stays per writer. With a role profile (`CREATIO_KB_ROLE`) a family is published when any of its
+actions' tools is in the profile. `run_tests` is gone from both lists.
+
+| Family | Actions | Replaces |
+| --- | --- | --- |
+| `recipe` | `search`, `get`, `api`, `overview` | `search_recipes`, `get_recipe`, `find_api`, `kb_overview` |
+| `code_style` | `get` | `get_code_style` |
+| `describe` | `package`, `schema`, `item` | `describe_package`, `describe_schema`, `describe_item` |
+| `find` | `schema`, `text`, `caption`, `uid`, `lookups`, `shell` | `find_schema`, `find_text`, `resolve_caption`, `resolve_uid`, `list_lookups`, `shell_source` |
+| `uses` | `deps`, `sets`, `reads` | `schema_deps`, `who_sets`, `who_reads_message` |
+| `diff` | `schema`, `download`, `snapshot`, `compare`, `env` | `schema_diff`, `review_download`, `schema_snapshot`, `snapshot_compare`, `env_diff` |
+| `merge` | `plan`, `layers`, `package`, `run` | `merge_plan`, `merge_layers`, `merge_package`, `merge_run` |
+| `records` | `sample`, `lookup`, `odata`, `fixture` | `sample_records`, `lookup_values`, `env_odata`, `make_fixture` |
+| `record` | `find`, `context`, `history`, `transitions` | `find_record`, `record_context`, `record_history`, `column_transitions` |
+| `process` | `run`, `runs`, `timers`, `error` | `run_process`, `process_runs`, `process_timers`, `process_error` |
+| `roles` | `members`, `user`, `diff` | `role_members`, `user_roles`, `role_diff` |
+| `ci` | `check`, `hierarchy`, `lint`, `build`, `backup`, `verify`, `push_all` | `ci_check`, `ci_hierarchy`, `ci_lint`, `ci_build`, `ci_backup`, `ci_verify`, `ci_push_all` |
+
+Kept under their own names in both lists (17): `env_sql`, `env_call`, `describe_table`, `sys_setting`, `set_feature`, `fire_timer`, `ci_deploy`, `push_package`, `verify_pushed`, `precommit_check`, `index_workspace`, `page_audit`, `cases_from_package`, `schema_layers`, `schema_impact`, `report_gap`, `tool_stats`. The skills must name the list the server publishes:
+`python .helpers/switch_tools.py families` rewrites the tool names in `skill/*/SKILL.md` and `skill/*/templates/*.md`,
+`python .helpers/switch_tools.py flat` maps them back byte for byte, and `--check` says which list they name (exit 1 when mixed).
+Switch the skills and the `KB_TOOLS` of the client's server entry together.
+
 ## Profiles
 
 `CREATIO_KB_ROLE` picks which tools the server registers: `author` (the tools the creatio-kb, creatio-loop and
 creatio-author skills name, without `fire_timer`), `tester` (the same with creatio-tester, without `push_package`), or
 `all` - the default, every tool. Set it in the shell that starts the client (`CREATIO_KB_ROLE=tester claude`); the
 server inherits the shell's environment. An unknown value registers every tool and says so on stderr; `tool_stats`
-names the profile in its first line (`profile: tester (40 of 66 tools)`). The sets are the `PROFILES` table at the top
+names the profile in its first line (`profile: tester (39 of 65 tools)`). The sets are the `PROFILES` table at the top
 of `server.py`. A tool a session needs and its profile lacks is a gap to record with `report_gap`, not a reason to
 switch to `all`.
 
