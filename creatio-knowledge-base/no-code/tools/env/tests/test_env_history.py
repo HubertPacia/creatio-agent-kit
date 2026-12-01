@@ -49,7 +49,7 @@ def test_record_history_shows_who_when_and_was_became_per_column():
     text = records.render_history(answer)
     lines = text.splitlines()
     assert lines[0] == f"UsrOrder {ID}: 3 logged change(s)", text
-    assert lines[1] == "2026-11-11 08:00:00 UTC (10:00 +02:00)  Inserted by Ivan", text
+    assert lines[1] == "2026-11-11 08:00:00.100000 UTC (10:00 +02:00)  Inserted by Ivan", text  # S58-T10: the history keeps the fraction
     assert "    Name: -> Order 7" in lines and "    UsrStatus: -> Draft" in lines and "    UsrAmount: -> 10.0" in lines, text  # an insert lists what has a value
     assert "    UsrAmount: 10.0 -> 20.0" in lines and "    UsrStatus: Draft -> Closed" in lines and lines.count("    UsrAmount: 10.0 -> 20.0") == 1, text
     assert not any("ChangeTracked" in l or "ModifiedOn" in l or "ProcessListeners" in l for l in lines), text  # the log's own columns are not changes
