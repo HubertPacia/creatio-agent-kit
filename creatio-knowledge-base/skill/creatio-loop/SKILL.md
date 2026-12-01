@@ -74,6 +74,8 @@ minutes per verified accepted change: `py -3 dev/measure/human_minutes.py <task 
 
 ## Lifecycle
 
+A new installation runs the first task before any real one: the template `templates/first-task/` (a disposable package with one object and one backend case, pushed, proved and removed; S55-T14) through the same lifecycle.
+
 1. The human writes `task.md`.
 2. The author reads `project.json`, `task.md`, the knowledge base; writes `questions.md`; stops and says so in
    chat. The human answers in the same file (or in chat; the author copies them under the questions). An unattended

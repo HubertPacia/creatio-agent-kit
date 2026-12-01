@@ -199,6 +199,12 @@ report. See [docs/dsl.md](docs/dsl.md), "Cases that write".
 
 ## MCP Server
 
+The CLI and MCP `run()` read `httpTimeoutSeconds` from `Configuration/run.config.json` (default
+180). An OData or process request that exceeds the limit fails its step with `timeout after <n> s`.
+The report counts the failed case and the runner follows the case's continuation rules.
+
+Call `dsl()` for the section index and `dsl(section="Backend cases")` for the text of one section.
+
 [mcp-server/](mcp-server/README.md) exposes the utility to an agent: the DSL, the cases and
 page/process files, `validate`, `run` (with the evidence folder of a task), `analyse`, `schemas`
 and the last report. It reads and runs only, so an agent that may test but not change gets this

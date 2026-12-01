@@ -98,6 +98,7 @@ def test_sync_writes_the_package_folders_of_the_tests_layout():  # S51-T01
         tests = root / "ws" / "tests"
         for folder in ("UsrOrder/e2e", "UsrOrder/integration", "UsrOrder/pages", "UsrShipment/integration"):
             (tests / folder).mkdir(parents=True)
+        (tests / "UsrOrder" / "unit").mkdir()
         source = root / "project.json"
         source.write_text(json.dumps({"environment": {"url": "https://dev.example.com", "login": "Supervisor", "password": "p"},
                                       "package": {"name": "UsrOrder", "workspace": "ws"},
@@ -106,20 +107,61 @@ def test_sync_writes_the_package_folders_of_the_tests_layout():  # S51-T01
         with contextlib.redirect_stdout(out):
             assert project.main(["sync", "--project", str(source)]) == 0
         data = json.loads(target.read_text(encoding="utf-8"))
-        assert data["CasesFolders"] == [str(tests / "UsrOrder" / "e2e")], data
+        assert data["CasesFolders"] == [str(tests / "UsrOrder" / "e2e"), str(tests / "UsrShipment" / "e2e")], data
         assert data["ProcessCasesFolders"] == [str(tests / "UsrOrder" / "integration"), str(tests / "UsrShipment" / "integration")]
-        assert data["PagesFolders"] == [str(tests / "UsrOrder" / "pages")] and data["AnalysisFolders"] == ["./Analysis"]
-        assert "skipped UsrShipment/e2e: no folder" in out.getvalue() and "skipped UsrShipment/pages: no folder" in out.getvalue()
+        assert data["PagesFolders"] == [str(tests / "UsrOrder" / "pages"), str(tests / "UsrShipment" / "pages")] and data["AnalysisFolders"] == ["./Analysis"]
+        assert "created UsrShipment/e2e" in out.getvalue() and "created UsrShipment/pages" in out.getvalue() and "skipped" not in out.getvalue()
+        assert (tests / "UsrShipment" / "unit").is_dir() and "created UsrOrder/unit" not in out.getvalue()
         assert "Updated: " in out.getvalue() and "PagesFolders" in out.getvalue() and "ProcessCasesFolders" in out.getvalue()
         with contextlib.redirect_stdout(io.StringIO()):
             assert project.main(["sync", "--project", str(source), "--package", "UsrShipment"]) == 0
         data = json.loads(target.read_text(encoding="utf-8"))
-        assert (data["CasesFolders"], data["PagesFolders"]) == ([], [])
+        assert (data["CasesFolders"], data["PagesFolders"]) == ([str(tests / "UsrShipment" / "e2e")], [str(tests / "UsrShipment" / "pages")])
         assert data["ProcessCasesFolders"] == [str(tests / "UsrShipment" / "integration")]
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             assert project.main(["sync", "--project", str(source), "--package", "UsrNone"]) == 1
         assert "no tests folder" in err.getvalue()
+
+
+def test_sync_creates_the_missing_tier_folders_of_an_existing_package_tests_folder():  # S58-T08
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "framework" / "Configuration").mkdir(parents=True)
+        target = root / "framework" / "Configuration" / "creatio.env.config.json"
+        target.write_text(json.dumps({"CasesFolders": ["./Cases"]}), encoding="utf-8")
+        tests = root / "ws" / "tests"
+        (tests / "UsrPkg" / "unit").mkdir(parents=True)
+        source = root / "project.json"
+        source.write_text(json.dumps({"environment": {"url": "https://dev.example.com", "login": "Supervisor", "password": "p"},
+                                      "package": {"name": "UsrPkg", "workspace": "ws"},
+                                      "paths": {"testFramework": "framework"}}), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert project.main(["sync", "--project", str(source)]) == 0
+        assert all((tests / "UsrPkg" / tier).is_dir() for tier in ("unit", "integration", "e2e", "pages"))
+        assert [line for line in out.getvalue().splitlines() if line.startswith("created ")] == [
+            "created UsrPkg/integration", "created UsrPkg/e2e", "created UsrPkg/pages"], out.getvalue()
+        data = json.loads(target.read_text(encoding="utf-8"))
+        assert (data["CasesFolders"], data["ProcessCasesFolders"], data["PagesFolders"]) == (
+            [str(tests / "UsrPkg" / "e2e")], [str(tests / "UsrPkg" / "integration")], [str(tests / "UsrPkg" / "pages")])
+
+
+def test_sync_without_a_tests_folder_creates_nothing_and_keeps_the_lists():  # S58-T08
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "framework" / "Configuration").mkdir(parents=True)
+        target = root / "framework" / "Configuration" / "creatio.env.config.json"
+        target.write_text(json.dumps({"CasesFolders": ["./Cases"], "PagesFolders": ["./P"]}), encoding="utf-8")
+        (root / "ws").mkdir()
+        source = root / "project.json"
+        source.write_text(json.dumps({"environment": {"url": "https://dev.example.com", "login": "Supervisor", "password": "p"},
+                                      "package": {"name": "UsrPkg", "workspace": "ws"},
+                                      "paths": {"testFramework": "framework"}}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert project.main(["sync", "--project", str(source)]) == 0
+        data = json.loads(target.read_text(encoding="utf-8"))
+        assert not (root / "ws" / "tests").exists() and data["CasesFolders"] == ["./Cases"] and data["PagesFolders"] == ["./P"]
 
 
 def test_launcher_falls_back_to_py_and_check_is_read_only():

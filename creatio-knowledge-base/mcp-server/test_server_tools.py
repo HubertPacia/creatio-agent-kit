@@ -388,9 +388,25 @@ def test_cases_from_package_writes_cases_and_reports_stops():
         covered = server.cases_from_package(str(pages), str(tmp / "out"), report=True)
         assert "UsrOrder (object): unit 0 | integration 1 | e2e 0" in covered and "not covered: UsrPkg (object)" not in covered
         assert server.cases_from_package(str(pages)).startswith("error: give out or project")
-        assert server.cases_from_package(str(tmp / "missing"), str(tmp / "out2")) == "(no schema to write cases for)"
+        missing = str(tmp / "UsrMissing")
+        assert server.cases_from_package(missing, str(tmp / "out2")).startswith(f"package {missing} not found:")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cases_from_package_resolves_a_name_through_the_project_workspace():
+    pages = TOOLS / "pages" / "tests" / "fixtures" / "UsrPkg"
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        pkg = tmp / "workspace" / "packages" / "UsrPkg"
+        shutil.copytree(pages, pkg)
+        project = tmp / "project.json"
+        project.write_text('{"package": {"workspace": "workspace"}}', encoding="utf-8")
+        report = server.cases_from_package("UsrPkg", project=str(project), report=True)
+        assert "UsrOrder (object):" in report and report.endswith("covered 0 of 5"), report
+        assert report == server.cases_from_package(str(pkg), project=str(project), report=True)
+        assert server.cases_from_package("UsrMissing", project=str(project), report=True) == (
+            "package UsrMissing not found: pass its folder, or project=<project.json> whose workspace holds packages/UsrMissing")
 
 
 def test_a_tool_call_logs_names_and_sizes_and_the_summary_reads_the_log():
@@ -1567,11 +1583,11 @@ def test_detail_lifts_the_cap_of_the_site_answers_and_a_cut_names_its_file():
             assert server.verify_pushed("UsrPkg", "dev", detail=True).startswith(full)
         lines = [f"wrote integration/UsrOrder{n}.act" for n in range(600)]
         with patch("creatio_schemas.cases.cases_from_package", return_value=lines):
-            answer = server.cases_from_package("UsrPkg", out=tmp)
+            answer = server.cases_from_package(tmp, out=tmp)
             *shown, tail = answer.splitlines()
             assert len(answer) <= server.DETAILS_CAP
             assert re.fullmatch(r"showing (\d+) of 601 lines; details: .+", tail) and int(re.match(r"showing (\d+)", tail)[1]) == len(shown), tail
-            assert server.cases_from_package("UsrPkg", out=tmp, detail=True).endswith("exit code 0") and len(server.cases_from_package("UsrPkg", out=tmp, detail=True)) > server.DETAILS_CAP
+            assert server.cases_from_package(tmp, out=tmp, detail=True).endswith("exit code 0") and len(server.cases_from_package(tmp, out=tmp, detail=True)) > server.DETAILS_CAP
     # the family dispatcher forwards `detail` to the member that declares it
     dispatch = server._family_tool("records", server.FAMILIES["records"])
     with patch.object(server, "lookup_values", lambda env, lookup, limit=40, offset=0, detail=False: f"detail={detail}"):

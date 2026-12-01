@@ -26,7 +26,7 @@ class ActionType:
         """(action, generated (rule, caption) pairs, trigger attribute names)."""
         raise NotImplementedError
 
-    def describe(self, action: dict) -> str:
+    def describe(self, action: dict, lookup=None) -> str:
         return self.name
 
     def default_caption(self, spec: dict) -> str:
@@ -47,7 +47,7 @@ class PropertyAction(ActionType):
     def build(self, b, spec, rule_uid, scope):
         return node(self.cls, BRA4=",".join(self.items(spec))), [], []
 
-    def describe(self, action):
+    def describe(self, action, lookup=None):
         return f"{self.name}: {action.get('BRA4')}"
 
     def default_caption(self, spec):
@@ -66,8 +66,8 @@ class SetValuesAction(ActionType):
                               BRA3=b.value(col, v if isinstance(v, dict) else {"value": v}, scope)))
         return node(T_SET_VALUES, BRA2=node(T_ATTR), BRA3=node(T_VALUE), BSVS1=items), [], []
 
-    def describe(self, action):
-        return "set " + ", ".join(f"{format_expr(i['BRA2'])} = {format_expr(i['BRA3'])}" for i in action.get("BSVS1", []))
+    def describe(self, action, lookup=None):
+        return "set " + ", ".join(f"{format_expr(i['BRA2'])} = {format_expr(i['BRA3'], lookup)}" for i in action.get("BSVS1", []))
 
 
 class StaticFilterAction(ActionType):
@@ -78,7 +78,7 @@ class StaticFilterAction(ActionType):
         f = spec["filter"] if isinstance(spec["filter"], str) else json.dumps(spec["filter"], separators=(",", ":"), ensure_ascii=False)
         return node(T_SET_FILTER, BRA2=node(T_ATTR, BRX1=b.attr_name(spec["column"])), BRA3=node(T_VALUE, BVE1=f)), [], []
 
-    def describe(self, action):
+    def describe(self, action, lookup=None):
         return f"static filter on {action['BRA2'].get('BRX1')}: {action['BRA3'].get('BVE1', '')[:100]}"
 
 
@@ -124,7 +124,7 @@ class FilterLookupAction(ActionType):
         r.update({"BR5": parent_uid, "BR6": action_uid})
         return r, f"ChildRule-{parent_uid}-{suffix}"
 
-    def describe(self, action):
+    def describe(self, action, lookup=None):
         left, right = action["BSFL1"], action["BSFR1"]
         return f"filter {left.get('BVP1')} by {left.get('BVP1')}.{left.get('BVF1')} = {right.get('BVP1')}"
 

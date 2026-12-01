@@ -14,17 +14,19 @@ share it. The read-only rule is a page business rule on `UsrShipment_FormPage`. 
 
 | Kind | Name | Change | How | Rights |
 |---|---|---|---|---|
-| object | `UsrShipment` | new column `UsrLabel` (Text 250) | `objects.py column add` | inherits `UsrShipment` (existing object) |
-| C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `recipe("get", "HowToUseEntityEventListener")`, `push.py` compile |
+| object | `UsrShipment` | new column `UsrLabel` (Text 250) | `objects/objects.py column add` | inherits `UsrShipment` (existing object) |
+| C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `recipe("get", "HowToUseEntityEventListener")`, `push/push.py` compile |
 | unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | `code_style("get", "architecture")` 3.8 |
-| process | `UsrShipmentLabel_Process` | new | `proc.py` (`script set`, parameters) |
+| process | `UsrShipmentLabel_Process` | new | `process/proc.py` (`script set`, parameters) |
 | page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | by hand: no toolkit writes Freedom UI business rules yet (`report_gap missing` when the step runs) |
 
 `Rights` is filled for every new object: `inherits <Parent>` or `operations: <role>: read, add, edit, delete` (what the dev binds as
 `SysEntitySchemaOperationRight` data or the designer's default); each new object gets a `rights` row in the AC table.
 
 `How` is the kit tool or toolkit command that builds the artifact, or `by hand: <reason>` (no tool for X, tool Y does
-not support Z). The reason is decided here; when the step runs, the author records it with `report_gap`.
+not support Z). The reason is decided here; when the step runs, the author records it with `report_gap`. A tool is named
+by its path from `creatio-knowledge-base/no-code/tools/` (for example `objects/objects.py new ...`, `data/data.py new ...`,
+`pages/pages.py from-schema ...`, `rules/rules.py new ...`, `process/proc.py new ...`).
 
 ## Impact
 

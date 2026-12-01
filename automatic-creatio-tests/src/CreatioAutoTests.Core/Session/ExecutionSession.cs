@@ -241,6 +241,10 @@ public sealed class ExecutionSession : IExecutionSession, IAsyncDisposable
                 _logger.LogDebug("Cleanup deleted {Entity} {Id}.", entity, id);
                 DevNotes.Add("cleanup: deleted " + entity + " " + id);
             }
+            catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+            {
+                failures.Add(entity + " " + id + $": timeout after {Settings.HttpTimeoutSeconds} s");
+            }
             catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
             {
                 failures.Add(entity + " " + id + ": " + ex.Message);

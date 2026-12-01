@@ -29,7 +29,7 @@ python data.py inspect    <package> <Binding>
 python data.py validate   <package> <Binding>
 python data.py rows       <package> <Binding> [--limit 20] [--culture en-US]
 python data.py new        <package> <Binding> --table UsrOrderStatus [--key Id] [--columns Name,Description]
-                          [--cultures en-US,ru-RU] [--rows rows.json] [--env dev]
+                          [--cultures en-US,ru-RU] [--rows rows.json] [--env dev] [--dry-run]
 python data.py set        <package> <Binding> <key> <Column> <value> [--culture ru-RU]
 python data.py add-row    <package> <Binding> Column=value ...           (prints the new row's key)
 python data.py remove-row <package> <Binding> <key>

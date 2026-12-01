@@ -16,7 +16,7 @@ from ..expressions import Group, describe
 from ..schema import WARNING, Descriptor, Schema
 from ..workspace import Package, Workspace
 from .actions import ACTION_BY_CLASS, ENTITY, PAGE
-from .builder import RuleBuilder
+from .builder import RuleBuilder, package_lookup_rows
 from .model import BASE_ADDON_UID, OP_NAMES, RELATIONAL, T_ATTR, T_GROUP, T_RULES, TRIGGER_TYPES, RuleContext, caption_key, condition_of, \
     short_type, walk
 from .storage import DEFAULT_VERSION, load_storage
@@ -89,7 +89,7 @@ class RuleSchema(Schema):
         return RuleContext(typed, {p: n for n, p in attrs.items() if p}, elements, bool(attrs) and self.workspace.is_complete(target, self.manager))
 
     def builder(self) -> RuleBuilder:
-        return RuleBuilder(self.kind, self.context(), self.workspace)
+        return RuleBuilder(self.kind, self.context(), self.workspace, self.package)
 
     # ======================================================================= #
     # Changing
@@ -232,17 +232,28 @@ class RuleSchema(Schema):
         shown = ", ".join(off[:limit]) + (f", ... {len(off) - limit} more" if len(off) > limit else "")
         return [f"{WARNING}{len(off)} of {len(self.rules)} rule(s) disabled: {shown}"]
 
-    def describe_rule(self, r: dict) -> list[str]:
+    def _lookup_names(self) -> dict[tuple[str | None, str], str]:
+        """(schema, row Id lower) -> primary Name from the package's data bindings."""
+        out: dict[tuple[str | None, str], str] = {}
+        for schema_name, rid, names in package_lookup_rows(self.package):
+            if names:
+                out.setdefault((schema_name, rid.lower()), names[0])
+                out.setdefault((None, rid.lower()), names[0])
+        return out
+
+    def describe_rule(self, r: dict, lookup_names: dict | None = None) -> list[str]:
         state = "" if r.get("BR4", True) else "  [disabled]"
         out = [f"{r['BR3']}{state}  {self.caption(r) or ''!r}" + (f"  (generated for {r['BR5']})" if r.get("BR5") else "")]
+        names = self._lookup_names() if lookup_names is None else lookup_names
+        lookup = (lambda schema, uid: names.get((schema, uid.lower())) if schema else names.get((None, uid.lower()))) if names else None
         for case in r["BR1"]:
             c = case.get("BRC1")
             if c:
                 parts = c["BGC2"] if c.get("JI0") == T_GROUP else [c]
-                out.append("    when " + describe(Group(tuple(condition_of(p) for p in parts), "or" if c.get("BGC1") == 2 else "and")))
+                out.append("    when " + describe(Group(tuple(condition_of(p, lookup) for p in parts), "or" if c.get("BGC1") == 2 else "and")))
             for a in case["BRC2"]:
                 action = ACTION_BY_CLASS.get(a["JI0"])
-                out.append(f"    then {action.describe(a) if action else short_type(a['JI0'])}")
+                out.append(f"    then {action.describe(a, lookup) if action else short_type(a['JI0'])}")
         trig = [tr.get("BRT1") or TRIGGER_TYPES.get(tr.get("BRT2"), "?") for tr in r.get("BR2", [])]
         out.append(f"    on {', '.join(trig)}")
         return out
@@ -250,8 +261,9 @@ class RuleSchema(Schema):
     def describe(self) -> str:
         lines = [f"{self.name}: {self.kind} rules for {self.target or self.target_uid}, {'replacing' if self.replacing else 'own'} addon, "
                  f"created in {self.version}, {len(self.rules)} rule(s)"]
+        names = self._lookup_names()
         for r in self.rules:
-            lines += self.describe_rule(r)
+            lines += self.describe_rule(r, names)
         edits = self.base_edits()
         if edits:
             lines.append("changes to base rules:")

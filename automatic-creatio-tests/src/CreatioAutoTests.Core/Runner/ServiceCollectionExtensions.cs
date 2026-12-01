@@ -6,6 +6,7 @@ using CreatioAutoTests.Frontend.Registry;
 using CreatioAutoTests.Session;
 using CreatioAutoTests.Validation;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CreatioAutoTests.Runner;
 
@@ -46,7 +47,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ClassicPageAnalyzer>();
         services.AddSingleton<PageConfigWriter>();
         services.AddSingleton<PageAnalysisService>();
-        services.AddSingleton<CreatioODataClient>();
+        services.AddSingleton(provider => new CreatioODataClient(
+            configuration.Environment, configuration.Site, provider.GetRequiredService<ILogger<CreatioODataClient>>(),
+            handler: null, settings: configuration.RunSettings));
         services.AddSingleton<SchemaDiscoveryService>();
         services.AddSingleton<ValueCompatibilityPolicy>();
         services.AddSingleton<ScriptParser>();

@@ -53,6 +53,9 @@ public sealed class RunSettings
     /// </summary>
     public bool Trace { get; set; }
 
+    /// <summary>Timeout for OData and process HTTP requests, in seconds.</summary>
+    public int HttpTimeoutSeconds { get; set; } = 180;
+
     /// <summary>Include the duration of every executed step in the report.</summary>
     public bool Timings { get; set; }
 

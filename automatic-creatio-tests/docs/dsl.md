@@ -1,5 +1,7 @@
 # DSL Reference
 
+Call `dsl()` for the section index or pass a heading as `dsl(section="Syntax")`.
+
 ## Syntax
 
 Write one command per line. Blank lines and lines beginning with `#` are ignored. Double quotes preserve spaces and make a literal value; unquoted values may name static values or elements where the command permits them. The first command must be `use <user>`.
@@ -27,11 +29,13 @@ such as `within 500ms`. Pass `--timings` to the CLI or set `"timings": true` in
 
 ## Commands
 
+The command table lists DSL syntax, targets, and examples.
+
 | Command | Syntax | Target | Example |
 | --- | --- | --- | --- |
 | use | `use <user>` (a browser opens at the first page; in a backend case the OData calls run as that user; no browser) | none | `use testUser` |
 | open | `open <page> [for <record>]` (no record: a Freedom UI card address `#Card/<Page>` opens in add mode, `/add`) \| `open process-task <process> on <page>` | none | `open ContactForm for ContactRecord` |
-| check | `check <code> [not] exists` \| `check <code> is [not] required\|readonly\|editable\|shown` \| `check <code> columns` \| `check console\|network no errors [except "<regex>"]` \| `check dialog [not] shown\|contains "<text>"\|matches "<regex>"\|count <op> <n>` | `IExistable`; `required`/`readonly` need `IStateAware`, `editable` needs `IEditableAware`, `shown` needs `IVisibilityAware`, `columns` needs `IColumned`; `console` none | `check Input_Text is required` |
+| check | `check <code> [not] exists` \| `check <code> is [not] required\|readonly\|editable\|shown` \| `check <code> columns` \| `check console\|network no errors [except "<regex>"]` \| `check dialog [not] shown\|contains "<text>"\|matches "<regex>"\|count <op> <n>` | `IExistable`; `required`/`readonly` need `IStateAware` (including text, number, date and lookup fields), `editable` needs `IEditableAware` (editable grids and Freedom UI lookup fields), `shown` needs `IVisibilityAware`, `columns` needs `IColumned`; `console` none | `check Input_Text is required` |
 | check-value | `check-value <code> eq|ne|gt|ge|lt|le|contains|startswith|endswith <value>` | `IValueElement` | `check-value Input_Text eq "Sample Name 123"` |
 | set | `set <code> "value" | set <code> <sourceCodeOrStaticValue>` | `IValueElement` | `set Input_Text DefInput` |
 | click | `click <code>` | `IClickable` | `click SaveButton` |
@@ -527,6 +531,8 @@ and `Cases/order-page-writes.act.exp`.
 
 ## Element Types
 
+The element type determines which commands a control supports.
+
 | `type` | Creatio control | Value kind | Extra members |
 | --- | --- | --- | --- |
 | Button | `crt-button` | None | `isSave`, `doubleClick`, `settleMs`, `disappearTimeoutMs`; `pinned` |
@@ -831,7 +837,7 @@ All paths are relative to the working directory.
 | `pages/*.json` | one file per page: `name`, `url`, `type` (`FreedomUI`, the default, or `ClassicUI`), `schema` (Classic only: the page schema name), and `elements` (`code`, `label`, `type`, optional `tab` (the page tab the control lies on: `analyse` writes it for a control shown on one tab only; a command on such a control opens that tab first, so no `click <Tab>` line is needed; a control first seen on a toggle group's other tab, such as the attachments list behind `Attachments`, gets `<group>/<caption>` (`CardButtonToggleGroup/Attachments`) and the line sets the group to that caption first, once more when the control has not appeared within 3 s) and `pinned`, plus type-specific options such as a Classic element's `name` or a Save button's `isSave`). The page is implied by the file, so elements never repeat it. |
 | `objects.config.json` | `objects`: `name`, `sectionPage`, `formPage`, `newButton`, `saveButton`, `fields` mapping codes to static-value names |
 | `static.values.json` | object mapping static names to scalar values |
-| `run.config.json` | `headless`, `continueOnFailure`, `runAnalysis`, `viewportWidth`, `viewportHeight`, `elementTimeoutMs`, `absenceTimeoutMs`, `pageCheckTimeoutMs` (the `on <page>` check, 15000), `pollIntervalMs` (`wait-record` / `wait-count`, 1000), `testDataDirectory` (`upload`, `TestData`), `pageLoadTimeoutMs`, `captureConsole` (console errors into the reports), `trace` (a Playwright trace per case), `reportsDirectory`, `reports`, `skipFilePrefix` |
+| `run.config.json` | `httpTimeoutSeconds` (OData and process requests, 180), `headless`, `continueOnFailure`, `runAnalysis`, `viewportWidth`, `viewportHeight`, `elementTimeoutMs`, `absenceTimeoutMs`, `pageCheckTimeoutMs` (the `on <page>` check, 15000), `pollIntervalMs` (`wait-record` / `wait-count`, 1000), `testDataDirectory` (`upload`, `TestData`), `pageLoadTimeoutMs`, `captureConsole` (console errors into the reports), `trace` (a Playwright trace per case), `reportsDirectory`, `reports`, `skipFilePrefix` |
 
 `viewportWidth` and `viewportHeight` (1600 x 950 by default) fix the size of the browser window every
 case runs in. This is part of a run's definition rather than a property of whoever's machine it runs

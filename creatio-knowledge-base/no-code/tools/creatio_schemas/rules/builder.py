@@ -7,9 +7,10 @@ workspace); a spec may give "type" / "ref" for a target the workspace cannot see
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from ..expressions import Column, Const, Null, Param, Setting, Sys, parse
-from ..files import EMPTY_GUID, GUID_RE, new_uid
+from ..files import EMPTY_GUID, GUID_RE, is_uid, new_uid
 from .actions import ACTIONS
 from .model import DATA_LOADED, LOGIC, OPS, SYS_VALUE_TYPES, T_ATTR, T_CASE, T_COND, T_EMPTY, T_GROUP, T_RULE, T_SETTING, T_SYS, \
     T_TRIGGER, T_VALUE, UNARY, RuleContext, node, rule_short_name, SPEC_OP
@@ -52,9 +53,47 @@ def spec_op(op) -> int:
     return OPS[SPEC_OP[c.op]]
 
 
+def _row_names(row: dict) -> list[str]:
+    """Every non-empty Name text a binding row carries, en-US first when localised."""
+    raw = row.get("Name")
+    if isinstance(raw, dict):
+        ordered = (["en-US"] if "en-US" in raw else []) + [c for c in sorted(raw) if c != "en-US"]
+        return [str(raw[c]) for c in ordered if raw.get(c) not in (None, "")]
+    return [str(raw)] if raw not in (None, "") else []
+
+
+def package_lookup_rows(package: Path, schema: str | None = None) -> list[tuple[str, str, list[str]]]:
+    """(schema name, row Id, [Name texts, en-US first]) from every binding in `package` (matching `schema` when given)."""
+    from ..data.binding import DataBinding
+
+    out: dict[tuple[str, str], tuple[str, str, list[str]]] = {}
+    for d in sorted((Path(package) / "Data").glob("*")):
+        if not (d / "descriptor.json").is_file():
+            continue
+        try:
+            b = DataBinding(package, d.name)
+        except (OSError, ValueError, KeyError):
+            continue
+        if schema and b.schema_name != schema:
+            continue
+        for row in b.rows():
+            rid = str(row.get("Id", ""))
+            if not is_uid(rid):
+                continue
+            key = (b.schema_name, rid.lower())
+            names = _row_names(row)
+            if key not in out:
+                out[key] = (b.schema_name, rid, names)
+            else:
+                for n in names:
+                    if n not in out[key][2]:
+                        out[key][2].append(n)
+    return list(out.values())
+
+
 class RuleBuilder:
-    def __init__(self, kind: str, context: RuleContext, workspace):
-        self.kind, self.ctx, self.workspace = kind, context, workspace
+    def __init__(self, kind: str, context: RuleContext, workspace, package: Path | None = None):
+        self.kind, self.ctx, self.workspace, self.package = kind, context, workspace, Path(package) if package else None
 
     # -- names and types ------------------------------------------------------ #
 
@@ -69,6 +108,17 @@ class RuleBuilder:
         if rest and t[1]:
             return self.workspace.columns(t[1]).get(rest.split(".")[0], (None, None))
         return t if not rest else (None, None)
+
+    def lookup_id(self, ref: str, name: str) -> str:
+        """Resolve a lookup row Name from the package's data binding(s) of `ref` to its Id."""
+        rows = package_lookup_rows(self.package, ref) if self.package else []
+        matches = [rid for _, rid, names in rows if name in names]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise LookupError(f'lookup value "{name}" matches {len(matches)} rows in the package\'s binding of {ref} ({", ".join(matches)})')
+        shown = ", ".join(names[0] for _, _, names in rows if names) or "none"
+        raise LookupError(f'lookup value "{name}" not found in the package\'s binding of {ref} (rows: {shown})')
 
     # -- expressions ---------------------------------------------------------- #
 
@@ -93,11 +143,13 @@ class RuleBuilder:
                 raise ValueError(f"{left_path}: an empty value is only defined for lookups here; use op 'empty' in a condition")
             return node(T_EMPTY, BRE1="Lookup", BVE1=EMPTY_GUID)
         if t is None:
-            t = "Boolean" if isinstance(value, bool) else "Integer" if isinstance(value, int) else "Lookup" if GUID_RE.fullmatch(str(value)) else None
+            t = "Boolean" if isinstance(value, bool) else "Integer" if isinstance(value, int) else "Lookup" if ref or GUID_RE.fullmatch(str(value)) else None
         if t is None:
             raise ValueError(f"{left_path}: type unknown (not in the workspace); give \"type\": \"ShortText\" ... in the spec")
         if t == "Lookup" and not ref:
             raise ValueError(f"{left_path}: lookup reference schema unknown; give \"ref\": \"<EntityName>\" in the spec")
+        if t == "Lookup" and not is_uid(value):
+            value = self.lookup_id(ref, str(value))
         return node(T_VALUE, BRE1=t, BRE3=ref if t == "Lookup" else None, BVE1=value)
 
     def condition(self, cond: dict, scope: str | None) -> dict:

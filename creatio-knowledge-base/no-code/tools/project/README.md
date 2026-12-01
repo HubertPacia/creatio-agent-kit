@@ -13,14 +13,8 @@ none. The config is one file for every site: a run prints `site: <BaseUrl> (clio
 The tests layout (S51-T01): when `package.workspace` has a `tests/` folder, `sync` also writes `CasesFolders` = every
 `<workspace>/tests/<Pkg>/e2e`, `ProcessCasesFolders` = every `.../integration`, `PagesFolders` = every `.../pages` (with
 `--package <Pkg>` that package's only), replacing the three lists: the shared config then serves the project's tests, not the
-kit's `Cases/`. A package folder without one of them prints `skipped <Pkg>/<tier>: no folder`; `--package` of a package with no
-`tests/<Pkg>` is an error. A project without `package.workspace` or without `tests/` keeps the lists as they are. The
-framework's `--package <Pkg>` (MCP `run(package=)`) then re-tests the package from those folders.
-
-The tests layout (S51-T01): when `package.workspace` has a `tests/` folder, `sync` also writes `CasesFolders` = every
-`<workspace>/tests/<Pkg>/e2e`, `ProcessCasesFolders` = every `.../integration`, `PagesFolders` = every `.../pages` (with
-`--package <Pkg>` that package's only), replacing the three lists: the shared config then serves the project's tests, not the
-kit's `Cases/`. A package folder without one of them prints `skipped <Pkg>/<tier>: no folder`; `--package` of a package with no
+kit's `Cases/`. `sync` creates the missing tier folders (`unit`, `integration`, `e2e`, `pages`) of an existing `tests/<Pkg>`
+and prints `created <Pkg>/<tier>`; `--package` of a package with no
 `tests/<Pkg>` is an error. A project without `package.workspace` or without `tests/` keeps the lists as they are. The
 framework's `--package <Pkg>` (MCP `run(package=)`) then re-tests the package from those folders.
 

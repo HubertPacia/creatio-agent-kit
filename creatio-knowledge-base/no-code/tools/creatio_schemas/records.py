@@ -66,8 +66,9 @@ def _zone(name: str | None):
     return None, "local"
 
 
-def local_time(value, zone: str | None = None) -> str:
-    """`2026-11-10 12:30:00 UTC (14:30 +02:00)`; a value without a zone is UTC; `zone` is an offset or an IANA name, None the machine's."""
+def local_time(value, zone: str | None = None, fraction: bool = False) -> str:
+    """`2026-11-10 12:30:00 UTC (14:30 +02:00)`; a value without a zone is UTC; `zone` is an offset or an IANA name, None the machine's;
+    `fraction` keeps the value's fractional seconds (`12:30:00.123456`, six digits) when it has any."""
     if not value:
         return ""
     try:
@@ -77,7 +78,8 @@ def local_time(value, zone: str | None = None) -> str:
     moment = moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
     tz, label = _zone(zone)
     there = moment.astimezone(tz)
-    return f"{moment:%Y-%m-%d %H:%M:%S} UTC ({there:%H:%M} {label})" + ("" if there.date() == moment.date() else f" {there:%d.%m}")
+    micro = f".{moment.microsecond:06d}" if fraction and "." in str(value) else ""
+    return f"{moment:%Y-%m-%d %H:%M:%S}{micro} UTC ({there:%H:%M} {label})" + ("" if there.date() == moment.date() else f" {there:%d.%m}")
 
 
 def zone_of(project: str | None) -> str | None:
@@ -127,8 +129,8 @@ def find_record(env, record_id: str, priority=(), everywhere: bool = False, zone
         row = (env.sql(f'select * from "{ident(schema)}"."{ident(table)}" where "Id" = \'{record_id}\'') or [{}])[0]
         who = names_of(env, "Contact", [row.get("CreatedById"), row.get("ModifiedById")])
         out.append({"table": table, "caption": dict([_first(row)]) if _first(row)[0] else {},
-                    "createdOn": local_time(row.get("CreatedOn"), zone), "createdBy": who.get(str(row.get("CreatedById")).lower()),
-                    "modifiedOn": local_time(row.get("ModifiedOn"), zone), "modifiedBy": who.get(str(row.get("ModifiedById")).lower())})
+                    "createdOn": local_time(row.get("CreatedOn"), zone, fraction=True), "createdBy": who.get(str(row.get("CreatedById")).lower()),
+                                        "modifiedOn": local_time(row.get("ModifiedOn"), zone, fraction=True), "modifiedBy": who.get(str(row.get("ModifiedById")).lower())})
     return out
 
 
@@ -294,7 +296,7 @@ def _named(env, table: str, rows: list[dict], zone: str | None) -> list[dict]:
             if k in names and v:
                 shown[k] = {"id": v, "name": names[k].get(str(v).lower())}
             elif k.endswith("On") and v:
-                shown[k] = local_time(v, zone)
+                shown[k] = local_time(v, zone, fraction=True)
             else:
                 shown[k] = v
         out.append(shown)
@@ -379,7 +381,7 @@ def record_history(env, record: str, column: str = "", clusters: int = 0, zone: 
         kind = types.get(str(r.get("ChangeTypeId")).lower()) or "?"
         cols = [(k, None if previous is None else previous.get(k), v) for k, v in r.items()
                 if k.lower() not in LOG_META and _wants(k, column) and (previous is None and v not in (None, "") or previous is not None and previous.get(k) != v)]
-        changes.append({"at": local_time(r.get("ChangeTrackedOn"), zone), "moment": _moment(r.get("ChangeTrackedOn")),
+        changes.append({"at": local_time(r.get("ChangeTrackedOn"), zone, fraction=True), "moment": _moment(r.get("ChangeTrackedOn")),
                         "by": who.get(str(r.get("ChangeTrackedById")).lower()) or r.get("ChangeTrackedById"), "by_id": str(r.get("ChangeTrackedById")).lower(),
                         "type": kind, "columns": cols, "cluster": []})
         previous = r
@@ -402,7 +404,7 @@ def _clusters(env, table: str, record_id: str, changes: list[dict], ms: int, typ
             at = _moment(o.get("ChangeTrackedOn"))
             if at and c["moment"] and str(o.get("ChangeTrackedById")).lower() == c["by_id"] and abs((at - c["moment"]) / timedelta(milliseconds=1)) <= ms:
                 caption = _first(o)[1]
-                c["cluster"].append({"id": str(o["ChangeTrackedId"]).lower(), "caption": caption, "at": local_time(o.get("ChangeTrackedOn"), zone),
+                c["cluster"].append({"id": str(o["ChangeTrackedId"]).lower(), "caption": caption, "at": local_time(o.get("ChangeTrackedOn"), zone, fraction=True),
                                      "type": types.get(str(o.get("ChangeTypeId")).lower()) or "?", "ms": round((at - c["moment"]) / timedelta(milliseconds=1))})
 
 

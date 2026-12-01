@@ -71,6 +71,10 @@ def layers_command(args) -> int:
         env = open_environment(args.env, args.project)
         result = schema_layers(env, args.schema, args.rule, custom or CUSTOM_LAYER, args.workspace)
     except (ValueError, KeyError, FileNotFoundError, RuntimeError) as e:
+        from creatio_schemas.environment import SQL_TIMEOUT_PREFIX
+        if str(e).startswith(SQL_TIMEOUT_PREFIX):  # S58-T03: a slow site is exit 1 with the timeout line, not an error
+            print(_message(e))
+            return 1
         print(f"error: {_message(e)}", file=sys.stderr)
         return 2
     print(to_json(result) if args.json else render(result, env.clio_name or env.url))

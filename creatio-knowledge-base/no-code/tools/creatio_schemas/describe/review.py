@@ -193,6 +193,38 @@ def site_clashes(workspace: Path, rel: str, notes: list[str]) -> list[str]:
     return out
 
 
+def rights_note(workspace: Path, rel: str, tasks: Path | None) -> str | None:
+    """S55-T10: `object <X>: no operation rights bound` for a staged new object (not in HEAD, not a replacing copy) that no
+    `SysEntitySchemaOperationRight` binding of its package names and no plan.md line of the newest task folder marks `inherits`."""
+    from ..data import DataBinding
+
+    parts = rel.split("/")
+    if len(parts) != 5 or parts[0] != "packages" or parts[2] != "Schemas" or parts[4] != "descriptor.json":
+        return None
+    package, name = workspace / "packages" / parts[1], parts[3]
+    try:
+        desc = json.loads(_git(workspace, ["show", f":./{rel}"]).lstrip("﻿"))["Descriptor"]
+    except (RuntimeError, ValueError, KeyError):
+        return None
+    if desc.get("ManagerName") != "EntitySchemaManager" or desc.get("ExtendParent"):
+        return None
+    try:
+        _git(workspace, ["show", f"HEAD:./{rel}"])
+        return None  # in HEAD: not new
+    except RuntimeError:
+        pass
+    uid = str(desc.get("UId", "")).lower()
+    bound = {str(r.get("SubjectSchemaUId", "")).lower() for b in (DataBinding.all(package) if (package / "Data").is_dir() else [])
+             if b.schema_name == "SysEntitySchemaOperationRight" for r in b.rows()}
+    if uid in bound:
+        return None
+    folders = sorted(p for p in tasks.iterdir() if p.is_dir()) if tasks and tasks.is_dir() else []
+    plan = folders[-1] / "plan.md" if folders else None
+    if plan and plan.is_file() and any(name in line and "inherits" in line for line in plan.read_text(encoding="utf-8-sig").splitlines()):
+        return None
+    return f"object {name}: no operation rights bound"
+
+
 class NotGitTree(RuntimeError):
     """The workspace is not a git work tree (S46-T08)."""
 
@@ -201,7 +233,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     """`<path>: <reason>` for each staged file (added, copied, modified, renamed) that must not be committed: over 5 MB,
     an archive, a binary outside `packages/<P>/Files/Bin` of an assembly package, a file outside `packages/` and the
     known roots, a system setting value binding (`setting_bindings`), an object whose new columns or new schema the site already has
-    (`site_clashes`, S31-T12; `notes` collects what does not stop: `no site pass yet`, a physical column). Paths are relative to the
+    (`site_clashes`, S31-T12; `notes` collects what does not stop: `no site pass yet`, a physical column, a new object with no rights binding - `rights_note`). Paths are relative to the
     workspace. The optional project selects the target database for staged SQL lint."""
     from ..text import mask
     from . import lint
@@ -221,6 +253,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     allowed = allowed_settings(workspace)
     database = None
     config = None
+    tasks = None
     project_path = workspace / (project or "project.json")
     if project or project_path.is_file():
         try:
@@ -228,6 +261,8 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
             if project:
                 database = (data.get("environment") or {}).get("database")
             config = (data.get("paths") or {}).get("architecture")
+            if (data.get("paths") or {}).get("tasks"):
+                tasks = workspace / data["paths"]["tasks"]
         except (OSError, ValueError, AttributeError) as e:
             if project:
                 raise RuntimeError(f"could not read project: {e}") from e
@@ -243,6 +278,9 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
         parts, low = rel.split("/"), rel.lower()
         out += setting_bindings(workspace, rel, allowed)
         out += site_clashes(workspace, rel, notes if notes is not None else [])
+        note = rights_note(workspace, rel, tasks)
+        if note and notes is not None:
+            notes.append(note)
         size = int(_git(workspace, ["cat-file", "-s", f":./{rel}"]).strip() or 0)
         if size > MAX_STAGED:
             out.append(f"{rel}: {size / 1024 / 1024:.1f} MB (over 5 MB)")

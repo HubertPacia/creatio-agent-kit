@@ -1,6 +1,7 @@
 {
   "headless": true,
   "continueOnFailure": true,
+  "httpTimeoutSeconds": 180,
   "elementTimeoutMs": 15000,
   "pageLoadTimeoutMs": 60000,
   "reportsDirectory": "Reports",

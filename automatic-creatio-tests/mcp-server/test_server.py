@@ -11,8 +11,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import server  # noqa: E402
 
 
+def test_dsl_sections():
+    index = server.dsl()
+    assert "## Syntax - Write one command per line." in index
+    assert "## Backend cases - The backend tier: cases with no page." in index
+    assert "## Commands - The command table lists DSL syntax, targets, and examples." in index
+    assert "next: dsl(section=<heading>)" in index
+    assert "| Command |" not in index
+
+    section = server.dsl(section="Backend cases")
+    assert section.startswith("## Backend cases\n")
+    assert "\n## Cases that write" not in section
+    assert "The backend tier: cases with no page." in section
+
+    unknown = server.dsl(section="Unknown")
+    assert unknown.startswith("Unknown section: Unknown\n")
+    assert index in unknown
+
+
 def test_reads():
-    assert "## Backend cases" in server.dsl()
     listing = server.cases()
     assert "Cases/" in listing and ".act.exp" in listing and "[example]" in listing
     process_examples = server.cases("ProcessCases")

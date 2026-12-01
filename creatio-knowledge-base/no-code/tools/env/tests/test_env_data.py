@@ -119,6 +119,11 @@ def test_sample_records_names_the_lookups_shows_a_dangling_id_and_hides_the_syst
     assert "  CreatedById (uuid) = " + PERSON in shown and shown.splitlines()[-1] == "columns: 7, lookups resolved: 2" and "ProcessListeners" not in shown
 
 
+def test_sample_records_keeps_the_fractional_seconds_of_a_datetime():
+    e = FakeEnv({table("UsrOrder"): ORDER, fk("UsrOrder"): [], 'select * from "UsrOrder"': [{**ROWS[1], "CreatedOn": "2026-11-30 10:47:16.123456"}]})
+    assert "  CreatedOn (datetime) = 2026-11-30 10:47:16.123456" in testdata.sample_records(e, "UsrOrder", n=1, columns="CreatedOn").splitlines()
+
+
 def test_sample_records_filter_is_one_reading_fragment():
     e = sample_env()
     assert testdata.sample_records(e, "UsrOrder", filter='"UsrAmount" > 1', n=99).startswith('UsrOrder: 2 record(s) where "UsrAmount" > 1')

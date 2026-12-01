@@ -82,7 +82,7 @@ def walk(item):
             yield from walk(v)
 
 
-def format_expr(e: dict | None) -> str:
+def format_expr(e: dict | None, lookup=None) -> str:
     if not e:
         return ""
     t = e.get("JI0", "")
@@ -95,16 +95,21 @@ def format_expr(e: dict | None) -> str:
     if t == T_EMPTY:
         return "<empty>"
     if "BVE1" in e:
-        return json.dumps(e["BVE1"], ensure_ascii=False)[:80] + (f" ({e['BRE3']})" if e.get("BRE3") else "")
+        val = e["BVE1"]
+        if lookup and isinstance(val, str) and (e.get("BRE1") == "Lookup" or e.get("BRE3")):
+            name = lookup(e.get("BRE3"), val)
+            if name:
+                return f"{name} ({val})"
+        return json.dumps(val, ensure_ascii=False)[:80] + (f" ({e['BRE3']})" if e.get("BRE3") else "")
     return short_type(t)
 
 
-def condition_of(c: dict) -> Condition:
+def condition_of(c: dict, lookup=None) -> Condition:
     """A stored BusinessRuleCondition as a grammar `Condition`, for `render.describe`."""
     e = c.get("BCO2")
     t = (e or {}).get("JI0")
     right = (Null() if not e else Column(format_expr(e)) if t == T_ATTR else Sys(e.get("BSV1")) if t == T_SYS
-             else Setting(e.get("BSS1")) if t == T_SETTING else Const(format_expr(e)))
+             else Setting(e.get("BSS1")) if t == T_SETTING else Const(format_expr(e, lookup)))
     return Condition(format_expr(c["BCO1"]), _CANONICAL.get(OP_NAMES.get(c.get("BCO3")), str(c.get("BCO3"))), right)
 
 

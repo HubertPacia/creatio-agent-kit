@@ -41,8 +41,8 @@ say so in chat and stop.
    that page (`where env=<name>` when another package registers it).
 3. **Write the tests.** Any tier, every tool: `.act` cases in the test framework, each saved in the folder of its tier under
    `<workspace>/tests/<Pkg>/` (`integration/` for backend, process and in-Creatio cases, `e2e/` for page cases, `unit/` for C#, the
-   page files in `pages/`; never in the task folder) as `<task id>-<AC>.act` with the headers `# ac:`, `# task:` and `# schema:` (a C# unit test file: `// ac: AC-02`, `// task: 012`, `// schema: <Name>` in its first lines);
-   a re-test (round 2 or 3, a regression row) is `run(package=<Pkg>, project=<project.json>)`: the three folders, nothing picked by hand
+   page files in `pages/`; never in the task folder) as `<task id>-<AC>.act` with the headers `# ac:`, `# task:` and `# schema:`. The tester does not add `// ac:`, `// task:` or `// schema:` headers to the dev's unit test files: a unit test without them is a `report-N.md` row for the dev.
+   A re-test (round 2 or 3, a regression row) is `run(package=<Pkg>, project=<project.json>)`: the three folders, nothing picked by hand
    (`recipe("get", "tools/uitests")`, the `creatio-tests` MCP: `dsl`, `cases`,
    `validate`, `run`, `analyse`, `schemas`, `last_report`). A page file comes from the package first - `pages.py from-schema <pkg> <Page> --out
    <workspace>/tests/<Pkg>/pages/<Name>.json` (its labels are the primary-culture captions `describe_item <Page> "where <name>"` prints, so a case can be written from `where` alone; read its `# label unknown` lines) - and from `analyse` (under Git Bash set `MSYS_NO_PATHCONV=1`, or `/0/Shell/...` becomes `C:/Program Files/Git/0/Shell/...`)

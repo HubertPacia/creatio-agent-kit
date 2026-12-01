@@ -345,21 +345,23 @@ public sealed class WritingCaseTests
             Is.EqualTo(new[] { "/0/odata/UsrOrderLog/$count", "/0/odata/UsrOrderLog" }));
     }
 
-    [Test]
-    public async Task Use_in_a_backend_case_signs_the_OData_calls_in_as_that_user_and_opens_no_browser()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Use_in_a_backend_case_signs_the_OData_calls_in_as_that_user_and_opens_no_browser(bool cleanupTimesOut)
     {
-        var stub = new StubHandler();
+        var stub = new StubHandler { DelayDelete = cleanupTimesOut };
+        var settings = new RunSettings { HttpTimeoutSeconds = 1 };
         var environment = new EnvironmentConfig
         {
             BaseUrl = "https://dev.example",
             Users = { new UserCredentials { Username = "Supervisor", Password = "x" }, new UserCredentials { Username = "UsrTestOperator", Password = "y" } },
         };
-        using var client = new CreatioODataClient(environment, new SiteConfig(), NullLogger<CreatioODataClient>.Instance, stub);
+        using var client = new CreatioODataClient(environment, new SiteConfig(), NullLogger<CreatioODataClient>.Instance, stub, settings);
         await using var pool = new BrowserSessionPool(_ => throw new AssertionException("a backend case opened a browser"),
             new CreatioAuthenticator(environment, new SiteConfig(), NullLogger<CreatioAuthenticator>.Instance), NullLogger<BrowserSessionPool>.Instance);
         var registry = new UiElementRegistry(Array.Empty<UiElementRegistration>());
         await using var session = new ExecutionSession(pool, new UiElementFactory(registry, NullLoggerFactory.Instance), client,
-            ElementCatalog.Build(Array.Empty<PageDefinition>(), registry), new RunSettings(), new Dictionary<string, string>(),
+            ElementCatalog.Build(Array.Empty<PageDefinition>(), registry), settings, new Dictionary<string, string>(),
             new Dictionary<string, ObjectDefinition>(), new Dictionary<string, ProcessDefinition>(), NullLogger<ExecutionSession>.Instance);
 
         await session.CountRecordsAsync("UsrOrder", "UsrName eq 'Bed'");
@@ -371,6 +373,16 @@ public sealed class WritingCaseTests
         Assert.That(stub.Requests.Where(r => r.Path.Contains("AuthService", StringComparison.Ordinal))
                 .Select(r => System.Text.Json.JsonDocument.Parse(r.Body!).RootElement.GetProperty("UserName").GetString()),
             Is.EqualTo(new[] { "Supervisor", "UsrTestOperator" }));
+
+        var failures = await session.CleanupAsync();
+        if (cleanupTimesOut)
+        {
+            Assert.That(failures.Single(), Does.StartWith("UsrOrder ").And.EndWith("timeout after 1 s"));
+        }
+        else
+        {
+            Assert.That(failures, Is.Empty);
+        }
     }
 
     [Test]
@@ -425,6 +437,7 @@ public sealed class WritingCaseTests
     private sealed class StubHandler : HttpMessageHandler
     {
         public List<Seen> Requests { get; } = new();
+        public bool DelayDelete { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -439,6 +452,11 @@ public sealed class WritingCaseTests
                 var login = Json("{\"Code\":0}");
                 login.Headers.Add("Set-Cookie", "BPMCSRF=csrf-1; path=/");
                 return login;
+            }
+
+            if (DelayDelete && request.Method == HttpMethod.Delete)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             }
 
             return (request.Method.Method, path) switch

@@ -174,7 +174,7 @@ def rights_case(entity: EntitySchema, env=None, looked: dict | None = None) -> t
              "use UsrTest_NoRole"]
     if insert is None:
         return "\n".join(lines + [f"# stop: {s}" for s in stops]) + "\n", stops
-    refused = insert.replace(" as R set", " set") + ' expect error "<the platform\'s denial text>"'
+    refused = insert + ' expect error "Insufficient permissions to add record in object"'
     return "\n".join(lines + [refused, "use UsrTest_Role", insert, f"check-record {name} Id=$R exists", f"delete {name} $R"]) + "\n", []
 
 
@@ -312,10 +312,30 @@ def coverage_report(package: Path | str, out: Path | str) -> list[str]:
     or `bin/`), for every class of the package its text names as a whole word. A class whose `EntityEventListener` attribute names
     schema `X` also gets the integration and e2e counts of `X` (`<Class> (class, listens to X): ...`)."""
     package, tests = Path(package), Path(out) / Path(package).name
-    schemas, listens = {}, {}
+    schemas, listens, addons, pages_by_uid = {}, {}, {}, {}
     for d in sorted((package / "Schemas").glob("*")) if (package / "Schemas").is_dir() else []:
-        if (d / "descriptor.json").is_file() and (kind := KINDS.get(_manager(d)[0])):
+        if not (d / "descriptor.json").is_file():
+            continue
+        manager, descriptor = _manager(d)
+        if kind := KINDS.get(manager):
             schemas[d.name] = kind
+            if kind == "page":
+                pages_by_uid[descriptor.get("UId", "").lower()] = d.name
+        elif manager == "AddonSchemaManager" and d.name.endswith("BusinessRule"):
+            addons[d.name] = descriptor.get("Parent") or {}
+    rule_pages = {}
+    for name, parent in addons.items():
+        properties = package / "Schemas" / name / "properties.json"
+        target_uid = ""
+        if properties.is_file():
+            props = json.loads(properties.read_text(encoding="utf-8-sig")).get("Properties") or {}
+            target_uid = props.get("TargetSchemaUId") or ""
+        for page in (pages_by_uid.get(target_uid.lower() or None), parent.get("Name"),
+                     pages_by_uid.get((parent.get("UId") or "").lower() or None), name.removesuffix("BusinessRule")):
+            if schemas.get(page) == "page":
+                schemas[name] = "Addon"
+                rule_pages[name] = page
+                break
     for f in sorted((package / "Files" / "cs").rglob("*.cs")) if (package / "Files" / "cs").is_dir() else []:
         if schemas.setdefault(f.stem, "class") == "class":
             roles = [t["role"] for t in CSharpSource(package, f).types if t["name"] == f.stem]
@@ -334,6 +354,8 @@ def coverage_report(package: Path | str, out: Path | str) -> list[str]:
                     names.update(n.strip() for n in m.group(1).split(","))
             if tier == "unit" and f.suffix == ".cs" and not {"obj", "bin"} & set(f.relative_to(tests / tier).parts):
                 names.update(n for n, kind in schemas.items() if kind == "class" and re.search(rf"\b{re.escape(n)}\b", text))
+            if tier == "e2e":
+                names.update([addon for addon, page in rule_pages.items() if page in names])
             for n in names & counts.keys():
                 counts[n][tier] += 1
     for n, target in listens.items():
@@ -341,6 +363,7 @@ def coverage_report(package: Path | str, out: Path | str) -> list[str]:
             counts[n][tier] += counts[target][tier]
     lines = [f"{n} ({schemas[n]}{f', listens to {listens[n]}' if n in listens else ''}): " + " | ".join(f"{t} {counts[n][t]}" for t in TIERS)
              for n in schemas]
+    lines += [f"{addon} credited with the cases of {page}" for addon, page in rule_pages.items() if counts[page]["e2e"]]
     missing = [n for n in schemas if not any(counts[n].values())]
     lines += [f"not covered: {n} ({schemas[n]})" for n in missing]
     return lines + [f"covered {len(schemas) - len(missing)} of {len(schemas)}"]

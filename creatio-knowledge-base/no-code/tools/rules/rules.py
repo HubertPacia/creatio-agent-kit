@@ -31,10 +31,20 @@ from creatio_schemas import Clio, RuleEngine, RuleSchema  # noqa: E402
 from creatio_schemas.cli import CommandLine  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
 from creatio_schemas.rules.engine import STATES  # noqa: E402
+from creatio_schemas.rules.storage import DEFAULT_VERSION  # noqa: E402
 
 
 def new(_, a):
-    print(RuleSchema.create(Path(a.package), a.target, a.parent_uid, a.target_uid, a.kind, caption=a.caption, **stamp(a.version, a.project)).describe())
+    package = Path(a.package)
+    project = a.project
+    if not project and not a.version:
+        workspace = package.resolve().parent.parent
+        candidates = (workspace / "project.json", workspace.parent / "project.json")
+        project = next((path for path in candidates if path.is_file()), None)
+    version = stamp(a.version, project)
+    if not version:
+        print(f"warning: CreatedInVersion {DEFAULT_VERSION} - pass --project <project.json> for the site's version", file=sys.stderr)
+    print(RuleSchema.create(package, a.target, a.parent_uid, a.target_uid, a.kind, caption=a.caption, **version).describe())
 
 
 def inspect(rs, a):
@@ -160,7 +170,13 @@ def open_schema(a):
 
 
 def main(argv: list[str]) -> int:
-    return build().run(argv, open_schema)
+    try:
+        return build().run(argv, open_schema)
+    except LookupError as e:
+        if isinstance(e, IndexError):
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

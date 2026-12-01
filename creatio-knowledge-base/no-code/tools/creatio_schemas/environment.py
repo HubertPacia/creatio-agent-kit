@@ -118,6 +118,7 @@ def split_statements(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip() and not all(l.strip().startswith("--") for l in p.strip().splitlines())]
 
 
+SQL_TIMEOUT_PREFIX = "site SQL timed out after "
 CLIO_TIMEOUT_S = 600  # a select that hangs (gap 71: ten minutes on a site query) ends as an error, not a stuck tool
 
 
@@ -126,6 +127,8 @@ def _run_clio(args: list[str]) -> tuple[int, str]:
         r = subprocess.run(["clio", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
                            timeout=CLIO_TIMEOUT_S)
     except subprocess.TimeoutExpired as e:
+        if args[0] == "execute-sql-script":
+            raise _sql_error("timed out") from e
         raise RuntimeError(f"clio {args[0]} did not answer in {CLIO_TIMEOUT_S} s") from e
     except OSError as e:
         raise RuntimeError(f"could not run clio: {e}") from e
@@ -280,10 +283,11 @@ class Environment:
                 pass
             now = clock()
             if now - start >= wait:
-                return False, f"not up after {wait} s"
+                return False, (f"not up after {wait} s - the site may still be starting: "
+                               "run restart --wait 600 or try the site in a minute")
             if now - beat >= 15:
                 beat = now
-                log(f"... still waiting for the site ({round(now - start)} s)")
+                log(f"... still starting ({round(now - start)} s)")
             sleep(3)
 
     def get(self, path: str, params: dict | None = None) -> Response:
@@ -372,7 +376,7 @@ class Environment:
                 src.write_text(statement, encoding="utf-8")
                 code, output = self._clio_run(["execute-sql-script", "-e", name, "-f", str(src), "-v", "json", "-d", str(out)])
                 if sql_failed(code, output):
-                    raise RuntimeError(f"sql: {err_line(output)}")
+                    raise _sql_error(output)
                 result = sql_answer(out, output, name)
             parsed = json.loads(result, strict=False) if result else []  # strict=False: a raw newline inside a value
             rows.extend(parsed if isinstance(parsed, list) else [])  # an update: clio writes the affected row count
@@ -384,7 +388,7 @@ class Environment:
         """A statement without a result (update, insert); `[ERR]` in clio's output raises."""
         code, output = self._clio_run(["execute-sql-script", text, "-e", self._need_clio()])
         if sql_failed(code, output):
-            raise RuntimeError(f"sql: {err_line(output)}")
+            raise _sql_error(output)
 
 
 # a database error as some clio builds print it: the SQLSTATE and the message, then `Done` and exit 0 - no `[ERR]`
@@ -409,6 +413,12 @@ def sql_answer(out: Path, output: str, env: str) -> str:
 
 def sql_failed(code: int, output: str) -> bool:
     return bool(code) or any(_is_error(l) for l in output.splitlines())
+
+
+def _sql_error(output: str) -> RuntimeError:
+    if re.search(r"timed out|timeout", output, re.IGNORECASE):
+        return RuntimeError(f"{SQL_TIMEOUT_PREFIX}{CLIO_TIMEOUT_S} s (the site may be starting: wait and retry)")
+    return RuntimeError(f"sql: {err_line(output)}")
 
 
 def err_line(output: str) -> str:

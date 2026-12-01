@@ -30,13 +30,13 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    (`objects.py column ... add` and `precommit` stop on a duplicate).
 2. **Build.** A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
-   `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. A new object with its
+   `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture` (see [creatio-architecture](../creatio-architecture/SKILL.md)), the package of a new artifact is `describe.py arch-place <config> <kind> <name>`'s answer. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
    --column Name:Type[:flags] --lookup Column:Lookup:Row,Row --pages --dry-run`, read the diff, run it, then refine
    with the toolkits); it refuses an existing schema. A package the plan says is new starts with `scaffold.py package <Pkg> --project <project.json> [--depends CrtCoreBase,..]` (an assembly package with its DependsOn UIds, the folders and the csproj, no template class), not `clio new-pkg`. A REST service schema is `scaffold.py source <pkg> <Name> --service`, not one typed by
    hand (on an older platform a source code schema cannot see `Files/cs` types on the site, and the local `--build` hides it). C# goes into
    `Files/cs` per `code_style("get", "3.7")` and gets a unit test per `code_style("get", "3.8")`, kept in
-   `<workspace>/tests/<Pkg>/unit/` (NUnit 4: `Assert.That(actual, Is.EqualTo(expected))`, never `Assert.AreEqual`; `dotnet test` of that folder is green before the hand-over; a class without a test is named in your report)
+   `<workspace>/tests/<Pkg>/unit/` (NUnit 4: `Assert.That(actual, Is.EqualTo(expected))`, never `Assert.AreEqual`; every unit test file starts with `// ac: AC-nn`, `// task: <task id>`, `// schema: <Schema>` so `trace.py` counts it; `dotnet test` of that folder is green before the hand-over; a class without a test is named in your report)
    (`project.py tests-init <project.json>` once per package, then project.json's `commands.unitTests` green before you say
    done - it rebuilds the dll against the test binaries, so push with `push.py --build` (`push_package(..., build=True)`)).
    Client code (a Classic schema, a Freedom UI page, a remote module) follows

@@ -218,6 +218,13 @@ public sealed class CommandExecutor
             stopwatch.Stop();
             return Outcome(true, null);
         }
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+        {
+            stopwatch.Stop();
+            var message = $"timeout after {session.Settings.HttpTimeoutSeconds} s";
+            _logger.LogWarning("line {Line} failed: {Message}", step.Command.LineNumber, message);
+            return Outcome(false, message);
+        }
         catch (CommandFailedException ex)
         {
             stopwatch.Stop();

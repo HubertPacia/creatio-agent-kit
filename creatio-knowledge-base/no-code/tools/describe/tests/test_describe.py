@@ -634,6 +634,35 @@ def _row(pkg, sl, pl, body="", ext="true"):
             "manager": "ClientUnitSchemaManager", "size": str(len(body)), "md5": "0123456789abcdef0123456789abcdef", "body": body, "sl": sl, "pl": pl}
 
 
+def test_layers_preserves_sql_timeouts_and_dialect_errors():
+    from creatio_schemas.describe.layers import schema_layers
+
+    timeout = "site SQL timed out after 600 s (the site may be starting: wait and retry)"
+
+    class FailedLayersEnv(FakeLayersEnv):
+        def __init__(self, first_error, probe_error):
+            super().__init__([])
+            self.errors = iter((first_error, probe_error))
+
+        def sql(self, text):
+            self.sql_text.append(text)
+            raise RuntimeError(next(self.errors))
+
+    for first, probe, expected, calls in (
+        (timeout, "", timeout, 1),
+        ("sql: query failed", timeout, timeout, 2),
+        ("sql: query failed", "sql: incorrect syntax", "dev is not PostgreSQL", 2),
+    ):
+        env = FailedLayersEnv(first, probe)
+        try:
+            schema_layers(env, "UsrOrder")
+        except RuntimeError as e:
+            assert str(e).startswith(expected), str(e)
+        else:
+            raise AssertionError("expected layers to report the SQL failure")
+        assert len(env.sql_text) == calls
+
+
 def test_layers_order_rule_states_and_the_custom_layer():
     from creatio_schemas.describe.layers import layers_sql, render, rule_state, schema_layers, to_json
     import creatio_schemas.environment as environment
@@ -2515,6 +2544,7 @@ def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
         notes = []
         assert precommit(root, notes) == [] and notes == [
             "no architecture.json - the layer gate did not run", "no site pass yet - run index --env <name>",
+            "object UsrRegion: no operation rights bound",
         ]
         con = store.connect(index_path(pkg))
         con.executemany("insert into site_columns values (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
@@ -2531,7 +2561,7 @@ def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
             "(add that package to the workspace or reference the column)",
             "packages/UsrPkg/Schemas/UsrRegion/metadata.json: UsrRegion exists on the site (dev, 2026-11-21) as object in package UsrOtherPkg: "
             "reuse it (add that package to the workspace)"], problems  # no --force offered
-        notes = [n for n in notes if not n.startswith("no architecture.json")]  # S53-T02: the gate's note when no config exists
+        notes = [n for n in notes if not n.startswith(("no architecture.json", "object "))]  # S53-T02's gate note, S55-T10's rights note
         assert len(notes) == 1 and notes[0].startswith("warning: UsrLegacyCode exists on the site"), notes
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             assert main(["precommit", str(root)]) == 1
@@ -3654,7 +3684,7 @@ def test_the_8_3_kinds_are_named():
 
 
 
-def _lint_precommit(root, files, database=None):
+def _lint_precommit(root, files, database=None, project=None):
     """Plant files and supply Git's staged view without modifying a repository."""
     import json
     from unittest.mock import patch
@@ -3664,7 +3694,6 @@ def _lint_precommit(root, files, database=None):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"unstaged contents")
-    project = None
     if database:
         project = root / "project.json"
         project.write_text(json.dumps({"environment": {"database": database}}), encoding="utf-8")
@@ -3800,6 +3829,38 @@ def test_precommit_sql_backward_compatible():
         assert _lint_precommit(root, files) == ([], problems)
         files[rel] = files[rel].replace("false", "true")
         assert _lint_precommit(root, files, "PostgreSQL") == ([], [])
+
+
+def test_precommit_rights_note():
+    import json
+    from tempfile import TemporaryDirectory
+    from creatio_schemas.data.binding import DataBinding
+
+    def descriptor(name, **extra):
+        return json.dumps({"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-00000000000a", "Name": name, "ManagerName": "EntitySchemaManager", **extra}})
+
+    rel = "packages/UsrPkg/Schemas/UsrOrder/descriptor.json"
+    note = "object UsrOrder: no operation rights bound"
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        assert _lint_precommit(root, {rel: descriptor("UsrOrder")}) == ([], [note])
+        assert _lint_precommit(root, {rel: descriptor("UsrOrder", ExtendParent=True)}) == ([], [])  # a replacing object
+        (root / "project.json").write_text(json.dumps({"paths": {"tasks": "tasks"}}), encoding="utf-8")
+        plan = root / "tasks" / "T2" / "plan.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("| UsrOrder | object | inherits UsrBase |", encoding="utf-8")
+        old = root / "tasks" / "T1" / "plan.md"
+        old.parent.mkdir()
+        old.write_text("| UsrOrder | object | inherits UsrBase |", encoding="utf-8")  # only the newest folder counts
+        plan.write_text("| UsrOrder | object | none |", encoding="utf-8")
+        assert _lint_precommit(root, {rel: descriptor("UsrOrder")}) == ([], [note])
+        plan.write_text("| UsrOrder | object | inherits UsrBase |", encoding="utf-8")
+        assert _lint_precommit(root, {rel: descriptor("UsrOrder")}) == ([], [])
+        pkg = root / "packages" / "UsrPkg"
+        DataBinding.create(pkg, "UsrOrderRights", "SysEntitySchemaOperationRight", ["Id"],
+                           [{"SubjectSchemaUId": "5d2a1c3e-0000-4000-8000-00000000000a", "CanRead": "true", "Position": "0"}])
+        plan.write_text("", encoding="utf-8")
+        assert _lint_precommit(root, {rel: descriptor("UsrOrder")}) == ([], [])
 
 
 def test_brief_is_one_read_of_a_package():

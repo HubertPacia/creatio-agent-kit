@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 
 from ..entity.hierarchy import merge_order
+from ..environment import SQL_TIMEOUT_PREFIX
 from .body import read
 
 CUSTOM_LAYER = "Custom"
@@ -94,7 +95,9 @@ def _is_postgres(env) -> bool:
     """`select version()` names PostgreSQL; on MS SQL the query itself fails."""
     try:
         return any("postgresql" in str(r.get("v", "")).lower() for r in env.sql('select version()::text "v"'))
-    except RuntimeError:
+    except RuntimeError as e:
+        if str(e).startswith(SQL_TIMEOUT_PREFIX):
+            raise
         return False
 
 
@@ -107,8 +110,10 @@ def schema_layers(env, schema: str, rule: str | None = None, custom_layer: str =
         if not rows and any(r.get("n") != "0" for r in env.sql(f'select count(*)::text "n" from "SysSchema" where "Name" = {_quote(site_name or schema)}')):
             raise RuntimeError("clio's answer had no rows while SysSchema holds copies of that name")  # an empty answer is not "no copy" (S48-T04)
     except RuntimeError as e:  # an empty answer would read as "no copy" (S45-T02)
-        where = env.clio_name or env.url
         line = str(e.args[0] if e.args else e).removeprefix("sql: ")
+        if line.startswith(SQL_TIMEOUT_PREFIX):
+            raise
+        where = env.clio_name or env.url
         raise RuntimeError(("" if _is_postgres(env) else f"{where} is not PostgreSQL - the kit's site SQL is PostgreSQL\n")
                            + f"the layers query failed on {where}: {line}") from e
     outside = [r for r in rows if r.get("sl") in (None, "", "-1")]  # not in the customisation package's hierarchy (the fallback order lists them first)

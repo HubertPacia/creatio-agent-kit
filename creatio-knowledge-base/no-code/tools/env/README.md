@@ -17,8 +17,8 @@ them. Pure Python standard library (`api.py` also needs Windows PowerShell).
 | `proc-runs.py` | `runs` of a process (`--steps`: the elements of each run), or around the changes of a record; `timers` pending; `fire` one early (dev only); `error` of one run without stack frames |
 | `unit.py` | `run --category` / `--class`: the project's in-Creatio tests, one row per test |
 | `api.py` | public members of a platform type from the assemblies of a local installation |
-| `record.py` | `find` the table that holds an Id; `context` of a record: lookups named, the rows that point at it; `history` from the change log; `transitions` of one column; `merge` duplicate rows of a lookup into one, foreign keys moved (plan; `--apply` on a dev site) |
-| `data.py` | `lookup-values` of a lookup ordered by Name; `sample` records with their lookups named; `fixture`: a synthetic DSL `insert` block of an object's shape (writes nothing) |
+| `record.py` | `find` the table that holds an Id; `context` of a record: lookups named, DateTime values keep their fractional seconds, the rows that point at it; `history` from the change log; `transitions` of one column; `merge` duplicate rows of a lookup into one, foreign keys moved (plan; `--apply` on a dev site) |
+| `data.py` | `lookup-values` of a lookup ordered by Name; `sample` records with their lookups named (DateTime values keep their fractional seconds); `fixture`: a synthetic DSL `insert` block of an object's shape (writes nothing) |
 | `roles.py` | `members` of a role, the roles of a `user`, a `diff` of users against a role - the closure, nested roles included |
 | `setting.py` | a system setting on each environment with date and author, and the workspace bindings that set it |
 | [`../creatio_schemas/records.py`, `access.py`, `testdata.py`](../creatio_schemas/README.md) | the library behind them |
@@ -177,11 +177,14 @@ python proc-runs.py cancel --project project.json <run id> [<run id> ..] [--wait
 ### env site
 
 ```
-python site.py -e <env> restart [--wait 120] [--transport direct|clio]
+python site.py -e <env> restart [--wait 300] [--transport direct|clio]
 python site.py -e <env> process-off <ProcessName>  ProcessEngineService.svc/DisableProcess, read back from SysProcessDisabled
 python site.py -e <env> process-on <ProcessName>   EnableProcess
 ```
 <!-- commands:end -->
+
+`site.py restart` waits 300 seconds by default and prints `... still starting (<n> s)` every 15 seconds.
+If the wait expires, it suggests running `restart --wait 600` or trying the site in a minute.
 
 ## The platform's client code: shell_source
 

@@ -3,9 +3,9 @@
 Objects (entity schemas) stored in a package (library: ../creatio_schemas/entity).
 
     python objects.py inspect  <package> <Object>
-    python objects.py new      <package> <Object> --caption "Order" [--parent BaseEntity|BaseLookup]
+    python objects.py new      <package> <Object> --caption "Order" [--parent BaseEntity|BaseLookup] [--dry-run]
     python objects.py base     <package> <Object> --env dev                                fetch the base (replacing objects, other parents)
-    python objects.py new      <package> <Object> --replace                                a replacing copy of a base object (after `base`)
+    python objects.py new      <package> <Object> --replace [--dry-run]                    a replacing copy of a base object (after `base`)
     python objects.py column   <package> <Object> add <Name> --type ShortText [--ref Contact] [--caption ..] [--default ..] [--on required indexed ..] [--off ..]
                                                    [--refresh --env dev]                  fetch the base first
     python objects.py column   <package> <Object> ref <Name> Account [--env dev]           a lookup added here points at another object
@@ -34,6 +34,7 @@ virtual or a DB view. Every writing command accepts --dry-run: it prints the dif
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -42,11 +43,39 @@ from creatio_schemas import Clio, EntitySchema  # noqa: E402
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
 from creatio_schemas.entity import COLUMN_FLAGS, OBJECT_FLAGS  # noqa: E402
 from creatio_schemas.entity.database import check  # noqa: E402
-from creatio_schemas.entity.hierarchy import fetch_base, save_base  # noqa: E402
+from creatio_schemas.entity.hierarchy import cache_path, fetch_base, save_base  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
 from creatio_schemas.workspace import Package  # noqa: E402
-from creatio_schemas.files import ALL_DATA_VALUE_TYPES  # noqa: E402
+from creatio_schemas.files import ALL_DATA_VALUE_TYPES, read_text  # noqa: E402
 from creatio_schemas.describe.site import site_says  # noqa: E402
+from creatio_schemas.schema import PackageItem  # noqa: E402
+from scaffold.scaffold import changed_files, scratch_copy  # noqa: E402
+
+
+class CreationPreview(PackageItem):
+    """One file written by a toolkit in a temporary copy of the package."""
+
+    def __init__(self, package: Path, relative: Path, staged: Path):
+        super().__init__(package, relative.as_posix())
+        self.path = package / relative
+        self.staged = staged
+
+    def files(self) -> dict[Path, tuple[str, bool]]:
+        return {self.path: read_text(self.staged)}
+
+
+def preview_creation(package: Path, create) -> int:
+    scratch = scratch_copy(package.resolve())
+    try:
+        create(scratch)
+        for relative, staged in changed_files(scratch, package).items():
+            preview = CreationPreview(package, relative, staged)
+            # Empty new files have no hunks, but still need a header.
+            print(preview.diff().rstrip("\r\n") or f"--- a/{preview.name}\n+++ b/{preview.name}")
+        print("\n(dry run: nothing written)")
+        return 0
+    finally:
+        shutil.rmtree(scratch.parent.parent)
 
 
 def flags(a) -> dict:
@@ -59,16 +88,31 @@ def flag_options(p, choices) -> None:
 
 
 def new(_, a):
-    if a.replace:
-        print(EntitySchema.create_replacing(Path(a.package), a.object, **stamp(a.version, a.project)).describe())
-        return
-    if not a.caption:
-        raise ValueError("--caption is required for a new object")
-    from creatio_schemas.describe.site import schema_clash
+    package = Path(a.package)
+    if not a.replace:
+        if not a.caption:
+            raise ValueError("--caption is required for a new object")
+        from creatio_schemas.describe.site import schema_clash
 
-    if site_says(schema_clash(Path(a.package), a.object), a.force):
-        return 1
-    print(EntitySchema.create(Path(a.package), a.object, a.caption, a.parent, **stamp(a.version, a.project)).describe())
+        if site_says(schema_clash(package, a.object), a.force):
+            return 1
+
+    version = stamp(a.version, a.project)
+
+    def create(target):
+        if a.replace:
+            if a.dry_run:
+                cached = cache_path(package, a.object)
+                if cached.is_file():
+                    staged = cache_path(target, a.object)
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(cached, staged)
+            return EntitySchema.create_replacing(target, a.object, **version)
+        return EntitySchema.create(target, a.object, a.caption, a.parent, **version)
+
+    if a.dry_run:
+        return preview_creation(package, create)
+    print(create(package).describe())
 
 
 def base(_, a):
@@ -155,6 +199,7 @@ def build() -> CommandLine:
     p.add_argument("--replace", action="store_true", help="a replacing copy of the base object <Object> (run `base` first)")
     p.add_argument("--version", help="CreatedInVersion / B8 (default: the project's environment.platformVersion, else 8.2.3.1351)")
     p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
+    p.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
     p.add_argument("--force", action="store_true", help="create it although the last `index --env` pass found it on the site")
     p = c("base", base, "fetch the base of an object from an environment and cache it", target=False)
     p.add_argument("package")

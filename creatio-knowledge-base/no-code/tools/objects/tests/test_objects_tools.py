@@ -432,6 +432,52 @@ def test_the_new_schema_is_stamped_with_the_projects_platform_version():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_new_dry_run_lists_every_file_without_writing():
+    import objects
+
+    tmp = copy()
+    try:
+        pkg = tmp / "UsrPkg"
+        before = {p: p.read_bytes() for p in pkg.rglob("*") if p.is_file()}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert objects.main(["new", str(pkg), "UsrShipment", "--caption", "Shipment", "--dry-run"]) == 0
+        for path in ("Schemas/UsrShipment/descriptor.json", "Schemas/UsrShipment/metadata.json",
+                     "Schemas/UsrShipment/properties.json", "Schemas/UsrShipment/UsrShipment.cs",
+                     "Resources/UsrShipment.Entity/resource.en-US.xml"):
+            assert "--- a/" + path in out.getvalue().splitlines()
+            assert "+++ b/" + path in out.getvalue().splitlines()
+        assert {p: p.read_bytes() for p in pkg.rglob("*") if p.is_file()} == before
+        assert not (pkg / "Schemas" / "UsrShipment").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_replacing_dry_run_uses_the_cached_base():
+    import objects
+
+    tmp = copy()
+    try:
+        pkg = tmp / "UsrPkg"
+        shutil.rmtree(pkg / "Schemas" / "Account")
+        shutil.rmtree(pkg / "Resources" / "Account.Entity")
+        args = ["new", str(pkg), "Account", "--replace", "--dry-run"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert objects.main(args) == 2
+        assert "fetch the base of Account first" in err.getvalue()
+
+        shutil.copytree(FIXTURES.parent / ".creatio-bases", tmp / ".creatio-bases")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert objects.main(args) == 0
+        assert "+++ b/Schemas/Account/metadata.json" in out.getvalue()
+        assert not (pkg / "Schemas" / "Account").exists()
+        assert not (pkg / "Resources" / "Account.Entity").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

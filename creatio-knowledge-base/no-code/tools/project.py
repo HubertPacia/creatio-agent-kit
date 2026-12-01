@@ -77,7 +77,7 @@ TIERS = {"CasesFolders": "e2e", "ProcessCasesFolders": "integration", "PagesFold
 
 def package_folders(project: dict, base: Path, package: str | None = None) -> dict[str, list[str]] | None:
     """The env config's folder keys for the project's layout <workspace>/tests/<Pkg>/{e2e,integration,pages} (S51-T01):
-    every package's, or `package`'s only; a missing folder is skipped with a line. None: no package.workspace or no tests/."""
+    every package's, or `package`'s only; a missing tier folder is created with a line. None: no package.workspace or no tests/."""
     ws = (project.get("package") or {}).get("workspace")
     if not isinstance(ws, str) or not ws.strip():
         if package:
@@ -91,11 +91,12 @@ def package_folders(project: dict, base: Path, package: str | None = None) -> di
     packages = [tests / package] if package else sorted((p for p in tests.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
     folders: dict[str, list[str]] = {key: [] for key in TIERS}
     for folder in packages:
+        for tier in ("unit", "integration", "e2e", "pages"):
+            if not (folder / tier).is_dir():
+                (folder / tier).mkdir()
+                print(f"created {folder.name}/{tier}")
         for key, tier in TIERS.items():
-            if (folder / tier).is_dir():
-                folders[key].append(str(folder / tier))
-            else:
-                print(f"skipped {folder.name}/{tier}: no folder")
+            folders[key].append(str(folder / tier))
     return folders
 
 

@@ -44,7 +44,8 @@ ARGS = sys.argv[1:]
 DRY_RUN = "--dry-run" in ARGS
 WIN = sys.platform == "win32"
 HOME = Path.home()
-PROFILES = {"lite": ("creatio-kb", "creatio-dev"), "team": ("creatio-kb", "creatio-author", "creatio-dev", "creatio-tester", "creatio-loop", "creatio-merge")}
+PROFILES = {"lite": ("creatio-kb", "creatio-dev", "creatio-architecture"),
+            "team": ("creatio-kb", "creatio-author", "creatio-dev", "creatio-tester", "creatio-loop", "creatio-merge", "creatio-architecture")}
 PROFILE_FILE = HOME / ".claude" / "creatio-agent-kit.json"  # read by update.ps1 through --skills, so a pull keeps the profile
 SKILL_HOMES = {"claude": HOME / ".claude" / "skills", "codex": HOME / ".agents" / "skills", "copilot": HOME / ".agents" / "skills"}
 

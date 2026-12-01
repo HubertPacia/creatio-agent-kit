@@ -1032,7 +1032,8 @@ def _package_path(package: str, project: str = "") -> str:
     roots = [Path.cwd()]
     if project and Path(project).is_file():
         try:
-            ws = (json.loads(Path(project).read_text(encoding="utf-8-sig")).get("paths") or {}).get("workspace")
+            config = json.loads(Path(project).read_text(encoding="utf-8-sig"))
+            ws = (config.get("package") or {}).get("workspace") or (config.get("paths") or {}).get("workspace")
         except ValueError:
             ws = None
         if ws:
@@ -1709,7 +1710,7 @@ def precommit_check(workspace: str, project: str = "") -> str:
     a binary (.dll .exe .pdb) outside Files/Bin of an assembly package, a file outside packages/ and the known roots -
     one line each, then `exit code 1`; `ok` when there is none; outside a git work tree `not a git work tree: nothing checked ...` and `exit code 1`, never `ok`. Also a staged object whose new columns or new schema the last
     `index_workspace(env=)` pass found on the site in another package (reuse it). Lines that do not stop (`no site pass yet`, a
-    physical column) follow as `note:` lines. Enterprise lint flags esq-in-loop as a problem and esq-without-limit,
+    physical column, a new object with no `SysEntitySchemaOperationRight` binding in its package and no `inherits` in the newest task's plan.md) follow as `note:` lines. Enterprise lint flags esq-in-loop as a problem and esq-without-limit,
     lookup-without-cache and script-task-too-long as notes. mssql-only-sql and sql-backward-compatible are problems
     for PostgreSQL in the optional project.json and notes when the database is unspecified. The layer gate uses
     paths.architecture from project.json or architecture.json in the workspace. Read-only."""
@@ -2012,6 +2013,12 @@ def cases_from_package(package: str, out: str = "", env: str = "", user: str = "
     _tools_path()
     from creatio_schemas.cases import cases_from_package as generate, coverage_report, tests_root
     try:
+        if not package.strip() or not Path(package).is_dir():
+            resolved = _package_path(package, project)
+            if not resolved.strip() or not Path(resolved).is_dir():
+                return (f"package {package} not found: pass its folder, or project=<project.json> "
+                        f"whose workspace holds packages/{package}")
+            package = resolved
         root = out or (str(tests_root(project)) if project else "")
         if not root:
             return "error: give out or project"

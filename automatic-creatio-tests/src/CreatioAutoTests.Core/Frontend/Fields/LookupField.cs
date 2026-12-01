@@ -8,7 +8,7 @@ namespace CreatioAutoTests.Frontend.Fields;
 /// panel, poll until the option shows up because the list loads asynchronously, then click it.
 /// </summary>
 [UiElement("Lookup", HostTag = "crt-combobox", ValueKind = ValueKind.Lookup)]
-public sealed class LookupField : FieldElementBase, INavigableToRecord
+public sealed class LookupField : FieldElementBase, INavigableToRecord, IEditableAware
 {
     /// <summary>
     /// The autocomplete panel. Creatio 8.3 renders it through Material MDC as
@@ -46,13 +46,22 @@ public sealed class LookupField : FieldElementBase, INavigableToRecord
         var inputReadonly = await SafeAttributeAsync(input, "readonly").ConfigureAwait(false);
         var ariaReadonly = await SafeAttributeAsync(input, "aria-readonly").ConfigureAwait(false);
 
+        var disabledAttribute = await SafeAttributeAsync(input, "disabled").ConfigureAwait(false);
         var disabled = await SafeIsDisabledAsync(input).ConfigureAwait(false);
 
-        // A lookup never renders the padlock icon the base class also looks for.
+        // Freedom UI marks the combo input with HTML readonly or aria-readonly="true".
         return IsFlagSet(rootReadonly)
-               || IsFlagSet(inputReadonly)
+               || inputReadonly is not null
                || string.Equals(ariaReadonly, "true", StringComparison.OrdinalIgnoreCase)
+               || disabledAttribute is not null
                || disabled;
+    }
+
+    /// <summary>Reports whether the lookup has an input that accepts editing.</summary>
+    public async Task<bool> IsEditableAsync(CancellationToken cancellationToken = default)
+    {
+        return await ValueLocator.CountAsync().ConfigureAwait(false) > 0
+               && !await IsReadOnlyAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Reads the committed link when present and refreshes its record URL for <c>goto</c>.</summary>

@@ -224,6 +224,19 @@ def test_sql_splitting_and_rows():
     raises(lambda: Environment("https://s", "u", "p").sql("select 1"), ValueError, "clio name")
 
 
+def test_site_sql_timeout_message():
+    import subprocess
+
+    expected = "site SQL timed out after 600 s (the site may be starting: wait and retry)"
+    for output in ("[ERR] - connection TIMED OUT", "[ERR] - Timeout expired"):
+        e, _ = env({}, clio_name="dev", clio_run=FakeClio(output=output))
+        assert raises(lambda: e.sql("select 1"), RuntimeError, expected) == expected
+        assert raises(lambda: e.sql_exec("select 1"), RuntimeError, expected) == expected
+    e, _ = env({}, clio_name="dev")
+    with patch("creatio_schemas.environment.subprocess.run", side_effect=subprocess.TimeoutExpired("clio", 600)):
+        assert raises(lambda: e.sql("select 1"), RuntimeError, expected) == expected
+
+
 def settings_file(tmp: Path) -> Path:
     path = tmp / "appsettings.json"
     path.write_text(json.dumps({"Environments": {"dev": {"Uri": "https://dev.example", "Login": "Supervisor", "Password": SECRET, "IsNetCore": True}}}),
@@ -519,8 +532,23 @@ def test_site_restart_polls_until_the_site_answers():
     e2, _ = env({}, clio_name="ti")  # never answers
     ticks, beats = iter(range(0, 1000, 5)), []
     ok, line = site.restart(e2, 40, clio_run=lambda a: None, sleep=lambda s: None, clock=lambda: next(ticks), log=beats.append)
-    assert not ok and line == "not up after 40 s", line
-    assert beats == ["... still waiting for the site (15 s)", "... still waiting for the site (30 s)"], beats  # S52-T06: a line every 15 s
+    assert not ok and line == ("not up after 40 s - the site may still be starting: "
+                               "run restart --wait 600 or try the site in a minute"), line
+    assert beats == ["... still starting (15 s)", "... still starting (30 s)"], beats  # S52-T06: a line every 15 s
+
+
+def test_site_restart_default_wait_and_timeout_hint():
+    site = load("site")
+    e, _ = env({}, clio_name="dev")
+    ticks = iter(range(0, 301, 3))
+    out = io.StringIO()
+    with patch.object(site, "open_environment", return_value=e), contextlib.redirect_stdout(out):
+        assert site.main(["-e", "dev", "restart", "--transport", "clio"], sleep=lambda _: None,
+                         clock=lambda: next(ticks), restart_run=lambda _: None) == 1
+    assert out.getvalue().splitlines() == [
+        *(f"... still starting ({n} s)" for n in range(15, 300, 15)),
+        "not up after 300 s - the site may still be starting: run restart --wait 600 or try the site in a minute",
+    ]
 
 
 def test_site_process_off_and_on_post_the_service_and_read_the_table_back():
@@ -706,7 +734,7 @@ def test_direct_restart_selects_service_and_reauthenticates_while_waiting():
         with patch.object(site, "open_environment", return_value=e), contextlib.redirect_stdout(out):
             assert site.main(["-e", "dev", "restart", "--transport", "direct"],
                              sleep=sleeps.append, clock=lambda: next(ticks)) == 0
-        assert out.getvalue().splitlines() == ["... still waiting for the site (15 s)", "restarted in 39 s"]
+        assert out.getvalue().splitlines() == ["... still starting (15 s)", "restarted in 39 s"]
         assert sleeps == [3]
         assert [r["path"] for r in opener.requests].count(restart_path) == 1
         assert [r["path"] for r in opener.requests].count("/ServiceModel/AuthService.svc/Login") == 3

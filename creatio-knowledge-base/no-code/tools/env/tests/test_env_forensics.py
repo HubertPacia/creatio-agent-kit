@@ -98,6 +98,21 @@ def test_find_record_scans_the_workspace_objects_first_and_stops_at_the_first_hi
     assert records._first({"Id": "x", "UsrNote": "n"}) == (None, None)
 
 
+def test_find_record_keeps_the_fraction_of_a_datetime():
+    e, _ = env({"information_schema.columns": TABLES, '"UsrOrder" where': [{"schema": "public", "table": "UsrOrder"}],
+                'select * from "public"."UsrOrder"': [{**ROW, "ModifiedOn": "2026-11-30 10:47:16.123456"}], 'from "Contact" where "Id" in': []})
+    hit = records.find_record(e, ID, priority=["usrorder"], zone="UTC")[0]
+    assert hit["modifiedOn"].startswith("2026-11-30 10:47:16.123456 UTC"), hit
+
+
+def test_record_history_keeps_the_fraction_of_a_datetime():
+    row = {"ChangeTrackedId": ID, "ChangeTrackedOn": "2026-11-30 10:47:16.123456", "ChangeTrackedById": BOSS, "ChangeTypeId": "", "Name": "Order 7"}
+    e, _ = env({"information_schema.tables where table_name": [{"table_name": "SysUsrOrderLog"}], 'from "SysUsrOrderLog" where "ChangeTrackedId" = ': [row],
+                '"SysEntityChangeType"': [], 'from "Contact" where "Id" in': []})
+    text = records.render_history(records.record_history(e, f"UsrOrder:{ID}", zone="UTC"))
+    assert "2026-11-30 10:47:16.123456 UTC" in text, text
+
+
 def test_record_context_names_lookups_filters_columns_and_walks_the_details():
     fk_out = [{"table": "UsrOrder", "column": "UsrContactId", "ref_table": "Contact"}]
     fk_in = [{"table": "UsrOrderItem", "column": "UsrOrderId", "ref_table": "UsrOrder"}, {"table": "UsrOrderLog", "column": "UsrOrderId", "ref_table": "UsrOrder"}]
@@ -111,6 +126,9 @@ def test_record_context_names_lookups_filters_columns_and_walks_the_details():
     got = records.record_context(e, "UsrOrder", ID, depth=1, zone="UTC")
     assert got["columns"]["UsrContactId"] == {"id": CONTACT, "name": "Olga"} and "UsrNote" not in got["columns"]  # lookups named, empty columns left out
     assert got["columns"]["CreatedOn"].startswith("2026-11-10 22:30:00 UTC")
+    fine = records.record_context(env({'select * from "UsrOrder" where': [{**ROW, "ModifiedOn": "2026-11-30 10:47:16.123456"}], "kcu.table_name": [], "ccu.table_name": []})[0],
+                                  "UsrOrder", ID, depth=0, zone="UTC")
+    assert fine["columns"]["ModifiedOn"].startswith("2026-11-30 10:47:16.123456 UTC") and records.render_context(fine).count(".123456") == 1  # the fraction survives
     assert [(d["table"], d["count"]) for d in got["details"]] == [("UsrOrderItem", 3)]  # the table with no row for this Id is not listed
     assert got["details"][0]["rows"] == [{"Id": "aa", "UsrOrderId": ID, "Name": "Pump"}] and "offset 0 rows fetch first 20 rows only" in clio.statements[-1]
     deep = records.record_context(e, "UsrOrder", ID, depth=2)["details"][0]["rows"][0]

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -116,9 +117,21 @@ def overview() -> str:
 
 
 @mcp.tool()
-def dsl() -> str:
-    """The DSL reference (docs/dsl.md): every command, the element types, values, process cases, configuration files."""
-    return _read(ROOT / "docs" / "dsl.md")
+def dsl(section: str = "") -> str:
+    """Lists DSL sections, or returns one section from docs/dsl.md by its heading."""
+    parts = re.split(r"(?m)^## ([^\n]+)\n", _read(ROOT / "docs" / "dsl.md"))
+    sections = dict(zip(parts[1::2], parts[2::2]))
+    requested = section.strip()
+    for heading, body in sections.items():
+        if requested.casefold() == heading.casefold():
+            return f"## {heading}\n\n{body.strip()}"
+
+    lines = [f"Unknown section: {requested}", ""] if requested else []
+    for heading, body in sections.items():
+        paragraph = " ".join(body.strip().split("\n\n", 1)[0].split())
+        sentence = re.split(r"(?<=[.!?])\s+", paragraph, maxsplit=1)[0]
+        lines.append(f"## {heading} - {sentence}")
+    return "\n".join([*lines, "", "next: dsl(section=<heading>)"])
 
 
 @mcp.tool()
@@ -200,6 +213,7 @@ def run(filter: str = "", verbose: bool = False, task_folder: str = "", task: st
     integration/ and e2e/ folders only; the report's head is `package:`, `unit: N passed, M failed` (or `no unit project`),
     `integration: ...`, `e2e: ...`, `not runnable: K (framework gaps)`. project: the project.json whose package.workspace holds
     tests/; empty: the env config's folders (written by project.py sync --project) name the package's folder.
+    HTTP calls use httpTimeoutSeconds from Configuration/run.config.json (default 180).
     A `# framework:` case is never started; it is listed under `Not runnable (framework gaps):` and does not change the exit code."""
     args = (["--filter", filter] if filter else []) + (["--verbose"] if verbose else []) + _package_args(package, project)
     args += (["--task-folder", task_folder] if task_folder else []) + (["--task", task] if task else [])

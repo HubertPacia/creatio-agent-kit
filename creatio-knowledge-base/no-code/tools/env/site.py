@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """A site restart and a process switched off or on, the way the Process Library does it.
 
-    python site.py -e <env> restart [--wait 120] [--transport direct|clio]
+    python site.py -e <env> restart [--wait 300] [--transport direct|clio]
     python site.py -e <env> process-off <ProcessName>  ProcessEngineService.svc/DisableProcess, read back from SysProcessDisabled
     python site.py -e <env> process-on <ProcessName>   EnableProcess
 
-`restart` prints `restarted in <n> s` or `not up after <wait> s` (exit 1), and `... still waiting for the site (<n> s)` every 15 s
-before that, so a shell tool never sees 40-120 s of silence. A restart is site-wide: tell whoever works on the site first.
+`restart` prints `... still starting (<n> s)` every 15 s while waiting. It prints `restarted in <n> s` on success.
+If the wait expires (exit 1), the message suggests `restart --wait 600` or trying the site in a minute.
+A restart is site-wide: tell whoever works on the site first.
 `process-off` / `process-on` print `<Process> off|on (SysProcessDisabled rows: n)`, n counted from the table after the call (exit 1 when
 the table disagrees with the verb). A name with several schema rows is an error naming the packages. Exit 2 on a usage error.
 """
@@ -27,7 +28,7 @@ from creatio_schemas.transport import open_transport, transport_kind  # noqa: E4
 SERVICE = "ServiceModel/ProcessEngineService.svc/"
 
 
-def restart(env, wait: int = 120, clio_run=None, sleep=time.sleep, clock=time.monotonic, log=None) -> tuple[bool, str]:
+def restart(env, wait: int = 300, clio_run=None, sleep=time.sleep, clock=time.monotonic, log=None) -> tuple[bool, str]:
     log = log or (lambda text: print(text, flush=True))
     start = clock()
     (clio_run or Clio(env.clio_name or "").run)(["restart-web-app", "-e", env.clio_name])
@@ -62,7 +63,7 @@ def main(argv=None, **env_kw) -> int:
     p.add_argument("--project", help="project.json")
     sub = p.add_subparsers(dest="verb", required=True)
     restart_parser = sub.add_parser("restart")
-    restart_parser.add_argument("--wait", type=int, default=120, help="seconds to wait for the site (default 120)")
+    restart_parser.add_argument("--wait", type=int, default=300, help="seconds to wait for the site (default 300)")
     restart_parser.add_argument("--transport", choices=("direct", "clio"), help="site adapter (default: project's transport, else clio)")
     for verb in ("process-off", "process-on"):
         sub.add_parser(verb).add_argument("process")

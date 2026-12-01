@@ -328,6 +328,18 @@ def test_duplicates_over_the_environment():
         assert main(["duplicates", "Contact", "Account", "-e", "dev", "--lookup"]) == 0
 
 
+def test_new_dry_run_lists_every_file_without_writing():
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = Path(tmp) / "UsrPkg"
+        pkg.mkdir()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(["new", str(pkg), "UsrStatus", "--table", "Lookup", "--columns", "Name", "--dry-run"]) == 0
+        for path in ("descriptor.json", "data.json", "filter.json", "Localization/data.en-US.json"):
+            assert "+++ b/Data/UsrStatus/" + path in out.getvalue().splitlines()
+        assert list(pkg.iterdir()) == []
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

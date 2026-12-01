@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import shutil
 import sys
 import tempfile
@@ -175,6 +176,43 @@ def test_the_coverage_report_counts_the_cases_per_schema_and_names_what_is_not_c
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_page_rule_addons_get_the_e2e_cases_of_their_pages():
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        pkg, out = package(tmp), tmp / "out"
+        page = "UsrOrder_FormPage"
+        page_uid = PageSchema(pkg, page).descriptor.data["UId"]
+        addons = {
+            page + "BusinessRule": {},
+            "UsrParentBusinessRule": {"Parent": {"Name": page}},
+            "UsrUidBusinessRule": {"Parent": {"UId": page_uid}},
+            "UsrTargetBusinessRule": {},
+            "UsrOrderBusinessRule": {"Parent": {"Name": "UsrOrder"}},
+            "UsrTests_FormPageBusinessRule": {},
+            "UsrOrderAddon": {"Parent": {"Name": page}},
+        }
+        for name, fields in addons.items():
+            schema = pkg / "Schemas" / name
+            schema.mkdir()
+            (schema / "descriptor.json").write_text(
+                json.dumps({"Descriptor": {"ManagerName": "AddonSchemaManager", **fields}}), encoding="utf-8")
+        (pkg / "Schemas" / "UsrTargetBusinessRule" / "properties.json").write_text(
+            json.dumps({"Properties": {"TargetSchemaUId": page_uid.upper()}}), encoding="utf-8")
+        tests = out / "UsrPkg"
+        for tier in ("integration", "e2e"):
+            (tests / tier).mkdir(parents=True)
+        (tests / "integration" / "UsrOrder.act").write_text(f"# schema: {page}, UsrTests_FormPage\n", encoding="utf-8")
+        (tests / "e2e" / "UsrOrder.act").write_text(f"# schema: {page}, UsrTargetBusinessRule\n", encoding="utf-8")
+
+        lines = coverage_report(pkg, out)
+        for name in (page + "BusinessRule", "UsrParentBusinessRule", "UsrUidBusinessRule", "UsrTargetBusinessRule"):
+            assert f"{name} (Addon): unit 0 | integration 0 | e2e 1" in lines
+            assert f"{name} credited with the cases of {page}" in lines
+        assert "not covered: UsrTests_FormPageBusinessRule (Addon)" in lines
+        assert not any("UsrTests_FormPageBusinessRule credited" in line for line in lines)
+        assert not any(line.startswith(("UsrOrderBusinessRule ", "UsrOrderAddon ")) for line in lines)
+
+
 def test_an_entity_event_listener_gets_the_integration_and_e2e_cases_of_its_object():
     tmp = Path(tempfile.mkdtemp())
     try:
@@ -243,7 +281,7 @@ def test_an_object_with_a_rights_binding_gets_the_rights_case():
         assert "wrote UsrPkg/integration/rights-UsrOrder.act" in report and not any("rights-UsrOrderStatus" in l for l in report)
         case = (out / "UsrPkg" / "integration" / "rights-UsrOrder.act").read_text(encoding="utf-8").splitlines()
         assert case[0].startswith(HEADER_START) and case[1] == "# schema: UsrOrder" and "# writes" in case
-        refused = next(i for i, l in enumerate(case) if l.startswith("insert UsrOrder set ") and l.endswith('expect error "<the platform\'s denial text>"'))
+        refused = next(i for i, l in enumerate(case) if l.startswith("insert UsrOrder as R set ") and l.endswith('expect error "Insufficient permissions to add record in object"'))
         assert case[refused - 1] == "use UsrTest_NoRole" and case[refused + 1] == "use UsrTest_Role" and case[refused + 2].startswith("insert UsrOrder as R set ")
         assert case[refused + 3:] == ["check-record UsrOrder Id=$R exists", "delete UsrOrder $R"]
     finally:

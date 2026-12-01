@@ -339,6 +339,8 @@ number 99 and a typed label was saved as 2 and `<parent label>/2`. 8.2.3, run (S
 
 **P-3.17 A record created before the record-permissions flag of its object was turned on has no `Sys<Object>Right` rows:** a user other than the admin is refused it, so a rights case grants the user and creates its records after the flag. A rights-denied PATCH may answer a validation message and leave the record unchanged. 8.2.3, run + sql (a benchmark task).
 
+**P-3.18 An OData insert into an object with operation permissions on, by a user whose highest matching row has no create, is refused with `Insufficient permissions to add record in object "<Object>".`** (the OData message is `An error has occurred. | <that text>`); `rights_case` matches the part before the object name. A user who holds no "Access to OData" system operation (`CanUseODataService`) is refused earlier with `Current user does not have sufficient permissions to use OData.`, which is not the object's denial: the rights case needs that operation granted to both users (All employees, for the run). The rows of the object are a priority list and the highest matching row decides, so the role's row goes above the All employees row and the All employees row keeps read only. 8.3.2, run (S55-T10). used by: `rights_case`.
+
 **P-B1 An ESQ on a column that does not exist on this site fails the whole query**
 (`ItemNotFoundException: column at path X not found in schema Y`), including every message built from it. The
 usual cause: a designer column in a package of one site only, never exported. 8.3, run + sql. used by:

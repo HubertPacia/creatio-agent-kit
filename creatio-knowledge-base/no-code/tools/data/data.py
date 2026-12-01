@@ -5,7 +5,7 @@
     python data.py validate   <package> <Binding>
     python data.py rows       <package> <Binding> [--limit 20] [--culture en-US]
     python data.py new        <package> <Binding> --table UsrOrderStatus [--key Id] [--columns Name,Description]
-                              [--cultures en-US,ru-RU] [--rows rows.json] [--env dev]
+                              [--cultures en-US,ru-RU] [--rows rows.json] [--env dev] [--dry-run]
     python data.py set        <package> <Binding> <key> <Column> <value> [--culture ru-RU]
     python data.py add-row    <package> <Binding> Column=value ...           (prints the new row's key)
     python data.py remove-row <package> <Binding> <key>
@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
 from creatio_schemas.data import DataBinding  # noqa: E402
 from creatio_schemas.environment import open_environment  # noqa: E402
+from objects.objects import preview_creation  # noqa: E402
 
 
 def validate(b, a):
@@ -106,6 +107,19 @@ def duplicates(env, a):
     return 1 if groups else 0
 
 
+def new(_, a):
+    package = Path(a.package)
+    data = json.loads(Path(a.rows).read_text(encoding="utf-8-sig")) if a.rows else []
+
+    def create(target):
+        return DataBinding.create(target, a.binding, a.table, a.key.split(","), data, a.cultures.split(","),
+                                  [n for n in a.columns.split(",") if n], a.env, all_columns=not a.columns)
+
+    if a.dry_run:
+        return preview_creation(package, create)
+    print(create(package).describe())
+
+
 def build() -> CommandLine:
     c = CommandLine(__doc__, "binding")
     c.command("inspect", lambda b, a: print(b.describe()), "bound table, row count, columns, problems")
@@ -113,7 +127,8 @@ def build() -> CommandLine:
     p = c.command("rows", rows, "the rows, one line each, key first")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--culture", help="localised columns in this culture only")
-    p = c.command("new", lambda b, a: print(b.describe()), "a binding of an object of the workspace or a platform table")
+    p = c.command("new", new, "a binding of an object of the workspace or a platform table")
+    p.add_argument("--dry-run", action="store_true", help="print the diff, write nothing")
     p.add_argument("--table", required=True)
     p.add_argument("--env", help="a platform table: read its columns from this environment (else the bundled catalog)")
     p.add_argument("--key", default="Id", help="key columns, comma-separated")
@@ -146,9 +161,7 @@ def open_binding(a):
     if a.command == "duplicates":
         return open_environment(a.env, a.project)
     if a.command == "new":
-        data = json.loads(Path(a.rows).read_text(encoding="utf-8-sig")) if a.rows else []
-        return DataBinding.create(Path(a.package), a.binding, a.table, a.key.split(","), data, a.cultures.split(","),
-                                  [n for n in a.columns.split(",") if n], a.env, all_columns=not a.columns)
+        return None
     return DataBinding(Path(a.package), a.binding)
 
 

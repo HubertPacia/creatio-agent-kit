@@ -1,4 +1,7 @@
+using System.Net;
 using CreatioAutoTests.Commands;
+using CreatioAutoTests.Configuration;
+using CreatioAutoTests.Session;
 using CreatioAutoTests.Execution;
 using CreatioAutoTests.Runner;
 using CreatioAutoTests.Tests.Support;
@@ -94,6 +97,54 @@ public sealed class CommandExecutorTests
             Is.EqualTo(timings ? 3 : 0));
         Assert.That(TextReportWriter.Render(new RunResult { Cases = new[] { result } }).Contains("(took ",
             StringComparison.Ordinal), Is.EqualTo(timings));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Http_timeout_is_reported_and_preserves_write_case_stop(bool stopOnFailure)
+    {
+        var settings = new RunSettings { HttpTimeoutSeconds = 1, ContinueOnFailure = true };
+        using var client = new CreatioODataClient(
+            new EnvironmentConfig
+            {
+                BaseUrl = "https://dev.example.com",
+                Users = { new UserCredentials { Username = "Supervisor", Password = "Supervisor" } },
+            },
+            new SiteConfig(), NullLogger<CreatioODataClient>.Instance, new SlowODataHandler(), settings);
+        using var services = new ServiceCollection().AddSingleton(client).BuildServiceProvider();
+        var executor = new CommandExecutor(services, NullLoggerFactory.Instance);
+        var plan = ExecutionPlan.Valid("UsrOrder", "UsrOrder.act",
+            new[] { Step(typeof(SlowODataCommand), 1), Step(typeof(SucceedingTestCommand), 2) });
+        plan.StopOnFailure = stopOnFailure;
+
+        var result = await executor.ExecuteAsync(plan, new FakeExecutionSession { Settings = settings });
+
+        Assert.That(result.Outcomes[0].Message, Is.EqualTo("timeout after 1 s"));
+        Assert.That(result.Outcomes, Has.Count.EqualTo(stopOnFailure ? 1 : 2));
+        Assert.That(SucceedingTestCommand.Calls, Is.EqualTo(stopOnFailure ? 0 : 1));
+        Assert.That(result.Success, Is.False);
+        Assert.That(TextReportWriter.Render(new RunResult { Cases = new[] { result } }),
+            Does.Contain("timeout after 1 s"));
+    }
+
+    public sealed class SlowODataCommand(CreatioODataClient client) : ICommand
+    {
+        public async Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
+            await client.ForUser("Supervisor").QueryAsync("UsrOrder", cancellationToken: cancellationToken);
+    }
+
+    private sealed class SlowODataHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"Code\":0}") };
+        }
     }
 
     public sealed class DelayedTestCommand : ICommand

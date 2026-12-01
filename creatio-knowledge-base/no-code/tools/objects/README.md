@@ -27,9 +27,9 @@ own and replacing) round-trip byte-for-byte.
 <!-- commands:start -->
 ```
 python objects.py inspect  <package> <Object>
-python objects.py new      <package> <Object> --caption "Order" [--parent BaseEntity|BaseLookup]
+python objects.py new      <package> <Object> --caption "Order" [--parent BaseEntity|BaseLookup] [--dry-run]
 python objects.py base     <package> <Object> --env dev                                fetch the base (replacing objects, other parents)
-python objects.py new      <package> <Object> --replace                                a replacing copy of a base object (after `base`)
+python objects.py new      <package> <Object> --replace [--dry-run]                    a replacing copy of a base object (after `base`)
 python objects.py column   <package> <Object> add <Name> --type ShortText [--ref Contact] [--caption ..] [--default ..] [--on required indexed ..] [--off ..]
                                                [--refresh --env dev]                  fetch the base first
 python objects.py column   <package> <Object> ref <Name> Account [--env dev]           a lookup added here points at another object

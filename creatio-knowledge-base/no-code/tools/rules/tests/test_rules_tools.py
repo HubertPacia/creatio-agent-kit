@@ -247,15 +247,173 @@ def test_the_new_schema_is_stamped_with_the_projects_platform_version():
         project = tmp / "project.json"
         project.write_text(json.dumps({"environment": {"platformVersion": "8.3.2"}}), encoding="utf-8")
         stamps = []
-        for extra in ([], ["--project", str(project)], ["--project", str(project), "--version", "8.3.4.2753"]):
+        for extra in (["--project", str(project)], ["--project", str(project), "--version", "8.3.4.2753"]):
             pkg = tmp / f"p{len(stamps)}" / "UsrPkg"
             shutil.copytree(FIXTURES, pkg)
             with contextlib.redirect_stdout(io.StringIO()):
                 assert rules.main(["new", str(pkg), "Contact", "--target-uid", "16be3651-8fe2-4159-8dd0-a803d4683dd3", "--kind", "entity"] + extra) == 0
             props = json.loads((pkg / "Schemas" / "ContactBusinessRule" / "properties.json").read_text(encoding="utf-8-sig"))["Properties"]
             stamps.append(props["CreatedInVersion"])
-        assert stamps == ["8.2.3.1351", "8.3.2.0", "8.3.4.2753"], stamps
+        assert stamps == ["8.3.2.0", "8.3.4.2753"], stamps
     finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_new_discovers_project_version_or_warns_about_the_default():
+    import contextlib
+    import io
+    import rules
+
+    warning = "warning: CreatedInVersion 8.2.3.1351 - pass --project <project.json> for the site's version\n"
+    for location, version, expected_warning in (
+        (None, "8.2.3.1351", ""),
+        ("workspace", "8.3.2.0", ""),
+        ("parent", "8.3.2.0", ""),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            pkg = workspace / "packages" / "UsrPkg"
+            shutil.copytree(FIXTURES, pkg)
+            if location:
+                folder = workspace if location == "workspace" else root
+                (folder / "project.json").write_text('{"environment": {"platformVersion": "8.3.2"}}', encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                assert rules.main(["new", str(pkg), "UsrShipment", "--target-uid",
+                                   "5d2a1c3e-0000-4000-8000-000000000001", "--kind", "entity"]) == 0
+            addon = pkg / "Schemas" / "UsrShipmentBusinessRule"
+            props = json.loads((addon / "properties.json").read_text(encoding="utf-8-sig"))["Properties"]
+            assert props["CreatedInVersion"] == version
+            assert err.getvalue() == (expected_warning if location else warning)
+
+
+def test_lookup_value_resolved_from_package_binding():
+    """S58-T05: a lookup value written as a quoted Name resolves from the package's data binding and renders as Name (Id)."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(HERE.parent))
+    import rules
+    from creatio_schemas import DataBinding, EntitySchema, Workspace
+
+    id_new = "5d2a1c3e-0000-4000-8000-000000000001"
+    id_cancelled = "5d2a1c3e-0000-4000-8000-000000000002"
+    id_dup = "5d2a1c3e-0000-4000-8000-000000000003"
+    id_other = "5d2a1c3e-0000-4000-8000-000000000009"
+
+    tmp = copy()
+    try:
+        pkg = tmp / "UsrPkg"
+        EntitySchema.create(pkg, "UsrOrderStatus", "Order status", parent="BaseLookup", cultures=["en-US"])
+        Workspace.forget(tmp)
+        ent = EntitySchema(pkg, "UsrPkg")
+        ent.add_column("UsrStatus", "Lookup", "Status", ref="UsrOrderStatus")
+        ent.save()
+        # bind UsrOrderStatus under a different folder name (UsrStatus), matching the objects fixture's shape (Id + localized Name/Description)
+        binding = DataBinding.create(
+            pkg, "UsrStatus", "UsrOrderStatus", ["Id"],
+            [{"Id": id_new, "Name": "New", "Description": ""},
+             {"Id": id_cancelled, "Name": "Cancelled", "Description": ""}],
+            cultures=["en-US"],
+        )
+        # expose UsrStatus on the page too so page rules resolve through PDS -> UsrPkg.UsrStatus -> UsrOrderStatus
+        page_js = pkg / "Schemas" / "UsrTests_FormPage" / "UsrTests_FormPage.js"
+        page_text = read(page_js)
+        page_js.write_text(
+            page_text.replace(
+                '"UsrAccount": {\r\n\t\t\t\t\t"modelConfig": {\r\n\t\t\t\t\t\t"path": "PDS.UsrAccount"\r\n\t\t\t\t\t}\r\n\t\t\t\t},',
+                '"UsrAccount": {\r\n\t\t\t\t\t"modelConfig": {\r\n\t\t\t\t\t\t"path": "PDS.UsrAccount"\r\n\t\t\t\t\t}\r\n\t\t\t\t},\r\n\t\t\t\t"UsrStatus": {\r\n\t\t\t\t\t"modelConfig": {\r\n\t\t\t\t\t\t"path": "PDS.UsrStatus"\r\n\t\t\t\t\t}\r\n\t\t\t\t},',
+            ),
+            encoding="utf-8",
+            newline="",
+        )
+        Workspace.forget(tmp)
+
+        # 1. Entity rule: quoted Name in `when`, JSON condition, and `set` action compile to the row's Id
+        rs = RuleSchema(pkg, "UsrPkgBusinessRule")
+        by_name = rs.add({"caption": "Lock cancelled", "when": 'UsrStatus = "Cancelled"',
+                          "actions": [{"type": "readonly", "items": ["UsrAmount"]}]})[0]
+        bco2 = by_name["BR1"][0]["BRC1"]["BGC2"][0]["BCO2"]
+        assert bco2["BRE1"] == "Lookup" and bco2["BRE3"] == "UsrOrderStatus" and bco2["BVE1"] == id_cancelled
+
+        by_set = rs.add({"caption": "Reset to new", "conditions": [{"left": "UsrStatus", "op": "equal", "value": "Cancelled"}],
+                         "actions": [{"type": "set", "values": {"UsrStatus": "New"}}]})[0]
+        assert by_set["BR1"][0]["BRC1"]["BGC2"][0]["BCO2"]["BVE1"] == id_cancelled
+        assert by_set["BR1"][0]["BRC2"][0]["BSVS1"][0]["BRA3"]["BVE1"] == id_new
+
+        # 2. A GUID still compiles as today (both bound and unbound lookups)
+        by_guid = rs.add({"caption": "By guid", "when": f"UsrStatus = {id_new}; UsrContactLookup = {id_other}",
+                          "actions": [{"type": "required", "items": ["UsrComment"]}]})[0]
+        assert [c["BCO2"]["BVE1"] for c in by_guid["BR1"][0]["BRC1"]["BGC2"]] == [id_new, id_other]
+
+        # 3. inspect / describe prints resolved lookup values as <Name> (<Id>) and leaves unbound GUIDs as before
+        described = rs.describe()
+        assert f"when UsrStatus = Cancelled ({id_cancelled})" in described, described
+        assert f"then set UsrStatus = New ({id_new})" in described, described
+        assert f'UsrContactLookup = "{id_other}" (Contact)' in described, described
+        rs.save()
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert rules.main(["inspect", str(pkg), "UsrPkg"]) == 0
+        assert f"when UsrStatus = Cancelled ({id_cancelled})" in out.getvalue()
+
+        # 4. Page rule: PDS.UsrStatus -> UsrPkg column S4 -> UsrOrderStatus binding
+        prs = RuleSchema(pkg, "UsrTests_FormPageBusinessRule")
+        page_rule = prs.add({"caption": "Hide on cancelled", "when": 'PDS.UsrStatus = "Cancelled"',
+                             "actions": [{"type": "hide", "items": ["UsrDate"]}]})[0]
+        assert page_rule["BR1"][0]["BRC1"]["BGC2"][0]["BCO2"]["BVE1"] == id_cancelled
+        assert f"when UsrStatus = Cancelled ({id_cancelled})" in prs.describe()
+
+        # 5. Unknown name fails with the exact error message and exit code 1
+        spec_bad = tmp / "bad.json"
+        spec_bad.write_text(json.dumps({"when": 'UsrStatus = "Unknown"',
+                                        "actions": [{"type": "readonly", "items": ["UsrAmount"]}]}), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert rules.main(["add", str(pkg), "UsrPkg", "--spec", str(spec_bad)]) == 1
+        expected = "lookup value \"Unknown\" not found in the package's binding of UsrOrderStatus (rows: New, Cancelled)"
+        assert expected in err.getvalue(), err.getvalue()
+
+        # 6. Lookup with no binding in the package fails with (rows: none) and exit code 1
+        spec_nobind = tmp / "nobind.json"
+        spec_nobind.write_text(json.dumps({"when": 'UsrContactLookup = "Alice"',
+                                           "actions": [{"type": "readonly", "items": ["UsrAmount"]}]}), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert rules.main(["add", str(pkg), "UsrPkg", "--spec", str(spec_nobind)]) == 1
+        assert "lookup value \"Alice\" not found in the package's binding of Contact (rows: none)" in err.getvalue(), err.getvalue()
+
+        # 7. Non-localized binding (Name directly in data.json) resolves too
+        EntitySchema.create(pkg, "UsrPriority", "Priority", parent="BaseLookup", cultures=["en-US"])
+        Workspace.forget(tmp)
+        ent = EntitySchema(pkg, "UsrPkg")
+        ent.add_column("UsrPriority", "Lookup", "Priority", ref="UsrPriority")
+        ent.save()
+        plain = DataBinding.create(pkg, "UsrPriority", "UsrPriority", ["Id"], [], columns=["Name"], cultures=["en-US"])
+        shutil.rmtree(plain.dir / "Localization")
+        plain = DataBinding(pkg, "UsrPriority")
+        plain.add_row({"Id": id_other, "Name": "High"})
+        plain.save()
+        Workspace.forget(tmp)
+        rs_plain = RuleSchema(pkg, "UsrPkgBusinessRule")
+        r_plain = rs_plain.add({"caption": "High priority", "when": 'UsrPriority = "High"',
+                                "actions": [{"type": "required", "items": ["UsrComment"]}]})[0]
+        assert r_plain["BR1"][0]["BRC1"]["BGC2"][0]["BCO2"]["BVE1"] == id_other
+        assert f"when UsrPriority = High ({id_other})" in rs_plain.describe()
+
+        # 8. Two rows with the same name fail with an error naming both Ids and exit code 1
+        binding.add_row({"Id": id_dup, "Name": "Cancelled", "Description": ""})
+        binding.save()
+        spec_dup = tmp / "dup.json"
+        spec_dup.write_text(json.dumps({"when": 'UsrStatus = "Cancelled"',
+                                        "actions": [{"type": "readonly", "items": ["UsrAmount"]}]}), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert rules.main(["add", str(pkg), "UsrPkg", "--spec", str(spec_dup)]) == 1
+        assert id_cancelled in err.getvalue() and id_dup in err.getvalue(), err.getvalue()
+    finally:
+        Workspace.forget(tmp)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

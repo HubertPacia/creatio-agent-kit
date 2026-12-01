@@ -71,6 +71,8 @@ cd automatic-creatio-tests && dotnet build && dotnet test        # the framework
 powershell -File src/CreatioAutoTests.Cli/bin/Debug/net8.0/playwright.ps1 install chromium   # once
 ```
 
+Run `py -3 agent_setup.py --doctor --project <project.json>` to verify readiness, then run the [first task](creatio-knowledge-base/skill/creatio-loop/templates/first-task/README.md) to prove the write-read-verify loop on a disposable package before starting real work.
+
 **The human's tools, not the agents'.** Some `creatio-kb` tools are for the person who runs the kit, not for a task's author or tester: `ci_check`, `ci_build`, `ci_backup`, `ci_deploy`, `ci_verify`, `ci_push_all`, `ci_hierarchy` and `ci_lint` (the pipeline stages), `merge_plan`, `merge_layers`, `merge_package` and `merge_run` with `schema_snapshot`, `snapshot_compare` and `review_download` (a layer merge, the skill `creatio-merge`), `env_diff` and `set_feature` (what a site holds and one feature switch), `tool_stats` (what the server returned, and the gaps recorded). An agent in a task does not call them unless the human asks. The test `test_every_tool_has_a_home` fails when a new tool is named in no skill and not here.
 
 ## How a task runs
@@ -84,7 +86,8 @@ files of a task folder and the proof tiers are the skill
 [creatio-author](creatio-knowledge-base/skill/creatio-author/SKILL.md) (the orchestrator: plan, then the dev and the tester as its subagents),
 [creatio-dev](creatio-knowledge-base/skill/creatio-dev/SKILL.md) and
 [creatio-tester](creatio-knowledge-base/skill/creatio-tester/SKILL.md); a layer merge of objects with its backup,
-tests and snapshots is [creatio-merge](creatio-knowledge-base/skill/creatio-merge/SKILL.md); the recipes come through
+tests and snapshots is [creatio-merge](creatio-knowledge-base/skill/creatio-merge/SKILL.md); package layers, placement and
+the layer gate are [creatio-architecture](creatio-knowledge-base/skill/creatio-architecture/SKILL.md); the recipes come through
 [creatio-kb](creatio-knowledge-base/skill/creatio-kb/SKILL.md). At the end of the work the human asks either agent
 for `retrospective.md` ([the prompt](creatio-knowledge-base/skill/creatio-loop/templates/retrospective.md)): what the
 tools did well and badly, what was done by hand, and the Creatio platform facts learned, with evidence and without a

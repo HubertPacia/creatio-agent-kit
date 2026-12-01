@@ -53,6 +53,9 @@ python rules.py probe    <package> <Target> Attr[:Type]=value .. --env dev [--tr
 | `probe` | prove deployed rules on an environment |
 <!-- commands:end -->
 
+`new` reads `environment.platformVersion` from `--project` or from `project.json` in the workspace or its parent,
+and warns when it falls back to the default version.
+
 ## Where rules live
 
 One addon schema per target, `<Target>BusinessRule` (AddonSchemaManager, `AddonName`
@@ -121,6 +124,7 @@ One JSON object per rule (a file may hold a list):
   `"when": "UsrAmount > 100; UsrOwner = sys:CurrentUserContact"`; added after `conditions`, so a spec may use either or both. An unquoted number or
   `true`/`false` is a number or a boolean, `attr:X` / `{Record:X}` an attribute, `sys:X` a system value, `setting:X` a setting.
   `op` of a `conditions` entry takes the same spellings as the text. `inspect` prints the `when` line in this grammar (`is null`, `is not null`, `=`).
+  For a lookup column, a quoted row name (`"Cancelled"`) resolves to its Id from the package's data binding of the referenced object (`inspect` prints `<Name> (<Id>)`); a GUID works as before.
 - `op`: `filled`, `empty`, `equal`, `not-equal`, `contain`, `not-contain`; `greater`,
   `greater-or-equal`, `less`, `less-or-equal` only on 8.3+ (validate flags them on 8.2).
 - right side: `value` (constant; `null` = empty lookup), `attr` (another column, `A.B` paths

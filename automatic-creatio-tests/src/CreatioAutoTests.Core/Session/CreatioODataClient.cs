@@ -21,6 +21,7 @@ public sealed class CreatioODataClient : IDisposable
     private readonly CookieContainer _cookies = new();
     private readonly HttpMessageHandler _handler;
     private readonly HttpClient _client;
+    private readonly RunSettings _settings;
     private readonly HttpMessageHandler? _injected;
     private readonly Dictionary<string, CreatioODataClient> _byUser = new(StringComparer.OrdinalIgnoreCase);
 
@@ -48,11 +49,13 @@ public sealed class CreatioODataClient : IDisposable
     /// <param name="site">Service paths shared by every environment.</param>
     /// <param name="logger">Receives the progress of each request.</param>
     /// <param name="handler">Sends the requests; null for the real one with a cookie container.</param>
+    /// <param name="settings">Run settings for the HTTP timeout; null uses the defaults.</param>
     public CreatioODataClient(
         EnvironmentConfig environment,
         SiteConfig site,
         ILogger<CreatioODataClient> logger,
-        HttpMessageHandler? handler)
+        HttpMessageHandler? handler,
+        RunSettings? settings = null)
     {
         _environment = environment ?? throw new ArgumentNullException(nameof(environment));
         _site = site ?? throw new ArgumentNullException(nameof(site));
@@ -60,6 +63,7 @@ public sealed class CreatioODataClient : IDisposable
 
         BaseUrl = _environment.BaseUrl.TrimEnd('/');
 
+        _settings = settings ?? new RunSettings();
         _injected = handler;
         _handler = handler ?? new HttpClientHandler
         {
@@ -72,7 +76,7 @@ public sealed class CreatioODataClient : IDisposable
         _client = new HttpClient(_handler)
         {
             BaseAddress = new Uri(BaseUrl),
-            Timeout = TimeSpan.FromSeconds(60),
+            Timeout = TimeSpan.FromSeconds(_settings.HttpTimeoutSeconds),
         };
     }
 
@@ -90,7 +94,7 @@ public sealed class CreatioODataClient : IDisposable
         {
             if (!_byUser.TryGetValue(username, out var client))
             {
-                _byUser[username] = client = new CreatioODataClient(_environment, _site, _logger, _injected) { _username = username };
+                _byUser[username] = client = new CreatioODataClient(_environment, _site, _logger, _injected, _settings) { _username = username };
             }
 
             return client;
