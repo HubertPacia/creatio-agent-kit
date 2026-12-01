@@ -144,7 +144,7 @@ def test_create_without_columns_binds_every_column_but_the_system_ones():
         names = [c["ColumnName"] for c in plat.descriptor.data["Columns"]]
         assert "Name" in names and not {"CreatedOn", "CreatedBy", "ModifiedOn", "ModifiedBy", "ProcessListeners"} & set(names), names
         narrow = DataBinding.create(pkg, "UsrNarrow", "UsrOrderStatus", ["Id"], [], columns=["Name"])
-        assert [c["ColumnName"] for c in narrow.descriptor.data["Columns"]] == ["Id", "Name"]
+        assert [c["ColumnName"] for c in narrow.descriptor.data["Columns"]] == ["Name", "Id"]  # the site returns Id last
         with contextlib.redirect_stdout(io.StringIO()):
             assert main(["new", str(pkg), "UsrCli", "--table", "UsrOrderStatus"]) == 0
         assert sorted(c["ColumnName"] for c in DataBinding(pkg, "UsrCli").descriptor.data["Columns"]) == ["Description", "Id", "Name"]
@@ -156,8 +156,8 @@ def test_create_binds_an_object_of_the_workspace():
                                ["en-US", "ru-RU"])
         cols = b.descriptor.data["Columns"]
         assert [(c["ColumnName"], c["ColumnUId"], c["IsKey"]) for c in cols] == [
-            ("Id", "ae0e45ca-c495-4fe7-a39d-3ab7278e1617", True), ("Name", "736c30a7-c0ec-4fa9-b034-2552b319b633", False)]
-        assert cols[1]["DataTypeValueUId"] == DVT_OF["MediumText"] and b.descriptor.data["Schema"]["Name"] == "UsrOrderStatus"
+            ("Name", "736c30a7-c0ec-4fa9-b034-2552b319b633", False), ("Id", "ae0e45ca-c495-4fe7-a39d-3ab7278e1617", True)]
+        assert cols[0]["DataTypeValueUId"] == DVT_OF["MediumText"] and b.descriptor.data["Schema"]["Name"] == "UsrOrderStatus"
         assert read(pkg / "Data" / "UsrPriority" / "filter.json") == "" and b.validate() == []
         again = DataBinding(pkg, "UsrPriority")
         assert [r["Name"] for r in again.rows("ru-RU")] == ["High", "Низкий"] and again.diff() == ""
@@ -285,7 +285,7 @@ def test_cli():
             assert main(["set", str(pkg), "UsrPriority", key, "Name", "Низкий", "--culture", "ru-RU"]) == 0
             assert main(["remove-row", str(pkg), "UsrPriority", key, "--dry-run"]) == 0
             assert main(["set", str(pkg), "UsrPriority", key, "Nope", "1"]) == 2
-        assert "columns Id Description(loc) Name(loc)" in out.getvalue() and "(dry run: nothing written)" in out.getvalue()
+        assert "columns Description(loc) Name(loc) Id" in out.getvalue() and "(dry run: nothing written)" in out.getvalue()
         assert [r["Name"] for r in DataBinding(pkg, "UsrPriority").rows("ru-RU")] == ["High", "Низкий"]
 
 

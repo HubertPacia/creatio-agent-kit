@@ -53,6 +53,9 @@ public sealed class RunSettings
     /// </summary>
     public bool Trace { get; set; }
 
+    /// <summary>Include the duration of every executed step in the report.</summary>
+    public bool Timings { get; set; }
+
     /// <summary>
     /// Pause between two reads of 'wait-record' and 'wait-count', milliseconds. Doubled after ten seconds of waiting, so a
     /// long wait does not hammer the site.

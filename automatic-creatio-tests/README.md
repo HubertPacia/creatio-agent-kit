@@ -123,7 +123,9 @@ absent key gives the default `Cases` / `ProcessCases`. The kit's own `Cases/` an
 | Analysis | Reads a live page - Freedom UI or Classic UI, the address picks the analyser - and writes its per-page configuration |
 | Backend cases | The backend tier, no page: process cases (`start`, `check-result`) and cases that write (`insert` / `update` / `delete` with cleanup, `check-record ... has`, `check-count`) over the process engine service and OData |
 
-The first pass parses and validates a complete case. Only a valid plan reaches the second pass, which drives Playwright. When analysis is selected, analysis scripts run first and the catalog is reloaded before cases start. See [docs/dsl.md](docs/dsl.md) for the language reference.
+The first pass parses and validates a complete case. Only a valid plan reaches the second pass, which drives Playwright. When analysis is selected, analysis scripts run first and the catalog is reloaded before cases start. See [docs/dsl.md](docs/dsl.md) for the language reference. Use the optional `within <n>ms` clause
+on `start`, `insert`, `update`, `open`, and `click` to fail a step that exceeds its elapsed-time
+budget and show its duration in the report.
 
 ## Classic UI
 

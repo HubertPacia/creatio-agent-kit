@@ -39,6 +39,7 @@ client schemas and data bindings are listed with their files until their topics 
 <!-- commands:start -->
 ```
 python describe.py package <package> [--kind object|process|rules|page|sql|client|addon|source|csharp|dcm|user-task]
+python describe.py brief   <package> [--project <project.json>] [--limit N] [--detail]  # one read before a plan: objects, processes, pages, facts, next calls
 python describe.py schema  <package> <Schema>
 python describe.py item    <package> <Schema> "<topic> [<name>] [key=value ...]"
 python describe.py item    <package> <Schema> topics                 # what this schema can answer
@@ -50,6 +51,7 @@ python describe.py find-text <workspace|package> <regex> [--kind page|object|...
 | command | what it does |
 | --- | --- |
 | `package` | one line per schema |
+| `brief` | one read before a plan: the package's level and dependencies, objects, processes, pages, the facts that apply, the next calls |
 | `schema` | the summary of one schema |
 | `item` | one part of a schema |
 | `index` | build or refresh the package index |
@@ -68,8 +70,9 @@ python describe.py find-text <workspace|package> <regex> [--kind page|object|...
 | `merge-plan` | the plan of collapsing each schema's replacing layers into one: target, additions, conflicts, dependencies; read-only, exit 1 on a conflict |
 | `merge` | the replacing layers of one object or page collapsed into one layer of the target package; prints the files, --apply writes them; exit 1 when it stops |
 | `merge-package` | one child package folded into its parent: layers merged, the rest moved with the UId kept, DependsOn redirected; --apply writes; exit 1 on a stop |
-| `arch-check` | architecture.json: every object defined in a domain package and every layer there that adds columns; read-only, exit 1 when there is one |
+| `arch-check` | architecture.json: objects and columns outside level 1, upward or cyclic DependsOn, the config's rules (the README's rule kinds); the baseline file grandfathers the listed ones; exit 1 on a new one |
 | `arch-split` | the arch-check findings moved into the level-1 package: definitions with their UId, new columns with theirs (required flag and default stay in the domain layer); --apply writes; exit 1 on a stop |
+| `arch-place` | print the architecture package for a new artifact |
 | `merge-run` | merge-package with tests, snapshots and push around it, evidence in a folder; without --apply a rehearsal; exit 1 on a stop, red case or difference, 3 when paused |
 | `compare` | two snapshot files: + - ~ lines; exit 1 on a difference |
 | `export` | a snapshot for reading without the tools: one text file per schema, one per package |
@@ -629,7 +632,13 @@ downward, level 1 is the data model - objects and their columns, nothing else, s
 line per finding: `object <Obj> defined in <pkg>: move to <L1>` (a definition outside level 1) and `columns <Obj> in <pkg>: N new
 (<names>): split to <L1>` - a `*` after a name marks a required column, `=` one with a default (they stay in the domain
 layer). An exception prints `keep`; a layer that stores the whole schema prints `keep ... by hand`. Exit 1 when there is a
-finding - the gate of CI and of `precommit_check` once the config exists.
+finding. `precommit_check` runs the gate with `paths.architecture` from project.json or `architecture.json` at the workspace
+root. `ci_check(architecture=...)` and `pipeline.py check --architecture <file>` run the same gate.
+
+`describe.py arch-place <config> <kind> <name>` prints the package for a new artifact. Use `object` or `column` for
+level 1, `binding` or `sql` for level 2, `process-script` (including user tasks) or `source` for level 3, and
+`page`, `page-binding`, `rule`, or `process` for level 4. With a level-4 domain map, the first matching glob selects
+the package. The `"*"` entry supplies the default.
 
 `describe.py arch-split <workspace> [<Obj> ...] --config architecture.json [--apply]` does the moves, definitions first:
 
@@ -649,6 +658,56 @@ finding - the gate of CI and of `precommit_check` once the config exists.
 Without `--apply` the plan. Files only: push level 1 first, then the packages that gained it; `A5` of a moved column (the
 package Id) stays as it was, as `merge` leaves it. Proof after an apply: `snapshot <Obj> --workspace` before and after and
 `compare` - only the `layers:` line may differ.
+
+### The rules: levels, cycles, deny edges, contracts, budgets (S55-T04)
+
+Beside the level-1 findings `arch-check` always checks the `DependsOn` of `descriptor.json`: `levels` - a configured package
+that depends on a higher level (`rule levels: UsrModel -> UsrSales via depends-on`); two packages of one level that already
+depend on each other are kept and listed, not refused (`kept    UsrSales -> UsrService (cross-domain)`, the S53 answer: a
+page between domains stays where it is); `cycle` - every cycle of the workspace's dependency graph. The config's `rules`
+add the declared kinds, each with `id`, `kind`, its parameters and `source` (who decided it, when):
+
+| kind | parameters | example | a violation |
+|---|---|---|---|
+| `deny-edge` | `from`, `to`: a level number or a package glob | `{"id": "no-domain-to-data", "kind": "deny-edge", "from": 4, "to": "UsrData*", "source": "architect 2026-12-01"}` | an item of a `from` package references a schema a `to` package defines |
+| `contract` | `domain` (a package glob), `exposes` (schema globs) | `{"id": "sales-api", "kind": "contract", "domain": "UsrSales", "exposes": ["UsrOrder", "UsrQuote*"]}` | another level-4 package references a schema of the domain the contract does not expose |
+| `budget` | `max-depends-on`, `max-cross-domain-refs`, `max-layers-per-object` | `{"id": "budget", "kind": "budget", "max-depends-on": 12, "max-cross-domain-refs": 40, "max-layers-per-object": 3}` | a package's `DependsOn` count, a level-4 package's references to other domains' schemas, the packages holding one object - above the limit |
+
+References are the index's typed edges (`via` names the relation: `lookup`, `parent`, `read-data`, `binds`, ...) and its
+textual `refs` no typed edge covers (`via text`); a reference to a schema the same package defines, to the item's own name or
+to a platform schema is not one. One line per violation:
+
+    rule domain-api: UsrOther/Account -> UsrDomain/UsrThing via lookup [declared] fix: reference an exposed schema of UsrDomain, or add UsrThing to the exposes of rule domain-api
+
+The confidence in brackets: `declared` for `DependsOn` and metadata references (UId or a name the metadata resolves),
+`inferred` for a name found in SQL, C# or a script (`find-text` material), `unknown` for a target the extractor could not
+name; `runtime-observed` is reserved for a relation seen on a site, which no rule reads yet. Budgets are the workspace's own:
+`arch-check --baseline` writes the observed maxima into the config's budget rules (a rule `budget` added when there is none;
+a limit already set only goes down). `--json` prints `{"status": "ok|blocked", "configHash": "<sha256 of the config>",
+"violations": [{"rule", "source", "target", "via", "path", "confidence", "fix"}], "kept": [...]}` - the level-1 findings as
+rule `level-1`. Exit 1 when there is a violation; the gates (`precommit_check`, `pipeline.py check --architecture`) print
+the `rule` lines too.
+
+### The rules pack and the debt baseline (S56-T03)
+
+Six kinds encode platform facts; each names its evidence (and has a seeded violation in `tests/test_architecture.py`).
+`cycle` always runs; the other five are declared in `rules` and read the configured packages unless the rule's `packages`
+(globs) says otherwise; an exception (`schema`, `package`) excuses an item for `prefix` and `kinds-per-level`.
+
+| kind | evidence | example | a violation |
+|---|---|---|---|
+| `cycle` | the vendor's documentation on package dependencies: a cyclic chain is saved and dependencies are dropped silently | built in | every cycle of the workspace's `DependsOn` |
+| `sibling-replacement` | facts P-2.1 (layers apply in dependency order) and P-2.25 (siblings fall to name order); `merge-plan`'s "no single top package" | `{"id": "siblings", "kind": "sibling-replacement"}` | two packages hold a copy of one schema (one of them replacing) and neither depends on the other |
+| `prefix` | the `SchemaNamePrefix` system setting; an enterprise workspace sets its own | `{"id": "prefix", "kind": "prefix", "prefix": "Usr"}` (else the config's `prefix`) | a schema the package defines, a column an object copy adds, a SQL script, a data binding of a prefixed object without the prefix (a binding of a platform or unresolved object is exempt) |
+| `sql-backward-compatible` | Creatio Academy, Customize delivery process (the Backward compatible setting); Microsoft Learn, Transact-SQL reference | `{"id": "sql", "kind": "sql-backward-compatible", "database": "PostgreSQL"}` (else project.json beside the config, else `.creatio-env/*.json`) | on PostgreSQL, a script that runs there (DBEngineType PostgreSql) without `BackwardCompatibilityConfirmed`, or with `WITH (NOLOCK)`, `GETDATE()`, `TOP n`, `[dbo].`, `ISNULL(` |
+| `initial-installation-binding` | the platform enum `SysPackageSchemaDataInstallType` (8.3.2: Install 0, FirstInstall 1, Update 2, InstallIfNotExists 3) | `{"id": "seed-once", "kind": "initial-installation-binding"}` | a `Data/<Name>` whose `InstallType` is 1, Initial installation |
+| `kinds-per-level` | S53's classifier | `{"id": "kinds", "kind": "kinds-per-level"}` | an object outside 1 and 4, a lookup binding or SQL script outside 2 (a page's, section's or case's bindings: 4), C#, a client module or a process with a script task outside 3 (the process also 5), a page, rule, case, add-on or no-code service outside 4 |
+
+`arch-baseline.json` beside `architecture.json` (committed) lets a brownfield estate adopt the gate on day one.
+`arch-check --baseline write` lists every current violation as `{rule, source, target}`; from then on a listed violation is
+grandfathered - counted, not printed, not blocking - and only a new one fails (`...; 1 rule violation(s); 120 grandfathered
+(arch-baseline.json)`). The ratchet only goes down: a later `--baseline write` drops what disappeared and never adopts a new
+violation (delete the file to start over). `--json` carries `grandfathered` and `counts` (every current violation per rule).
 
 ## Snapshot and merge of a page
 
@@ -720,6 +779,29 @@ copy not on the site yet comes last. Without it, the workspace's copies: the own
 their depth over the workspace's `DependsOn` and the name; two copies with no dependency path either way name each
 other in `siblings` - their depth may differ through vendor packages the workspace does not hold, so the order is a
 guess. It reads descriptors only and writes nothing into the workspace. The layer merge (S24) takes its order from it.
+
+## Brief of a package (S54-T08)
+
+`describe.py brief <package> [--project <project.json>] [--limit N] [--detail]` (MCP `describe_brief`, the `describe` family's
+action `brief`) is the first read of a package before a plan - one answer instead of `package`, `schema` for each object, `find`,
+`deps` and a fact search. Library: `creatio_schemas/describe/brief.py` (`brief`). Six parts, in this order:
+
+1. The package line: name, `assembly` (descriptor `Type` 1) or `plain`, the level `architecture.json` gives it (project.json
+   `paths.architecture`, relative to the project file), what it depends on inside the workspace.
+2. `schemas: N - <kind> <count>, ...`; under `objects:` one line per object: the parent (or `replacing`), the own columns, the
+   lookups its own columns point to (by name), the other workspace packages holding a copy (`replaced in 1 package(s): X`).
+3. `processes:` the start (`timer`, `signal`, `none`), `script (push compiles it)` (the push's test, `script_processes`),
+   `custom user task` (a user task outside the stock catalogue).
+4. `pages:` Freedom or Classic, the object, the rules that target the page or its object.
+5. `facts (<version>; <kinds>):` up to ten ledger records (`reference/facts.jsonl`) of the package's kinds whose
+   `scope.platform` holds the project's `environment.platformVersion` (a record with no version holds for every one); a record
+   naming an object of the package first, verified before unverified; the id, the status and the first line.
+6. `next:` the calls for a body (`describe_schema`), a fact (`get_recipe`) and the site's copies (`schema_layers`).
+
+`--limit` counts the object, process and page items (default 40, 0 = all); a cut answer ends with
+`showing K of M schemas; next: describe_brief(..., limit=0)`. `--detail` adds `columns:` under each object. The MCP tool names
+the calls as the published list does (`describe("schema", ...)` on families) and caps the answer at 8000 characters with a
+`details:` file (`detail=true` lifts it).
 
 ## The output contract
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace CreatioAutoTests.Execution;
@@ -38,7 +39,21 @@ public sealed class ScriptParser
             var keyword = tokens[0].Value;
             var arguments = tokens.Skip(1).ToArray();
 
-            result.Add(new ParsedCommand(lineNumber, trimmed, keyword, arguments));
+            var command = new ParsedCommand(lineNumber, trimmed, keyword, arguments);
+            if (arguments is [.., { IsQuoted: false } marker, { IsQuoted: false } duration] &&
+                marker.Value.Equals("within", StringComparison.OrdinalIgnoreCase) &&
+                duration.Value.EndsWith("ms", StringComparison.OrdinalIgnoreCase))
+            {
+                var valid = int.TryParse(duration.Value.AsSpan(0, duration.Value.Length - 2),
+                    NumberStyles.None, CultureInfo.InvariantCulture, out var milliseconds);
+                command = command with
+                {
+                    Arguments = arguments[..^2],
+                    BudgetMilliseconds = valid ? milliseconds : -1
+                };
+            }
+
+            result.Add(command);
         }
 
         return result;

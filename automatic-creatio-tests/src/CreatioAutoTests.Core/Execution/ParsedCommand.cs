@@ -20,6 +20,9 @@ public sealed record ParsedCommand(
     string Keyword,
     IReadOnlyList<CommandToken> Arguments)
 {
+    /// <summary>Trailing performance budget in milliseconds, or -1 for an invalid budget.</summary>
+    public int? BudgetMilliseconds { get; init; }
+
     /// <summary>Number of command arguments after its keyword.</summary>
     public int ArgumentCount => Arguments.Count;
 

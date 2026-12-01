@@ -1,7 +1,7 @@
 <!-- Report size: at most 6,000 characters (about 1,500 tokens); anything longer goes to a file in the task folder (evidence/, details:) and the report names the path and the decisive line. -->
 # 012 Failed
 
-Tester, 2026-11-07 10:20. Three reports exist and the fourth run still fails. Testing of this task
+Tester, <date> <time>. Three reports exist and the fourth run still fails. Testing of this task
 stops until the human deletes this file.
 
 ## Where the result diverges from the criteria

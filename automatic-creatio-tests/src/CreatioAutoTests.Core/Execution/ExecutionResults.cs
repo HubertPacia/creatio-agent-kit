@@ -13,9 +13,18 @@ public sealed record CommandOutcome(
     /// <summary>Original DSL text of the command for reports and diagnostics.</summary>
     public string RawText => Step.Command.RawText;
 
+    /// <summary>Measured command duration selected for display, when timing is enabled.</summary>
+    public TimeSpan? ReportedDuration { get; init; }
+
+    /// <summary>Formatted timing for report rows that display it.</summary>
+    internal string? Timing => ReportedDuration is { } elapsed
+        ? FormattableString.Invariant($"took {elapsed.TotalMilliseconds:0.###} ms")
+        : null;
+
     /// <summary>Formats the command result as a report-ready success or failure line.</summary>
     public override string ToString() =>
         (Success ? "ok   " : "FAIL ") + "line " + LineNumber + ": " + RawText +
+        (Timing is { } timing ? " (" + timing + ")" : string.Empty) +
         (Message is null ? string.Empty : " -- " + Message);
 }
 

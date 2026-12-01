@@ -49,7 +49,7 @@ public sealed class HtmlReportWriter : IReportWriter
             html.Append("<table><tr><th>Line</th><th>Command</th><th>Outcome</th><th>Duration</th></tr>");
             foreach (var outcome in testCase.Outcomes)
             {
-                html.Append("<tr><td>").Append(outcome.LineNumber).Append("</td><td>").Append(Encode(outcome.RawText)).Append("</td><td>").Append(outcome.Success ? "PASS" : "FAIL").Append("</td><td>").Append(outcome.Duration.TotalSeconds.ToString("0.000", CultureInfo.InvariantCulture)).Append("s</td></tr>");
+                html.Append("<tr><td>").Append(outcome.LineNumber).Append("</td><td>").Append(Encode(outcome.RawText)).Append("</td><td>").Append(outcome.Success ? "PASS" : "FAIL").Append("</td><td>").Append(outcome.Timing ?? (outcome.Duration.TotalSeconds.ToString("0.000", CultureInfo.InvariantCulture) + "s")).Append("</td></tr>");
                 if (outcome.Message is not null) html.Append("<tr><td colspan=\"4\"><pre>").Append(Encode(outcome.Message)).Append("</pre></td></tr>");
             }
             html.Append("</table>");

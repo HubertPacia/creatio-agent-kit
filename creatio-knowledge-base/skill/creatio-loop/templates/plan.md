@@ -12,13 +12,16 @@ share it. The read-only rule is a page business rule on `UsrShipment_FormPage`. 
 
 ## Artifacts
 
-| Kind | Name | Change | How |
-|---|---|---|---|
-| object | `UsrShipment` | new column `UsrLabel` (Text 250) | `objects.py column add` |
+| Kind | Name | Change | How | Rights |
+|---|---|---|---|---|
+| object | `UsrShipment` | new column `UsrLabel` (Text 250) | `objects.py column add` | inherits `UsrShipment` (existing object) |
 | C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `recipe("get", "HowToUseEntityEventListener")`, `push.py` compile |
 | unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | `code_style("get", "architecture")` 3.8 |
 | process | `UsrShipmentLabel_Process` | new | `proc.py` (`script set`, parameters) |
 | page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | by hand: no toolkit writes Freedom UI business rules yet (`report_gap missing` when the step runs) |
+
+`Rights` is filled for every new object: `inherits <Parent>` or `operations: <role>: read, add, edit, delete` (what the dev binds as
+`SysEntitySchemaOperationRight` data or the designer's default); each new object gets a `rights` row in the AC table.
 
 `How` is the kit tool or toolkit command that builds the artifact, or `by hand: <reason>` (no tool for X, tool Y does
 not support Z). The reason is decided here; when the step runs, the author records it with `report_gap`.
@@ -51,6 +54,12 @@ From `describe.py impact <workspace> UsrShipment UsrShipment_FormPage UsrShipmen
 | AC-04 | update that shipment's `UsrSeq` to 8 while not shipped | `UsrLabel` becomes `PARCEL-0008` | backend |
 | AC-05 | run `UsrShipmentLabel_Process` with the id of AC-03's row | output `Label` equals the row's label | process |
 | AC-06 | open the shipment page, set the status to Shipped, save | the label field is read-only | ui |
+| AC-07 | rights: a user without the role inserts a `UsrShipment`; a user with `UsrShipmentEditor` reads and inserts one | the first insert is refused, the second works | rights |
+| AC-08 | performance | `UsrShipmentLabel_Process` for one shipment within 500 ms on the test site | process case with `within` |
+
+The Tier column follows the class of the artifact (the table under "Acceptance criteria" in the loop skill); the author may raise
+a tier, never lower it. The `performance` action is its own row kind: `AC-nn | performance | <what> within <n> ms on the test site |
+process case with within`. The author freezes the table with `evidence.py freeze <task folder>` when the human approves the plan.
 
 ## Out of scope
 

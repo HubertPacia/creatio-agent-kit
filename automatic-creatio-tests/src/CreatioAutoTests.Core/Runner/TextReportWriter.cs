@@ -152,6 +152,11 @@ public sealed class TextReportWriter : IReportWriter
                 builder.AppendLine("        " + failure.RawText);
             }
 
+            foreach (var outcome in testCase.Outcomes.Where(o => o.ReportedDuration.HasValue))
+            {
+                builder.AppendLine("      " + outcome);
+            }
+
             foreach (var error in testCase.ConsoleErrors)
             {
                 builder.AppendLine("      console: " + error);

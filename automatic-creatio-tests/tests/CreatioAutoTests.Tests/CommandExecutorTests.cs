@@ -58,6 +58,50 @@ public sealed class CommandExecutorTests
         Assert.That(new RunResult { Cases = new[] { passed }, AnalysisScripts = new[] { analysisFailure } }.Success, Is.False);
     }
 
+    [TestCase(1, false)]
+    [TestCase(10000, true)]
+    public async Task A_performance_budget_checks_elapsed_call_time_and_reports_it(int budget, bool success)
+    {
+        var step = Step(typeof(DelayedTestCommand), 1);
+        step = step with { Command = step.Command with { BudgetMilliseconds = budget } };
+        var plan = ExecutionPlan.Valid("case", "case.act", new[] { step });
+
+        var result = await CreateExecutor().ExecuteAsync(plan, new FakeExecutionSession());
+        Assert.That(result.Success, Is.EqualTo(success));
+        Assert.That(result.Outcomes.Single().ReportedDuration!.Value.TotalMilliseconds, Is.GreaterThan(1));
+        if (!success)
+        {
+            Assert.That(result.FailureSummary, Does.Contain("performance budget of 1 ms"));
+        }
+
+        var text = TextReportWriter.Render(new RunResult { Cases = new[] { result } });
+        Assert.That(text, Does.Match(@"line 1: test \(took [\d.]+ ms\)"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Timings_include_unbudgeted_successes_and_failures_when_enabled(bool timings)
+    {
+        var plan = ExecutionPlan.Valid("case", "case.act",
+            new[] { Step(typeof(SucceedingTestCommand), 1), Step(typeof(FailedTestCommand), 2),
+                Step(typeof(BrokenTestCommand), 3) });
+        var result = await CreateExecutor().ExecuteAsync(plan, new FakeExecutionSession
+        {
+            Settings = new Configuration.RunSettings { Timings = timings, ContinueOnFailure = true }
+        });
+
+        Assert.That(result.Outcomes.Count(outcome => outcome.ReportedDuration.HasValue),
+            Is.EqualTo(timings ? 3 : 0));
+        Assert.That(TextReportWriter.Render(new RunResult { Cases = new[] { result } }).Contains("(took ",
+            StringComparison.Ordinal), Is.EqualTo(timings));
+    }
+
+    public sealed class DelayedTestCommand : ICommand
+    {
+        public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
+            Task.Delay(40, cancellationToken);
+    }
+
     private static async Task<TestCaseResult> Execute(bool continueOnFailure, params Type[] commandTypes)
     {
         var plan = ExecutionPlan.Valid("case", "case.act", commandTypes.Select((type, index) => Step(type, index + 1)).ToArray());

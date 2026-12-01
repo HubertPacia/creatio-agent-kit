@@ -25,6 +25,18 @@ PROOF = re.compile(
     re.IGNORECASE,
 )
 PROOF_NAMES = {"source": "read", "build": "run", "binaries": "read", "reflection": "read"}
+SCRIPT_TOOLS = {
+    "push.py": ("push_package",),
+    "push": ("push_package",),
+    "proc.py": ("run_process", "process_runs", "process_timers", "process_error"),
+    "objects.py": ("describe_package", "describe_schema", "describe_item", "schema_deps", "schema_impact"),
+    "objects": ("describe_package", "describe_schema", "describe_item", "schema_deps", "schema_impact"),
+    "pages.py": ("describe_schema", "describe_item", "page_audit"),
+    "classicui.py": ("describe_schema", "describe_item", "page_audit"),
+    "site.py": ("env_sql", "env_call"),
+}
+ATTACH = re.compile(r"^attach:[ \t]*(.*)$", re.MULTILINE)
+HARD = re.compile(r"^(never|always|must|refuses|fails)\b", re.IGNORECASE)
 
 
 def parse(path: Path = SOURCE) -> list[dict]:
@@ -36,7 +48,8 @@ def parse(path: Path = SOURCE) -> list[dict]:
     source = path.read_text(encoding="utf-8-sig")
     for block in re.finditer(r"(?:^|\n)([^\n]+(?:\n[^\n]+)*)", source):
         line_number = source.count("\n", 0, block.start(1)) + 1
-        text = " ".join(block[1].split())
+        override = ATTACH.search(block[1])
+        text = " ".join(ATTACH.sub("", block[1]).split())
         if block[1].startswith("## ") and "\n" not in block[1]:
             area = text[3:]
             unverified = area.startswith("Not verified")
@@ -60,11 +73,12 @@ def parse(path: Path = SOURCE) -> list[dict]:
                 raise ValueError(f"{path.name}:{line_number}: invalid fact paragraph")
             fact_id, statement, tail = entry.groups()
             detail, _, used_by = (tail or "").partition("used by:")
-            records.append(_record(fact_id, statement.rstrip(":"), detail.strip(), area, "verified", used_by, ids, path, line_number))
+            records.append(_record(fact_id, statement.rstrip(":"), detail.strip(), area, "verified", used_by, ids, path, line_number,
+                                   override[1] if override else None))
     return records
 
 
-def _record(fact_id, statement, detail, area, status, used_by, ids, path, line_number) -> dict:
+def _record(fact_id, statement, detail, area, status, used_by, ids, path, line_number, override: str | None = None) -> dict:
     if fact_id in ids:
         raise ValueError(f"{path.name}:{line_number}: duplicate fact {fact_id}")
     ids.add(fact_id)
@@ -80,16 +94,24 @@ def _record(fact_id, statement, detail, area, status, used_by, ids, path, line_n
     if deployments:
         scope["deployment"] = list(dict.fromkeys(deployments))
     methods = re.findall(r"[a-z]+", (proof["proof"] + proof["extra"]).lower()) if proof else []
+    uses = [item.strip().removesuffix(".") for item in re.split(r",(?![^()]*\))", used_by) if item.strip() not in ("", "-", "-.")]
+    if override is None:
+        scripts = [re.split(r"[\s(`]", use.lstrip("`"), maxsplit=1)[0] for use in uses]
+        attachments = [tool for script in scripts for tool in SCRIPT_TOOLS.get(script, ())]
+    else:
+        attachments = [tool.strip() for tool in override.split(",") if tool.strip()]
     return {
         "id": fact_id, "statement": statement, "detail": detail, "area": area,
         "scope": scope,
         "status": status,
         "proof": "+".join(dict.fromkeys(PROOF_NAMES.get(kind, kind) for kind in methods)),
         "card": cards[0] if cards else "",
-        "usedBy": [item.strip().removesuffix(".") for item in re.split(r",(?![^()]*\))", used_by) if item.strip() not in ("", "-", "-.")],
+        "usedBy": uses,
         "objects": sorted(OBJECTS[word] for word in words & OBJECTS.keys()),
         "kinds": sorted(KIND_NAMES[word] for word in words & KIND_NAMES.keys()),
         "invalidatedBy": [],
+        "attachTo": list(dict.fromkeys(attachments)),
+        "severity": "hard" if HARD.match(statement) else "note",
     }
 
 

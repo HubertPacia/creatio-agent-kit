@@ -9,6 +9,7 @@
 
 A GET of `conf/content/<Schema>.js` is a served file, not JSON: it goes with `Accept: */*` (the JSON accept gets a 406) and `0/`.
 `0/` is added on .NET Framework and dropped on .NET Core for odata/, ServiceModel/, rest/, DataService/, conf/.
+API paths always use `0/api/`.
 `--upload <path>` sends the file as multipart form data (part `file`, the file's name kept); with `--field <name>` it goes
 as base64 in that field of the JSON body instead (the body argument, if any, supplies the other fields).
 Exit 1 on a non-2xx answer; 2 on a usage error.

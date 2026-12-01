@@ -24,7 +24,7 @@ own and must contain nothing that identifies the project.
    this field exists) does not go in.
 3. **Evidence or nothing.** Every fact says how you saw it: `run` (you ran it and saw the result), `sql` (a query
    and what it returned, in generic names), `source` (which platform file or class), `docs` (which Academy page).
-   A guess is marked `unverified`. Write the platform version you saw it on (for example `8.3.2`) and the database
+   A guess is marked `unverified`. Write the platform version you saw it on (for example `8.x.y`) and the database
    (PostgreSQL / MS SQL).
 4. **English**, plain sentences, one idea per bullet. No praise, no apologies. Numbers in a table, not in prose.
 5. Sections in this order, every section present (write `nothing` if empty). Under this list write one line with

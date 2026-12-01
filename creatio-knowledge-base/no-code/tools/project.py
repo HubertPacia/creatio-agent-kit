@@ -115,6 +115,8 @@ def sync(project_file: Path, framework: Path | None = None, package: str | None 
                                         for k in ("url", "login", "password")):
         raise ValueError("project.json must contain environment.url, login and password")
     seen, typed = site_version(project), env.get("platformVersion")
+    if seen is None:
+        print("no site fingerprint: run env/fingerprint.py --project <project.json>", file=sys.stderr)
     if seen and typed and not (seen.startswith(typed) or typed.startswith(seen)):
         print(f"warning: project.json says platformVersion {typed}, the site's fingerprint says {seen}", file=sys.stderr)
     paths = project.get("paths")

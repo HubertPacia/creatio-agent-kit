@@ -6,6 +6,25 @@ Write one command per line. Blank lines and lines beginning with `#` are ignored
 
 Copy the `.act.exp` examples under `Cases/` and `ProcessCases/` to `.act` files to adapt them.
 
+## Performance budgets
+
+Append `within <n>ms` to a `start`, `insert`, `update`, `open`, or `click` command.
+
+```text
+start UsrOrder_Process within 5000ms
+insert UsrOrder as Order set UsrName=Sample within 800ms
+update UsrOrder $Order set UsrAmount=500 within 800ms
+open UsrOrderPage for $Order within 2000ms
+click SaveButton within 500ms
+```
+
+Use a non-negative whole number and attach `ms` directly to it. The budget measures elapsed time
+while the command runs. When the call completes beyond its budget, the step fails and the report
+includes `took <n> ms`. The clause does not cancel a slow call. Validation rejects the clause on
+other commands, including `use` and `check-result`. Quote assignment values that end with text
+such as `within 500ms`. Pass `--timings` to the CLI or set `"timings": true` in
+`Configuration/run.config.json` to show the elapsed time of every executed step.
+
 ## Commands
 
 | Command | Syntax | Target | Example |
@@ -447,6 +466,7 @@ delete UsrOrder $Order
   text (`error.message` and `error.innererror.message`, where a listener's message is) contains `<text>` (case-blind; `expect error` alone accepts any
   error). A saved write fails the step (`expected an error ... but the record was saved: <id>`, and cleanup deletes it); another text fails naming both.
   A refused `insert` binds no alias. `delete <object> $alias|<guid> expect error "<text>"` and `delete-record ... expect error` pass when the DELETE is refused (a record another one still references: the foreign key says no); a delete that went through fails `... but the record was deleted: <id>`, and a refused delete leaves the alias on the cleanup list and does not count as its delete for `# writes`. `Cases/s45-expect-error.act` is one.
+- **The rights tier.** A case that proves an object's operation rights switches users inside one script: `use <user without the role>`, `insert ... expect error "<the platform's denial text>"`, then `use <user with the role>`, an `insert` that succeeds, `check-record` and the cleanup. `cases_from_package` drafts `rights-<Object>.act` for an object a `SysEntitySchemaOperationRight` binding names; the users (`UsrTest_NoRole`, `UsrTest_Role`) and their passwords are made by the tester, never written into a case.
 - **Cleanup.** Every record a case inserts is deleted when the case ends, newest first - passed,
   failed or stopped early - unless the `insert` line says `keep`. `delete` and `delete-record`
   take a record off that list. A record the cleanup cannot delete fails the case as a run error naming

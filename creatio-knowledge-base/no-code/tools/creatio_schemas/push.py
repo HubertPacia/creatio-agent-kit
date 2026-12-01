@@ -15,7 +15,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +23,15 @@ from .clio import Clio
 from .environment import pin_note, pinned_version
 from .files import read_text, write_text
 from .schema import Descriptor
+from .transport import open_transport
+
+
+def utc_literal(value: str | datetime) -> str:
+    """Format a site timestamp as an OData UTC datetime literal."""
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _schemas(package: Path, manager: str):
@@ -332,7 +341,7 @@ def _depends_on(text: str) -> set[str]:
     return {"package:" + d["Name"] for d in json.loads(text.lstrip("\ufeff"))["Descriptor"].get("DependsOn") or []}
 
 
-def fill_dependencies(package: Path, rows_of, add=(), dry_run: bool = False) -> tuple[list[str], bool]:
+def fill_dependencies(package: Path, rows_of, add=(), dry_run: bool = False, *, transport=None) -> tuple[list[str], bool]:
     """`push.py deps`: the DependsOn entries with an empty UId or PackageVersion, and the `add` names not listed yet, get
     `{UId, PackageVersion, Name}` from SysPackage of the site (`rows_of(sql)` runs a select). (answer lines, all found)."""
     path = package / "descriptor.json"
@@ -345,7 +354,12 @@ def fill_dependencies(package: Path, rows_of, add=(), dry_run: bool = False) -> 
     site = {}
     if names:
         quoted = ", ".join("'" + n.replace("'", "''") + "'" for n in dict.fromkeys(names))
-        site = {str(r["Name"]): r for r in rows_of(f'select "Name", "UId", "Version" from "SysPackage" where "Name" in ({quoted})')}
+        if transport is not None and transport.name == "direct":
+            literals = ["'" + n.replace("'", "''") + "'" for n in dict.fromkeys(names)]
+            rows = transport.packages(" or ".join(f"Name eq {value}" for value in literals))
+        else:
+            rows = rows_of(f'select "Name", "UId", "Version" from "SysPackage" where "Name" in ({quoted})')
+        site = {str(r["Name"]): r for r in rows}
     lines, found = [], True
     for n in dict.fromkeys([e["Name"] for e in entries] + list(add)):
         row = site.get(n)
@@ -597,8 +611,32 @@ BUILD_RESULT_OK = re.compile(r"\(build result [02]\)")
 # in UTC); the client sites of D55 wrote the ODataEntities row only. Either row after the start ends the build.
 COMPILE_LAST_SQL = 'select coalesce(max("CreatedOn")::text, \'\') "at" from "CompilationHistory"'
 COMPILE_HISTORY_SQL = ('select "ProjectName" "project", "CreatedOn"::text "at", "Result" "ok" from "CompilationHistory" '
-                       "where \"CreatedOn\" > '{after}' order by \"CreatedOn\"")
+                       "where \"CreatedOn\" > {after} order by \"CreatedOn\"")
 COMPILE_END = "Terrasoft.Configuration.ODataEntities.csproj"
+# a compile whose answer was lost: the rows the site wrote since the call began, by the site's own clock (CreatedOn is UTC)
+SINCE_SQL = "(now() at time zone 'utc') - interval '{s} seconds'"
+UNKNOWN = "state unknown: check the site before pushing again"
+
+
+def reconcile_push(package: Path, rows_of) -> str:
+    """`succeeded` when every schema folder's metadata.json and body have their md5 on the site (as `verify` reads it back),
+    else `unknown`: a push whose answer was lost is decided by what the site holds, never by a second push-pkg."""
+    from .records import quote
+    from .verify import SITE_SQL, _body_file, _compare
+    from .workspace import Package
+    folders = sorted(d for d in package.glob("Schemas/*") if (d / "descriptor.json").is_file())
+    try:
+        site = {r["name"]: r for r in rows_of(SITE_SQL.format(package=quote(Package(package).name)))} if folders else {}
+    except (RuntimeError, OSError):
+        return "unknown"
+    for d in folders:
+        row, body = site.get(d.name), _body_file(d, d.name)
+        if row is None or not row.get("meta"):
+            return "unknown"
+        parts = [(row["meta"], d / "metadata.json")] + ([(row["content"], body)] if body is not None and row.get("content") else [])
+        if any(not p.is_file() or _compare(str(h), p.read_bytes()) not in (None, "line endings") for h, p in parts):
+            return "unknown"
+    return "succeeded" if folders else "unknown"
 
 
 def resolve_task(task: Path | str | None, tasks: Path | str | None = None, project: Path | str | None = None) -> Path | None:
@@ -658,7 +696,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
           force: bool = False, baseline: Path | None = None, skip_drift: bool = False,
           skip_foreign_files: bool = False, skip_sql_dates: bool = False,
           skip_compile_package: bool = False, bin_dir: Path | None = None, allow_removed: list[str] | None = None,
-          skip_stale_bin: bool = False, build: bool = False, keep_site: list[str] | None = None) -> int:
+          skip_stale_bin: bool = False, build: bool = False, keep_site: list[str] | None = None, transport: str | None = None) -> int:
     package = Path(package).resolve()
     allowed = sorted({s.strip() for s in allow_removed or [] if s.strip()})
     try:
@@ -669,8 +707,17 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         log("push FAILED at package")
         return 1
     start = time.monotonic()
-    version = clio.version()
+    try:
+        via = open_transport(clio, transport, project, detail)
+    except (OSError, ValueError) as exc:
+        log(f"transport: FAILED {exc}")
+        log("push FAILED at transport")
+        return 1
+    version = via.info()["clio"]
+    direct = via.name == "direct"
     log(f"clio: {version}")
+    if via.name != "clio":
+        log(f"transport: {via.name} (push-pkg, compile-package and free SQL through clio)")
     if note := pin_note(version, pinned_version(project)):
         log(note)
     statements = [f'update "{table}" set "IsChanged"=false' for table in ISCHANGED_TABLES]
@@ -678,12 +725,13 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     commit, changed, compilation_log = None, None, ""
     built_bin = None  # the site version's binaries --build used: the script compile check takes them too
 
-    def command(args, cwd=None):
-        if dry_run:
-            log("  " + subprocess.list2cmdline(["clio", *args]))
-            return ""
+    def command(args):  # a dry run prints the clio command each step would send
+        log("  " + subprocess.list2cmdline(["clio", *args]))
+        return ""
+
+    def waiting(call, *args):
         with ThreadPoolExecutor(1) as pool:  # a heartbeat: a push-pkg of a big package runs for minutes and printed nothing
-            future, began = pool.submit(clio.run, args, cwd=cwd), time.monotonic()
+            future, began = pool.submit(call, *args), time.monotonic()
             while True:
                 try:
                     return future.result(timeout=HEARTBEAT_S)
@@ -728,7 +776,8 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             raise RuntimeError("package descriptor has no valid UId") from exc
         query = DRIFT_SQL.format(uid=uid, commit=commit)
         try:
-            rows = clio.execute_sql_rows(query)
+            candidates = via.schemas(uid, where=f"ModifiedOn gt {utc_literal(commit)}") if direct else None
+            rows = via.sql(query) if candidates is None or candidates else []
         except RuntimeError as exc:
             if NO_RESULT not in str(exc):
                 raise
@@ -764,7 +813,11 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             return "dry run"
         head, site, note = _head_schemas(package), None, ""
         try:
-            site = {str(r["Schema"]): str(r.get("UId") or "") for r in clio.execute_sql_rows(SITE_SCHEMAS_SQL.format(uid=uuid.UUID(descriptor["UId"])))}
+            uid = str(uuid.UUID(descriptor["UId"]))
+            if direct:
+                site = {str(r["Name"]): str(r.get("UId") or "") for r in via.schemas(uid)}
+            else:
+                site = {str(r["Schema"]): str(r.get("UId") or "") for r in via.sql(SITE_SCHEMAS_SQL.format(uid=uid))}
         except (RuntimeError, KeyError, ValueError, TypeError) as exc:  # no site answer: HEAD alone decides
             detail(f"  site schemas: {exc}")
             note = " (site not checked)"
@@ -773,10 +826,10 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         if still:
             raise RuntimeError("--allow-removed names a schema still in the package folder: " + ", ".join(still))
         for schema in allowed:  # the merge's check: a NO ACTION key to the removed row rolls the whole install back
-            managers = [str(r["ManagerName"]) for r in clio.execute_sql_rows(SITE_MANAGER_SQL.format(
+            managers = [str(r["ManagerName"]) for r in via.sql(SITE_MANAGER_SQL.format(
                 uid=uuid.UUID(descriptor["UId"]), schema=schema.replace("'", "''")))]
             from .describe.merge import references
-            reader = SimpleNamespace(sql=clio.execute_sql_rows)  # references() reads through env.sql
+            reader = SimpleNamespace(sql=via.sql)  # references() reads through env.sql
             refs = [r for m in managers for r in references(reader, schema, [pkg_name], m)]
             if refs:
                 raise RuntimeError(f"{schema} is still referenced: " + "; ".join(
@@ -800,7 +853,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         if dry_run:
             log(f'  select <key and bound columns> from "<object>" where <binding keys> -e {env}  (each Data/<Name>)')
             return "dry run"
-        lines, notes = binding_overwrites(package, clio.execute_sql_rows)
+        lines, notes = binding_overwrites(package, via.sql)
         # The install writes only the force-update columns of a row that exists (verified on the test site, S33-T01).
         forced = [line for line in lines if line.endswith("(force update)")]
         kept = [line for line in lines if not line.endswith("(force update)")]
@@ -892,10 +945,11 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
                 for statement in statements:
                     if dry_run:
                         command(["execute-sql-script", statement, "-e", env])
-                    else:
-                        clio.execute_sql(statement)
+                    elif not (m := via.sql(statement, write=True)).ok:
+                        raise RuntimeError(m.output)
                 break
             except (RuntimeError, OSError) as exc:
+                # the one retry of a write whose answer was lost: clearing IsChanged is idempotent, the same statements again are safe
                 if attempt == 2 or not re.search(r"timeout|timed out", str(exc), re.I):
                     raise
                 log(f"  clear IsChanged: web timeout, retry in {CLEAR_RETRY_S} s")
@@ -903,14 +957,26 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         return "dry run" if dry_run else "ok (" + ", ".join(ISCHANGED_TABLES) + ", SysLocalizableValue of the package's schemas)"
 
     def install():
-        command(["push-pkg", pkg_name, "-e", env], cwd=package.parent)
-        return "dry run" if dry_run else "ok"
+        if dry_run:
+            command(["push-pkg", pkg_name, "-e", env])
+            return "dry run"
+        m = waiting(via.push_package, package, pkg_name)
+        if m.ok:
+            return "ok"
+        if m.state != "unknown":
+            raise RuntimeError(m.output)
+        detail(f"  {m.output}")
+        log(f"push-pkg: unknown (timeout after {m.ms // 1000} s) - reconciling...")
+        if reconcile_push(package, via.sql) == "succeeded":
+            return f"ok (reconciled: the site holds every schema's hashes; operation {m.operation_id})"
+        raise RuntimeError(f"{UNKNOWN} (operation {m.operation_id})")
 
     def compilation():
         nonlocal compilation_log
-        compilation_log = command(["last-compilation-log", "-e", env])
         if dry_run:
+            command(["last-compilation-log", "-e", env])
             return "dry run"
+        compilation_log = waiting(via.compilation_log)
         summaries = [line for line in compilation_log.splitlines() if "Finished building project:" in line]
         if not summaries:
             raise RuntimeError("compilation summary not found")
@@ -941,47 +1007,68 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             return "skipped"
         if not assembly:
             return "not needed"
+        if dry_run:
+            command(["compile-package", pkg_name, "-e", env, "--wait"])
+            return "dry run"
         began = time.monotonic()
         while True:
-            try:
-                output = command(["compile-package", pkg_name, "-e", env, "--wait"])
+            m = waiting(via.compile_package, pkg_name)
+            if m.ok:
                 break
-            except RuntimeError as exc:
-                text, waited = str(exc), int(time.monotonic() - began)
-                if re.search(r"Option 'wait' is unknown", text):
-                    return compile_and_poll()
-                if COMPILER_BUSY.search(text) and waited < COMPILE_WAIT_S:
-                    log(f"  ... another compilation is in progress: retry in {COMPILE_POLL_S} s ({waited} s waited)")
-                    time.sleep(COMPILE_POLL_S)
-                    continue
-                if BUILD_RESULT_OK.search(text) and not re.search(r"\bCS\d{4}\b", text):  # clio prints `(CS0103) in <file>: ...`
-                    detail(f"  {text.strip()}")
-                    return "ok (clio said failed, but the build result is BuildResultType Success/NoChanges and no error line)"
-                raise
-        if output.strip():
-            log(f"  {output.strip().splitlines()[-1]}")
-        return "dry run" if dry_run else "ok"
+            text, waited = m.output, int(time.monotonic() - began)
+            if re.search(r"Option 'wait' is unknown", text):
+                return compile_and_poll()
+            if m.safe_to_retry and COMPILER_BUSY.search(text) and waited < COMPILE_WAIT_S:  # an explicit refusal: nothing was started
+                log(f"  ... another compilation is in progress: retry in {COMPILE_POLL_S} s ({waited} s waited)")
+                time.sleep(COMPILE_POLL_S)
+                continue
+            if BUILD_RESULT_OK.search(text) and not re.search(r"\bCS\d{4}\b", text):  # clio prints `(CS0103) in <file>: ...`
+                detail(f"  {text.strip()}")
+                return "ok (clio said failed, but the build result is BuildResultType Success/NoChanges and no error line)"
+            if m.state == "unknown":  # the build may run on: its CompilationHistory rows decide, not a second compile-package
+                detail(f"  {text.strip()}")
+                log(f"compile-package: unknown (timeout after {m.ms // 1000} s) - reconciling...")
+                try:
+                    seconds = m.ms // 1000 + 60
+                    since = utc_literal(datetime.now(timezone.utc) - timedelta(seconds=seconds)) if direct else SINCE_SQL.format(s=seconds)
+                    return history(since, f"reconciled, operation {m.operation_id}")
+                except TimeoutError:
+                    raise RuntimeError(f"{UNKNOWN} (operation {m.operation_id})") from None
+            raise RuntimeError(text)
+        if m.output.strip():
+            log(f"  {m.output.strip().splitlines()[-1]}")
+        return "ok"
 
     def compile_and_poll():
         """compile-package without --wait, then CompilationHistory polled until the package's row, or the ODataEntities row
         that follows a package build, is written after the start."""
-        before = next((str(r.get("at") or "") for r in clio.execute_sql_rows(COMPILE_LAST_SQL)), "") or "1970-01-01"
-        output = command(["compile-package", pkg_name, "-e", env])
-        if output.strip():
-            log(f"  {output.strip().splitlines()[-1]}")
+        rows = via.compilation_history(top=1) if direct else via.sql(COMPILE_LAST_SQL)
+        before = next((str(r.get("at") or "") for r in rows), "") or "1970-01-01"
+        m = waiting(via.compile_package, pkg_name, False)
+        if m.state not in ("succeeded", "unknown"):  # an answer lost here is what the polling decides anyway
+            raise RuntimeError(m.output)
+        if m.output.strip():
+            log(f"  {m.output.strip().splitlines()[-1]}")
+        try:
+            return history(utc_literal(before) if direct else f"'{before}'", f"clio {version}: no --wait")
+        except TimeoutError as exc:
+            raise RuntimeError(str(exc)) from None
+
+    def history(after: str, how: str) -> str:
+        """Poll CompilationHistory for rows after `after` (SQL) until the package's row or the ODataEntities row; TimeoutError when none comes."""
         began, project = time.monotonic(), f"{pkg_name}.csproj"
         while True:
-            rows = clio.execute_sql_rows(COMPILE_HISTORY_SQL.format(after=before))
+            rows = via.compilation_history(after) if direct else via.sql(COMPILE_HISTORY_SQL.format(after=after))
             waited = int(time.monotonic() - began)
             ended = [r for r in rows if str(r.get("project")) in (project, COMPILE_END)]
             if ended:
                 bad = [str(r.get("project")) for r in rows if str(r.get("ok")).lower() not in ("true", "1")]
                 if bad:
-                    raise RuntimeError(f"CompilationHistory: {', '.join(bad)} failed (clio {version}: no --wait, polled {waited} s)")
+                    raise RuntimeError(f"CompilationHistory: {', '.join(bad)} failed ({how}, polled {waited} s)")
                 row = next((r for r in ended if str(r.get("project")) == project), None)
-                return f"ok (clio {version}: no --wait, polled {waited} s" + ("" if row else f"; no {project} row, {COMPILE_END} ok") + ")"
+                return f"ok ({how}, polled {waited} s" + ("" if row else f"; no {project} row, {COMPILE_END} ok") + ")"
             if waited >= COMPILE_WAIT_S:
-                raise RuntimeError(f"no new CompilationHistory row for {project} or {COMPILE_END} in {waited} s (clio {version}: no --wait)")
+                raise TimeoutError(f"no new CompilationHistory row for {project} or {COMPILE_END} in {waited} s ({how})")
             time.sleep(COMPILE_POLL_S)
 
     def check_baseline():
@@ -1016,7 +1103,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             log(f'  select "Source" from "SysSchemaSource" where "Name" in (<{len(names)} process>.cs) -e {env}; csc each')
             return "dry run"
         uid = str(uuid.UUID(descriptor["UId"]))
-        rows = clio.execute_sql_rows(SOURCES_SQL.format(uid=uid, names=", ".join(f"'{n}.cs'" for n in names)))
+        rows = via.sql(SOURCES_SQL.format(uid=uid, names=", ".join(f"'{n}.cs'" for n in names)))
         by_name = {r["Name"]: r for r in rows}
         extra = sorted((package / "Files" / "cs").rglob("*.cs")) if (package / "Files" / "cs").is_dir() else []
         bad, unchecked = [], []
@@ -1090,7 +1177,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         try:
             skipped = _run_probes(package, env, dry_run, log)
             if not dry_run:
-                caption_probe(package, descriptor.get("UId"), clio.execute_sql_rows, log)
+                caption_probe(package, descriptor.get("UId"), via.sql, log)
         except RuntimeError as exc:
             log(f"probes: FAILED {str(exc)[:200]}")
             log("push FAILED at probes")

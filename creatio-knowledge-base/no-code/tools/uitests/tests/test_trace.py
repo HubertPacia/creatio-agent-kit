@@ -70,7 +70,26 @@ def test_clean_task_exits_zero() -> None:
         assert code == 0 and out.strip() == "AC-01 | artifacts: 1 | cases: 1 (backend 1) | evidence: ok", (code, out)
 
 
+def test_requirements_and_nfr_compile() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        task, project = build(tmp)
+        (task / "REQUIREMENTS.md").write_text("REQ-01: label built (AC-01)"+chr(10)+"REQ-02: nothing proves it"+chr(10)+"REQ-03: ghost (AC-77)"+chr(10), encoding="utf-8")
+        code, out = run(str(task), "--project", str(project))
+        assert "orphan - requirements with no criterion: REQ-02" in out, out
+        assert "orphan - requirements naming an unknown criterion: REQ-03" in out, out
+        (task / "NFR.md").write_text(chr(10).join(["# NFR", "performance.request_p95_ms: 500", "security.roles: Supervisor, UsrManager",
+                                                   "audit.required_events: Insert, Update", "availability.retry_policy: three tries"]), encoding="utf-8")
+        code, out = run(str(task), "--compile")
+        rows = out.strip().splitlines()
+        assert code == 1 and len(rows) == 5, (code, out)  # one performance, two roles, one audit, one undecided
+        assert "| performance | the request within 500 ms on the test site | process case with within |" in rows[0], rows
+        assert rows[1].endswith("| rights |") and rows[3].endswith("| backend |") and rows[4].endswith("| undecided |"), rows
+        (task / "NFR.md").write_text("performance.request_p95_ms: 500" + chr(10), encoding="utf-8")
+        assert run(str(task), "--compile")[0] == 0
+
+
 if __name__ == "__main__":
+    test_requirements_and_nfr_compile()
     test_rows_and_orphans()
     test_clean_task_exits_zero()
     print("test_trace: ok")

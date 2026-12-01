@@ -5,7 +5,7 @@
 
 `server.py` wraps every tool at its registration point and appends `{"ts", "tool", "args", "chars", "ms", "truncated"}` to
 `.stats/<date>.jsonl` next to it. `args` holds the argument NAMES and the length of each value, never a value (a path, a query or a
-password must not land in a log). `truncated` is true when the answer ends in a `... N more` tail. Off with `CREATIO_KB_STATS=0`.
+password must not land in a log). `truncated` is true when the answer ends in a `... N more`, `showing N of M` or `details:` tail. Off with `CREATIO_KB_STATS=0`.
 
 The gaps (`report_gap`): one line per thing an agent did outside the tools, `{"ts", "kind", "need", "instead", "script", "task"}` in
 `<kit>/dev/gaps/gaps.jsonl`, the script it wrote copied under `dev/gaps/scripts/` (`CREATIO_KB_GAPS_DIR` moves the folder). The
@@ -32,7 +32,7 @@ def stats_folder() -> Path:
     return Path(os.environ.get("CREATIO_KB_STATS_DIR") or Path(__file__).resolve().parent / ".stats")
 
 
-TAIL_RE = re.compile(r"^\.\.\. \d+ more", re.M)
+TAIL_RE = re.compile(r"^(\.\.\. \d+ more|showing \d+ of \d+|details: )", re.M)
 
 
 def enabled() -> bool:

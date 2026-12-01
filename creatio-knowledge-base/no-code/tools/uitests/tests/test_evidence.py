@@ -58,7 +58,60 @@ def test_missing_artifact_exits_1() -> None:
         assert crit["AC-02"]["artifact"] is None and crit["AC-01"]["artifact"]
 
 
+PLAN = """# 001 Plan
+
+## Acceptance criteria
+
+| AC | Action | Expected result | Tier |
+|---|---|---|---|
+| AC-01 | push | column exists | probe |
+| AC-02 | build | label | unit |
+"""
+
+
+def cmd(*args: str) -> tuple[int, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = main(list(args))
+    return code, (out.getvalue() + err.getvalue()).strip()
+
+
+def test_lock_refuses_a_changed_row() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        t = task(tmp, True)
+        (t / "plan.md").write_text(PLAN, encoding="utf-8")
+        (t / "schemas.json").write_text('{"task": "001"}', encoding="utf-8")
+        assert cmd("freeze", str(t))[0] == 0
+        assert "acceptance" in json.loads((t / "schemas.json").read_text(encoding="utf-8"))
+        assert cmd("check-lock", str(t)) == (0, "lock: ok")
+        (t / "plan.md").write_text(PLAN.replace("label", "other label"), encoding="utf-8")
+        code, msg = cmd("check-lock", str(t))
+        assert code == 1 and msg.startswith("acceptance criteria changed since the plan was frozen"), (code, msg)
+        code, msg = run(t)  # the manifest refuses too and writes nothing
+        assert code == 1 and not (t / "evidence" / "manifest.json").exists(), (code, msg)
+        (t / "plan.md").write_text(PLAN + "\nprose after the table\n", encoding="utf-8")  # only the rows are hashed
+        assert cmd("check-lock", str(t))[0] == 0
+
+
+def test_manifest_hashes_and_package_check() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        t = task(tmp, True)
+        pkg = Path(tmp) / "pkg"
+        pkg.mkdir()
+        (pkg / "a.txt").write_bytes(b"one")
+        assert cmd("manifest", str(t), "--report", "success-report.md", "--package", str(pkg))[0] == 0
+        man = json.loads((t / "evidence" / "manifest.json").read_text(encoding="utf-8"))
+        assert len(man["packageHash"]) == 64 and man["treeHash"]  # tree is - or a git tree hash
+        assert cmd("check-package", str(t), "--package", str(pkg))[0] == 0
+        (pkg / "a.txt").write_bytes(b"two")
+        assert cmd("check-package", str(t), "--package", str(pkg))[0] == 1
+        assert cmd("manifest", str(t), "--report", "success-report.md")[0] == 0
+        assert json.loads((t / "evidence" / "manifest.json").read_text(encoding="utf-8"))["packageHash"] == "-"
+
+
 if __name__ == "__main__":
+    test_lock_refuses_a_changed_row()
+    test_manifest_hashes_and_package_check()
     test_manifest_with_hashes()
     test_missing_artifact_exits_1()
     print("test_evidence: ok")

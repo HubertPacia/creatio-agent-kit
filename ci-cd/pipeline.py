@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The CI/CD pipeline of a Creatio package repository, one stage per subcommand. Standard library and clio only.
 
-    python pipeline.py check   <packages dir> [--package A,B] [--cyrillic] [--base <git ref>]
+    python pipeline.py check   <packages dir> [--package A,B] [--cyrillic] [--base <git ref>] [--architecture <file>]
                                         the package rules, no site needed; --base also refuses a data binding or SQL
                                         script changed since <ref> whose descriptor ModifiedOnUtc did not change
     python pipeline.py build   <packages dir> --out Build [--package A,B]       clio compress -> Build/<pkg>.gz + Build/Pkg.zip
@@ -394,6 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "check":
             s.add_argument("--cyrillic", action="store_true", help="also refuse Cyrillic outside comments in .js schemas")
             s.add_argument("--base", help="a git ref (origin/main): a binding or SQL script changed since it must carry a new descriptor date")
+            s.add_argument("--architecture", help="architecture.json for the layer gate across the packages folder")
         if name == "build":
             s.add_argument("--out", default="Build")
         if name in ("deploy", "backup", "verify"):
@@ -421,6 +422,13 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"{a.stage}: give the packages folder" + (", --artifact" if a.stage == "deploy" else "") + " or --package A,B")
     if a.stage == "check":
         errors = check(packages, a.cyrillic) + (changed_without_date(packages, a.base) if a.base else [])
+        if a.architecture:
+            sys.path.insert(0, str(UNIT_PY.parent.parent))
+            try:
+                from creatio_schemas.describe.architecture import arch_problems
+            finally:
+                sys.path.pop(0)
+            errors.extend(arch_problems(Path(a.packages).resolve(), a.architecture))
         print("\n".join(errors) if errors else "package rules: ok")
         return 1 if errors else 0
     if a.stage == "build":

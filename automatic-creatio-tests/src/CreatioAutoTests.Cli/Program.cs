@@ -68,6 +68,11 @@ public static class Program
                 provider.GetRequiredService<RunSettings>().Trace = true;
             }
 
+            if (args.Contains("--timings"))
+            {
+                provider.GetRequiredService<RunSettings>().Timings = true;
+            }
+
             if (listingSchemas)
             {
                 return await ListSchemasAsync(provider, args).ConfigureAwait(false);
@@ -398,6 +403,7 @@ public static class Program
         Console.WriteLine("  --static <n>=<v>   a static value for this run (repeatable), e.g. --static ShipmentId=<id>; wins over static.values.json");
         Console.WriteLine("  --trace            record a Playwright trace per case: Reports/traces/<case>-<user>.zip (playwright show-trace)");
         Console.WriteLine("  --verbose          debug level logging");
+        Console.WriteLine("  --timings          include the duration of every executed step in the report");
         Console.WriteLine("  --help, -h         this text");
         Console.WriteLine();
         Console.WriteLine("Exit codes: 0 success, 1 test failures, 2 the run could not start.");

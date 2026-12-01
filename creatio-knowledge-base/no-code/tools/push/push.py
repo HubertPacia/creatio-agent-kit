@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas import Clio  # noqa: E402
 from creatio_schemas.cli import resolve_package  # noqa: E402
 from creatio_schemas.push import details_path, fill_dependencies, push, resolve_task  # noqa: E402
+from creatio_schemas.transport import open_transport  # noqa: E402
 
 
 def verify_main(argv: list[str]) -> int:
@@ -88,10 +89,13 @@ def deps_main(argv: list[str]) -> int:
     p.add_argument("--add", default="", help="package name(s) to add to DependsOn, comma separated")
     p.add_argument("--project", type=Path)
     p.add_argument("--dry-run", action="store_true", help="print the entries, write nothing")
+    p.add_argument("--transport", choices=("clio", "direct"), help="site adapter (default: project's transport, else clio)")
     args = p.parse_args(argv)
     try:
-        lines, found = fill_dependencies(resolve_package(args.package, args.project), Clio(args.env).execute_sql_rows,
-                                         [n.strip() for n in args.add.split(",") if n.strip()], args.dry_run)
+        clio = Clio(args.env)
+        via = open_transport(clio, args.transport, args.project)
+        lines, found = fill_dependencies(resolve_package(args.package, args.project), clio.execute_sql_rows,
+                                         [n.strip() for n in args.add.split(",") if n.strip()], args.dry_run, transport=via)
     except (FileNotFoundError, KeyError, ValueError, RuntimeError, OSError) as e:
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2
@@ -162,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--build", action="store_true", help="before the stale-bin step build Files/Bin/<Pkg>.dll (dotnet build, Release, "
                    "net472) against the site version's binaries: --bin, else paths.platformBin of --project; the bin's "
                    "Terrasoft.Core.dll version must match the project's environment.platformVersion")
+    p.add_argument("--transport", choices=("clio", "direct"), help="the site adapter (S57); default: --project's environment.transport, else clio")
     args = p.parse_args(argv)
 
     try:
@@ -172,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
                     project=args.project, tasks=args.tasks, task=task, force=args.force, baseline=args.baseline,
                     skip_drift=args.skip_drift, skip_foreign_files=args.skip_foreign_files,
                     skip_sql_dates=args.skip_sql_dates, skip_compile_package=args.skip_compile_package, bin_dir=args.bin,
-                    allow_removed=args.allow_removed.split(","), keep_site=args.keep_site.split(","), skip_stale_bin=args.skip_stale_bin, build=args.build)
+                    allow_removed=args.allow_removed.split(","), keep_site=args.keep_site.split(","), skip_stale_bin=args.skip_stale_bin, build=args.build, transport=args.transport)
     except (FileNotFoundError, KeyError, ValueError, RuntimeError) as e:
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2

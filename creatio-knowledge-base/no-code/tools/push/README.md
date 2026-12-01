@@ -4,7 +4,7 @@ description: Push a Creatio package to an environment in one command - clear IsC
 
 # Push command
 
-Push a package to an environment with drift, task ownership and compilation checks. Pure Python standard library.
+Push a package to an environment with drift, task ownership and compilation checks. Pure Python standard library. Certified kinds: see [GENERATORS.md](../../GENERATORS.md).
 
 | File | What it does |
 | --- | --- |
@@ -258,6 +258,30 @@ dependency): its strings are checked in `SysLocalizableValue`.
 
 A drift line names the site's date and author, `IsChanged`, and - when the folder's descriptor is dated - which side is newer and by how long:
 `UsrOrderPage (changed on the site 2026-11-26 10:12 by Supervisor, IsChanged; site newer by 2 d 3 h, working copy 2026-11-24 07:00)`.
+
+## Transport (S57-T01)
+
+The steps talk to the site through `creatio_schemas/transport.py`: a `Transport` protocol (`info`, `push_package`,
+`compile_package`, `compilation_log`, `pull_package`, `sql`, `call`, `run_process`, `restart`, `manage_user`, `update_page`)
+with two adapters. `clio` (the default) sends the clio commands the push always sent; `direct` does services and processes over
+HTTP (`Environment`) and hands every other operation to clio until S57-T03 switches it. The adapter is `--transport clio|direct`,
+else project.json `environment.transport`, else `clio`; a non-clio adapter adds the line `transport: direct (...)` after `clio:`.
+
+A write answers a `Mutation` (`operation_id`, the kit's own uuid per call; `state`; `safe_to_retry`; `ms`; `output`):
+
+| State | Meaning | What the push does |
+|---|---|---|
+| `succeeded` | the site said done | the next step |
+| `failed` | the site or clio said not done | stops with clio's text |
+| `not_started` | clio did not run, or an explicit refusal before any write (`safe_to_retry`: the busy compiler of P-9.9, an unknown option) | the busy compiler is retried every 15 s; anything else stops |
+| `unknown` | the answer did not arrive (a timeout, a dropped connection): the write may have happened | reconciles; never sends the call again |
+
+`push-pkg: unknown (timeout after N s) - reconciling...` reads the package's schemas back as `verify` does: every folder's
+`metadata.json` and body md5 on the site is `push-pkg: ok (reconciled: ...)`, anything else stops with `state unknown: check the
+site before pushing again (operation <id>)` - no second `push-pkg`. A `compile-package` whose answer was lost polls
+`CompilationHistory` for the rows the site wrote since the call began (by the site's clock), as the no-`--wait` path does; no
+row in 600 s is the same `state unknown` stop. A SQL write has no reconcile of its own: the one retry is the `IsChanged` clear,
+which is idempotent. Every transport call adds one line to the `details:` file: `  transport <operation id> <operation> <state> <ms> ms`.
 
 ## Traps
 

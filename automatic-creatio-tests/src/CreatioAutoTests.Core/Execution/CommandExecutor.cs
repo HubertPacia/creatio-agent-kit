@@ -154,6 +154,18 @@ public sealed class CommandExecutor
         CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
+        var budget = step.Command.BudgetMilliseconds;
+        var showTiming = budget.HasValue || session.Settings.Timings;
+        long? callStarted = null;
+        TimeSpan? callDuration = null;
+
+        CommandOutcome Outcome(bool success, string? message) =>
+            new(step, success, message, stopwatch.Elapsed)
+            {
+                ReportedDuration = showTiming
+                    ? callDuration ?? (callStarted is long started ? Stopwatch.GetElapsedTime(started) : stopwatch.Elapsed)
+                    : null
+            };
 
         try
         {
@@ -180,7 +192,17 @@ public sealed class CommandExecutor
 
             _logger.LogDebug("line {Line}: {Text}", step.Command.LineNumber, step.Command.RawText);
 
+            if (showTiming)
+            {
+                callStarted = Stopwatch.GetTimestamp();
+            }
+
             await command.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+
+            if (callStarted is long started)
+            {
+                callDuration = Stopwatch.GetElapsedTime(started);
+            }
 
             TrackTab(step, session);
             if (ChangingKeywords.Contains(step.Registration.Keyword))
@@ -188,20 +210,27 @@ public sealed class CommandExecutor
                 session.MarkChange();
             }
 
+            if (budget is int milliseconds && callDuration > TimeSpan.FromMilliseconds(milliseconds))
+            {
+                throw new CommandFailedException("Exceeded the performance budget of " + milliseconds + " ms.");
+            }
+
             stopwatch.Stop();
-            return new CommandOutcome(step, true, null, stopwatch.Elapsed);
+            return Outcome(true, null);
         }
         catch (CommandFailedException ex)
         {
             stopwatch.Stop();
+            var outcome = Outcome(false, ex.Message);
             _logger.LogWarning("line {Line} failed: {Message}", step.Command.LineNumber, ex.Message);
-            return new CommandOutcome(step, false, ex.Message, stopwatch.Elapsed);
+            return outcome;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             stopwatch.Stop();
+            var outcome = Outcome(false, ex.GetType().Name + ": " + ex.Message);
             _logger.LogError(ex, "line {Line} threw.", step.Command.LineNumber);
-            return new CommandOutcome(step, false, ex.GetType().Name + ": " + ex.Message, stopwatch.Elapsed);
+            return outcome;
         }
     }
 

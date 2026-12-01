@@ -77,6 +77,22 @@ public sealed class ScriptValidator
                     "A test case must start with 'use <username>'."));
             }
 
+            if (parsed.BudgetMilliseconds is int budget)
+            {
+                var timingError = registration.Keyword.ToLowerInvariant() switch
+                {
+                    "start" or "insert" or "update" or "open" or "click" =>
+                        budget < 0 ? "'within' requires a non-negative whole number of milliseconds, for example 'within 500ms'." : null,
+                    _ => "'within <n>ms' is not supported on '" + registration.Keyword + "'."
+                };
+
+                if (timingError is not null)
+                {
+                    issues.Add(new ValidationIssue(parsed.LineNumber, parsed.RawText, timingError));
+                    continue;
+                }
+            }
+
             var referenceError = CheckReferences(parsed, context);
             if (referenceError is not null)
             {

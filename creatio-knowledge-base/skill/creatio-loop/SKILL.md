@@ -9,9 +9,9 @@ version: 3
 One task, one human, three roles: the **author** analyses the task, asks the questions, writes the plan with its
 acceptance criteria and judges what comes back; the **dev** builds the package artifacts the plan names; the
 **tester** proves them. The dev and the tester never share a chat and communicate only through files in the task
-folder. The author runs them as its subagents (since 2026-11-24: one session, the author spawns the dev and the
+folder. The author runs them as its subagents (one session, the author spawns the dev and the
 tester in turn and reads their reports) - or, when the human prefers three sessions, the human carries the task
-between them. With subagents the MCP server runs with its `all` profile and the role split is the brief; with three
+between them. The verifier is isolated from the builder: it receives the requirement and the installed state, not the builder's account of its work. With subagents the MCP server runs with its `all` profile and the role split is the brief; with three
 sessions the dev's starts with `CREATIO_KB_ROLE=dev` (the build tools) and the tester's with
 `CREATIO_KB_ROLE=tester`. This file is the contract every role reads first; [creatio-author](../creatio-author/SKILL.md),
 [creatio-dev](../creatio-dev/SKILL.md) and [creatio-tester](../creatio-tester/SKILL.md) say what each role does with it.
@@ -21,6 +21,7 @@ sessions the dev's starts with `CREATIO_KB_ROLE=dev` (the build tools) and the t
 - The author never edits `task.md`, `questions.md` after the human answered, or any report; the dev never edits
   `plan.md` or the acceptance criteria - a plan change is the author's.
 - The tester never changes package files, `plan.md` or the acceptance criteria. It reports.
+- The tester is not told what the dev found hard, and never reads the dev's `## Report`, the dev's answer or the push log: it proves the criteria from the installed state and the package files, so a builder mistake it was not told about is still found.
 - Nobody commits, branches or pushes to git: the human does.
 - Nobody runs a destructive command on the environment (drop, delete of system data, restore,
   reinstall) or connects to an environment that is not the one in `project.json`.
@@ -61,6 +62,16 @@ copied into a repository file.
 
 Templates for every file: [templates/](templates/).
 
+**The business files (an enterprise task).** Beside `task.md` the author writes, from the human's answers: `GLOSSARY.md` (terms and the
+schema each maps to), `ACTORS.md` (roles and rights, the source of the rights rows), `REQUIREMENTS.md` (`REQ-nn` lines with the AC ids
+that prove each), `DECISIONS/` (one dated file per decision of `questions.md`, an assumed one marked so), `NFR.md` (`section.key: value`
+lines) and `ACCEPTANCE.md` (the AC table, moved out of `plan.md`, frozen by hash). `python no-code/tools/uitests/trace.py <task folder>
+--compile` prints the acceptance rows `NFR.md` compiles into (`performance.request_p95_ms` -> a `within` case, `security.roles` -> a
+rights case per role, `audit.required_events` -> a backend case; any other line is `undecided` and exits 1); the plan step pastes the
+rows. `trace.py` reads `REQUIREMENTS.md` as the top of the chain. A small-change task keeps `task.md` and `ACCEPTANCE.md` only.
+The questions an enterprise task must cover are in [templates/questions-enterprise.md](templates/questions-enterprise.md). The human's
+minutes per verified accepted change: `py -3 dev/measure/human_minutes.py <task folder>` (the benchmark row carries it).
+
 ## Lifecycle
 
 1. The human writes `task.md`.
@@ -87,7 +98,7 @@ Templates for every file: [templates/](templates/).
 
 A precondition is a fact the plan relies on, written as the command that checks it (`describe.py
 layers UsrOrderPage -e dev` -> no `Custom` layer; `push.py ... --dry-run` -> no drift; the test
-package installed). The dev runs them before building, the tester as its first step. The
+package installed; `env/fingerprint.py --project <project.json>` run once, so the evidence manifest records the site). The dev runs them before building, the tester as its first step. The
 human's answers are a file, not a chat: given in chat, the author copies them under the question
 in `questions.md` before the plan. A criterion the tester can only half prove is split by the
 author into `AC-05a`, `AC-05b` when asked; the tester proposes the split in the report and never
@@ -117,8 +128,24 @@ tester picks the tool; the tier says what kind of proof is enough.
 | integration | a test that runs inside Creatio, where the project keeps a test base (`BaseTest`, a category, a runner process or service named in `project.json` `tests.runner`) | `unit.py run -e <env> --category <Cat>` (tools/env), evidence from its JSON | `integration/` |
 | probe | the artifact landed on the environment as written | `objects.py probe`, `rules.py probe`, `sqlscripts.py probe`, `proc.py probe` | no file: a tool call in the report |
 | backend | listeners, triggers, defaults - the effect of a CRUD operation | a backend case of the test framework: `insert` / `update` / `delete` over OData, `check-record`, `check-count` | `integration/` |
+| rights | a new object's operation rights are declared and enforced: a user without the role is refused, a user with it succeeds | a backend case `rights-<Object>.act` (`use` two users, `insert ... expect error`); `cases_from_package` drafts it | `integration/` |
 | process | a process started with parameters returns the expected results and records | a process case: `start`, `check-result`, `check-record` | `integration/` |
 | ui | the page behaves as a user sees it | `.act` cases: validate, then a live run | `e2e/` (the page files they use in `pages/`) |
+
+The tier follows the class of the artifact; the author may raise it, never lower it below this table, and the tester runs what the column says:
+
+| Artifact class | Lowest tier |
+|---|---|
+| a label, caption or resource | unit + static |
+| a page | ui |
+| an object, a rule, a binding | backend |
+| rights | the rights tier |
+| SQL, C#, a process with a script | integration + probe + live |
+| a time limit (`performance` row) | process case with `within` |
+
+**The lock.** When the human approves the plan the author runs `python no-code/tools/uitests/evidence.py freeze <task folder>`: `schemas.json` gains `acceptance: {"hash", "frozenAt"}`, the hash of the AC table rows of `plan.md`. The tester runs `evidence.py check-lock <task folder>` (`manifest` runs it too and writes nothing on a mismatch): `acceptance criteria changed since the plan was frozen: the author re-freezes, the dev does not edit plan.md`. The check lives in `evidence.py`, not in `precommit_check`.
+
+**The two paths.** The full path: questions, plan, dev, tester, up to three rounds. The small-change path: the task touches one schema of one package, adds no object and no right, and the AC table has at most three rows - the author writes the plan with its assumptions marked (no `questions.md`) and spawns the dev and the tester in one round.
 
 The tests belong to the package, not to the task: they live in the project's workspace under `tests/<Pkg>/`, never in the
 task folder (`evidence/` stays there). A re-test is `run(package=<Pkg>, project=<project.json>)` of the creatio-tests MCP: the
@@ -129,7 +156,7 @@ three folders in one report. `project.py sync` writes the folders into the frame
 Every row cites a file in `evidence/` with the full output (`evidence/AC-03-run-1.txt`): the framework's report file for a case run,
 the command output for a probe or a unit run - `pass` rows too, with the command and its decisive line beside it. Before the success
 report the tester runs `python no-code/tools/uitests/evidence.py manifest <task folder> --report <report>`; it writes
-`evidence/manifest.json` (artifact, sha256, proof type, site per criterion) and exits 1 on a `pass` row without an artifact. `blocked` means the criterion
+`evidence/manifest.json` (artifact, sha256, proof type, site per criterion; with `--package <folder>` also `treeHash` and `packageHash`, which the author checks at acceptance with `evidence.py check-package <task folder> --package <folder>`: a report for other files is refused) and exits 1 on a `pass` row without an artifact. `blocked` means the criterion
 cannot be tested or contradicts `task.md`; it is the human's decision, the tester states why.
 Results vocabulary, nothing else: `pass` | `fail` | `blocked` | `not tested`.
 

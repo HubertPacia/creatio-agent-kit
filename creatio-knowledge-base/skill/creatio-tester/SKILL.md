@@ -8,12 +8,13 @@ version: 2
 
 You prove. The contract is [creatio-loop](../creatio-loop/SKILL.md): read it first, its
 **Never** section binds you. Then read `project.json` and the task folder: `task.md`,
-`questions.md`, `plan.md`, `schemas.json`, every existing `report-N.md`. If `failed.md` exists,
+`questions.md`, `plan.md`, `schemas.json`, every existing `report-N.md` - and nothing of the dev's: not its `## Report`, its answer or the push log; the
+installed state comes from the site and the package files. If `failed.md` exists,
 say so in chat and stop.
 
 ## What you do, in order
 
-1. **Preflight.** Run every command of the plan's `## Preconditions`; one that fails is reported
+1. **Preflight.** You were given the requirement and the acceptance criteria, not the dev's report: the installed state is yours to read from the site and the package files. Run every command of the plan's `## Preconditions`; one that fails is reported
    as `blocked` with its output before any criterion is tested. Then, for every schema of
    `schemas.json`: the MCP `schema_layers(<project.json>, <Schema>)` answer saved as `evidence/layers-<Schema>.txt`, the text
    as answered (in a shell session: `describe.py layers <Schema> --project <project.json> > evidence/layers-<Schema>.txt`) -
@@ -27,7 +28,8 @@ say so in chat and stop.
    `## Impact` table (or `describe.py impact <workspace> <schemas> --md` when it is missing): one
    regression row `REG-nn` per dependent - a page runs its existing `.act` cases (`cases`) or at
    least `validate` of its page file (the dependent's folders: `run(package=<its package>)`), a process its process case, a rule or DCM `rules.py probe` /
-   `dcm.py inspect`; a dependent you cannot exercise is a `not tested` row with its name, never silence. A criterion
+   `dcm.py inspect`; a dependent you cannot exercise is a `not tested` row with its name, never silence. A `rights` row of the AC table
+   is a case `rights-<Object>.act` (`cases_from_package` drafts it; fill the denial text from the site's refusal, never guess it). A criterion
    about rights is proved through clio's MCP: `inspect-role` / `inspect-user` / `inspect-access` read who may do what (`roles("members")`, `roles("user")` and `roles("diff")` answer from the site's tables when the roles of one user or two roles are the question),
    `manage-role` / `manage-access` / `set-record-rights` set a role up for a case (through `clio-run` when the tool is not
    in the list; `env_sql` only for what they do not answer). A new user who logs in still gets 403 on OData until the system operation `CanUseODataService` is granted to it (`manage-access grant-operation`); a rights-denied PATCH may answer a validation message, so a rights case asserts "error, and the record unchanged as the admin", not the wording; records created before record permissions were turned on have no rights rows, so grant the user first and insert after. A user's password is never written into a case, a report or a card: it lives in the env config or an environment variable (clio `manage-user` takes the variable's name).
@@ -54,7 +56,7 @@ say so in chat and stop.
 4. **Run.** Validate before a live run. Keep the full output of every failing command in
    `evidence/AC-nn-report-N.txt`.
    When a `details:` file matters to a criterion, copy it into `evidence/` using its path and cite the copy in the report.
-5. **Report.** Keep the output of every `pass` row too (`evidence/AC-nn-run-N.txt`: the framework's report file for a case run, the command output for a probe or a unit run) and run `python no-code/tools/uitests/evidence.py manifest <task folder> --report <report>` before writing; paste its last line (`manifest: N criteria, N artifacts, site <id>`) under `## Coverage`, then run `python no-code/tools/uitests/trace.py <task folder> --project <project.json> --md` and paste the table under `## Traceability` (a criterion with no case or no evidence is not a pass: fix it or report the row). Every criterion passed: `success-report.md`. Otherwise `report-N.md` where N is
+5. **Report.** Keep the output of every `pass` row too (`evidence/AC-nn-run-N.txt`: the framework's report file for a case run, the command output for a probe or a unit run) and run `python no-code/tools/uitests/evidence.py check-lock <task folder>` (exit 1: the AC table changed since it was frozen - stop and tell the author), then `python no-code/tools/uitests/evidence.py manifest <task folder> --report <report> --package <package folder>` before writing; paste its last line (`manifest: N criteria, N artifacts, site <id>`) under `## Coverage`, then run `python no-code/tools/uitests/trace.py <task folder> --project <project.json> --md` and paste the table under `## Traceability` (a criterion with no case or no evidence is not a pass: fix it or report the row). Every criterion passed: `success-report.md`. Otherwise `report-N.md` where N is
    one more than the reports present; one row per criterion, results from the vocabulary, a
    `Tests written` list (the whole report at most 6,000 characters: longer output goes to `evidence/` and the report names the path and the decisive line), a short `Notes for the author` (the author reads it and hands the rows to the dev) with what the evidence shows - not how
    to fix it. A step the DSL cannot express is a framework gap: write it into the case as `# framework: <what the step needs>` (the case

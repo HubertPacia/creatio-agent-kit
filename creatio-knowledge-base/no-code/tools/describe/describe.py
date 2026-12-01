@@ -2,6 +2,7 @@
 """What a package holds, what a schema is, one part of it - without reading the files (library: ../creatio_schemas/describe).
 
     python describe.py package <package> [--kind object|process|rules|page|sql|client|addon|source|csharp|dcm|user-task]
+    python describe.py brief   <package> [--project <project.json>] [--limit N] [--detail]  # one read before a plan: objects, processes, pages, facts, next calls
     python describe.py schema  <package> <Schema>
     python describe.py item    <package> <Schema> "<topic> [<name>] [key=value ...]"
     python describe.py item    <package> <Schema> topics                 # what this schema can answer
@@ -148,6 +149,11 @@ def main(argv=None) -> int:
     a.add_argument("--kind", default="")
     a.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
     a.add_argument("--offset", type=int, default=0, help="skip this many lines first (the tail of a cut answer says what to pass)")
+    br = sub.add_parser("brief", help="one read before a plan: the package's level and dependencies, objects, processes, pages, the facts that apply, the next calls")
+    br.add_argument("package")
+    br.add_argument("--project", help="project.json: environment.platformVersion filters the facts, paths.architecture gives the level")
+    br.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="object, process and page items to show (0 = all)")
+    br.add_argument("--detail", action="store_true", help="also each object's own columns")
     b = sub.add_parser("schema", help="the summary of one schema")
     b.add_argument("package")
     b.add_argument("schema")
@@ -260,14 +266,20 @@ def main(argv=None) -> int:
     mk.add_argument("-e", "--env", help="clio environment name: the site's layer order, Custom layers, logged process runs")
     mk.add_argument("--project", help="project.json holding the environment")
     mk.add_argument("--apply", action="store_true", help="write, move and delete the files (without it: print only)")
-    ac = sub.add_parser("arch-check", help="architecture.json: every object defined in a domain package and every layer there that adds columns; read-only, exit 1 when there is one")
+    ac = sub.add_parser("arch-check", help="architecture.json: objects and columns outside level 1, upward or cyclic DependsOn, the config's rules (the README's rule kinds); the baseline file grandfathers the listed ones; exit 1 on a new one")
     ac.add_argument("path")
-    ac.add_argument("--config", required=True, help="architecture.json: the level-1 package, the domain packages, the exceptions")
+    ac.add_argument("--config", required=True, help="architecture.json: the level-1 package, the domain packages, the exceptions, the rules")
+    ac.add_argument("--json", action="store_true", help="{status, configHash, violations, grandfathered, counts, kept} for CI")
+    ac.add_argument("--baseline", nargs="?", const="write", choices=["write"], help="adopt the current state first: the observed budgets into the config, every violation into arch-baseline.json beside it (later writes only drop what disappeared)")
     asp = sub.add_parser("arch-split", help="the arch-check findings moved into the level-1 package: definitions with their UId, new columns with theirs (required flag and default stay in the domain layer); --apply writes; exit 1 on a stop")
     asp.add_argument("path")
     asp.add_argument("schemas", nargs="*", metavar="Schema", help="only these (default: every finding)")
     asp.add_argument("--config", required=True)
     asp.add_argument("--apply", action="store_true", help="write the files (without it: the plan only)")
+    ap = sub.add_parser("arch-place", help="print the architecture package for a new artifact")
+    ap.add_argument("config")
+    ap.add_argument("kind")
+    ap.add_argument("name")
     mr = sub.add_parser("merge-run", help="merge-package with tests, snapshots and push around it, evidence in a folder; without --apply a rehearsal; exit 1 on a stop, red case or difference, 3 when paused")
     mr.add_argument("path")
     mr.add_argument("child")
@@ -315,7 +327,7 @@ def main(argv=None) -> int:
             print(f"error: {_message(e)}", file=sys.stderr)
             return 2
         for note in notes:
-            print(note, file=sys.stderr)
+            print(f"note: {note}" if note == "no architecture.json - the layer gate did not run" else note, file=sys.stderr)
         print("\n".join(problems) if problems else "ok")
         return 1 if problems else 0
     if args.command == "layers":
@@ -326,10 +338,15 @@ def main(argv=None) -> int:
         return columns_check_command(args)
     if args.command in ("snapshot", "compare"):
         return snapshot_command(args)
-    if args.command in ("arch-check", "arch-split"):
-        from creatio_schemas.describe.architecture import arch_check, arch_split
+    if args.command in ("arch-check", "arch-split", "arch-place"):
+        from creatio_schemas.describe.architecture import arch_check, arch_split, place
         try:
-            text, code = arch_check(args.path, args.config) if args.command == "arch-check" else arch_split(args.path, args.config, args.schemas, args.apply)
+            if args.command == "arch-place":
+                text, code = place(args.config, args.kind, args.name), 0
+            elif args.command == "arch-check":
+                text, code = arch_check(args.path, args.config, args.json, bool(args.baseline))
+            else:
+                text, code = arch_split(args.path, args.config, args.schemas, args.apply)
         except (ValueError, KeyError, OSError, RuntimeError, QueryError) as e:
             print(f"error: {_message(e)}", file=sys.stderr)
             return 2
@@ -374,6 +391,9 @@ def main(argv=None) -> int:
     try:
         if args.command == "package":
             print(describe_package(args.package, args.kind, args.limit, args.offset))
+        elif args.command == "brief":
+            from creatio_schemas.describe.brief import brief
+            print(brief(args.package, args.project, args.limit, args.detail))
         elif args.command == "lookups":
             print(lookups(args.path, args.limit, args.offset))
         elif args.command == "deps":

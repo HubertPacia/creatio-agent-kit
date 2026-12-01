@@ -376,6 +376,21 @@ def test_sync_warns_when_the_site_fingerprint_disagrees():  # S55-T01
         assert err.getvalue() == ""
 
 
+def test_sync_warns_without_a_fingerprint_and_the_dev_skill_names_nunit4():  # gap 107, gap 108
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "framework" / "Configuration").mkdir(parents=True)
+        data = {"environment": {"url": "https://dev.example.com", "login": "Supervisor", "password": "x", "clioName": "dev"}, "package": {"workspace": str(root / "ws")}}
+        source = root / "project.json"
+        source.write_text(json.dumps(data), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            project.sync(source, root / "framework")
+        assert "no site fingerprint: run env/fingerprint.py --project <project.json>" in err.getvalue()
+    skill = (Path(__file__).resolve().parents[4] / "skill" / "creatio-dev" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Assert.That(actual, Is.EqualTo(expected))" in skill
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

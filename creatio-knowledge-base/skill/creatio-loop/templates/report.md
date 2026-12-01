@@ -1,7 +1,7 @@
 <!-- Report size: at most 6,000 characters (about 1,500 tokens); anything longer goes to a file in the task folder (evidence/, details:) and the report names the path and the decisive line. -->
 # 012 Report 2
 
-Tester, 2026-11-06 14:40. Plan read: `plan.md` as of 2026-11-06 12:05. One row per criterion;
+Tester, <date> <time>. Plan read: `plan.md` as of <date> <time>. One row per criterion;
 `fail` and `blocked` point to a file in `evidence/`.
 
 | AC | Result | Evidence |

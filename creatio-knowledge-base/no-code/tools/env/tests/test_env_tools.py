@@ -11,6 +11,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent
@@ -590,6 +591,137 @@ def test_a_pinned_clio_version_that_differs_is_one_stderr_line():
         e._need_clio()
         e._need_clio()
     assert err.getvalue() == "clio 8.1.0.158 (pinned 7.0.0.1)\n", err.getvalue()
+
+
+def test_the_direct_transport_runs_a_process_over_http_and_hands_the_rest_to_clio():
+    from creatio_schemas.transport import DirectTransport, open_transport
+
+    class Clio:
+        env, calls = "dev", []
+
+        def run(self, args, cwd=None):
+            self.calls.append(args)
+            return "done"
+
+    engine = (200, json.dumps({"success": True, "processId": "p-1", "resultParameterValues": {"Total": 42}}))
+    restart_path = "/0/ServiceModel/AppInstallerService.svc/UnloadAppDomain"
+    e, opener = env({
+        ("POST", "/0/ServiceModel/ProcessEngineService.svc/RunProcess"): engine,
+        ("POST", restart_path): (200, "{}"),
+        ("GET", "/0/odata/Contact"): (200, '{"value":[]}'),
+    })
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project.json"
+        project.write_text(json.dumps({"environment": {"transport": "direct"}}), encoding="utf-8")
+        lines, clio = [], Clio()
+        site = open_transport(clio, project=project, log=lines.append, environment=e)
+        assert isinstance(site, DirectTransport)
+        run = site.run_process("UsrOrder_Process", {"Qty": 3}, ["Total"])
+        assert run["success"] and run["results"] == {"Total": 42} and opener.requests[-1]["path"].endswith("/RunProcess")
+        assert not clio.calls and lines[-1].split()[2:4] == ["run-process", "succeeded"], lines
+        assert site.restart().ok
+        assert any(r["method"] == "POST" and r["path"] == restart_path for r in opener.requests)
+        assert all(args[0] != "restart-web-app" for args in clio.calls)
+
+
+def test_direct_reads_and_compilation_result_over_http():
+    from creatio_schemas.transport import open_transport
+
+    uid = "5d2a1c3e-0000-4000-8000-000000000001"
+    package_id = "5d2a1c3e-0000-4000-8000-000000000002"
+    stamp = "2026-12-01T08:00:00Z"
+    routes = {
+        ("GET", "/0/odata/SysPackage"): (200, json.dumps({"value": [{"Id": package_id, "Name": "UsrPkg"}]})),
+        ("GET", "/0/odata/SysSchema"): (200, json.dumps({"value": [{"Name": "UsrOrder", "UId": uid}]})),
+        ("GET", "/0/odata/CompilationHistory"): (200, json.dumps({"value": [
+            {"ProjectName": "UsrPkg.csproj", "CreatedOn": stamp, "Result": True}]})),
+        ("GET", "/0/odata/SysProcessLog"): (200, json.dumps({"value": [
+            {"Id": uid, "Status": {"Name": "Completed"}, "SysSchema": {"Name": "UsrOrder"},
+             "CompleteDate": stamp}]})),
+        ("GET", "/0/api/ConfigurationStatus/GetLastCompilationResult"): (200, json.dumps(
+            {"buildResult": 1, "success": False, "errors": [
+                {"fileName": "UsrOrder.UsrPkg.cs", "code": "CS1002", "message": "Expected token"}]})),
+    }
+    e, opener = env(routes)
+    via = open_transport(type("ClioStub", (), {"env": "dev"})(), "direct", environment=e)
+    assert via.schemas(uid, where=f"ModifiedOn gt {stamp}")[0]["Name"] == "UsrOrder"
+    assert via.compilation_history(top=1) == [{"project": "UsrPkg.csproj", "at": stamp, "ok": True}]
+    assert via.compilation_history(stamp)[0]["at"] == stamp
+    assert via.process_log(uid)["state"] == "completed"
+    assert "UsrOrder.UsrPkg.cs: error CS1002: Expected token" in via.compilation_log()
+    assert "Finished building project: Configuration Errors: 1 Succeeded: False" in via.compilation_log()
+    queries = [urllib.parse.parse_qs(r["query"]) for r in opener.requests if r["method"] == "GET"]
+    assert queries[0]["$filter"] == [f"UId eq {uid}"]
+    assert queries[1]["$filter"] == [f"(SysPackage/Id eq {package_id}) and (ModifiedOn gt {stamp})"]
+    assert queries[2]["$top"] == ["1"] and queries[3]["$filter"] == [f"CreatedOn gt {stamp}"]
+    assert queries[4]["$filter"] == [f"Id eq {uid}"]
+    opener.routes[("POST", "/0/ServiceModel/ProcessEngineService.svc/RunProcess")] = (
+        200, json.dumps({"success": True, "processId": uid, "resultParameterValues": {}}))
+    proc = load("proc-run")
+    out = io.StringIO()
+    with patch.object(proc, "open_environment", return_value=e), contextlib.redirect_stdout(out):
+        assert proc.main(["-e", "dev", "UsrOrder", "--transport", "direct"]) == 0
+    assert "Completed" in out.getvalue()
+    for table, read in (("SysPackage", lambda: via.schemas(uid)), ("SysSchema", lambda: via.schemas(uid)),
+                        ("CompilationHistory", via.compilation_history), ("SysProcessLog", lambda: via.process_log(uid))):
+        path = ("GET", "/0/odata/" + table)
+        answer = opener.routes[path]
+        opener.routes[path] = (500, "read failed")
+        raises(read, RuntimeError, table)
+        opener.routes[path] = answer
+    opener.routes[("GET", "/0/odata/SysPackage")] = (200, '{"value":[]}')
+    assert via.schemas(uid) == []
+    opener.routes[("GET", "/0/odata/SysProcessLog")] = (200, '{"value":[]}')
+    assert via.process_log(uid) is None
+    path = ("GET", "/0/api/ConfigurationStatus/GetLastCompilationResult")
+    opener.routes[path] = (500, "read failed")
+    raises(via.compilation_log, RuntimeError, "compilation log")
+    opener.routes[path] = (200, "{}")
+    raises(via.compilation_log, RuntimeError, "unexpected compilation result")
+    opener.routes[path] = (200, '{"buildResult":2,"success":true,"errors":[]}')
+    assert "Errors: 0 Succeeded: True" in via.compilation_log()
+
+
+def test_call_api_adds_the_application_prefix_on_both_frameworks():
+    call = load("call")
+    for core, given in ((False, "api/UsrOrder"), (True, "0/api/UsrOrder")):
+        e, opener = env({("GET", "/0/api/UsrOrder"): (200, "{}")}, net_core=core)
+        with patch.object(call, "open_environment", return_value=e), contextlib.redirect_stdout(io.StringIO()):
+            assert call.main(["GET", given]) == 0
+        assert opener.requests[-1]["path"] == "/0/api/UsrOrder"
+
+
+def test_direct_restart_selects_service_and_reauthenticates_while_waiting():
+    from creatio_schemas.transport import open_transport
+
+    site = load("site")
+    for core, prefix, method in ((False, "/0", "UnloadAppDomain"), (True, "", "RestartApp")):
+        restart_path = f"{prefix}/ServiceModel/AppInstallerService.svc/{method}"
+        poll_path = f"{prefix}/odata/Contact"
+        answers = iter([(503, "starting"), (200, "{}")])
+        e, opener = env({("POST", restart_path): (200, "{}"),
+                         ("GET", poll_path): lambda req: next(answers)}, net_core=core, clio_name="dev")
+        ticks, sleeps = iter([0, 15, 39, 39]), []
+        out = io.StringIO()
+        with patch.object(site, "open_environment", return_value=e), contextlib.redirect_stdout(out):
+            assert site.main(["-e", "dev", "restart", "--transport", "direct"],
+                             sleep=sleeps.append, clock=lambda: next(ticks)) == 0
+        assert out.getvalue().splitlines() == ["... still waiting for the site (15 s)", "restarted in 39 s"]
+        assert sleeps == [3]
+        assert [r["path"] for r in opener.requests].count(restart_path) == 1
+        assert [r["path"] for r in opener.requests].count("/ServiceModel/AuthService.svc/Login") == 3
+
+    def lost(req):
+        raise TimeoutError("timed out after restart")
+
+    path = "/0/ServiceModel/AppInstallerService.svc/UnloadAppDomain"
+    for answer, expected in ((lost, "unknown"), ((500, "refused"), "failed"), ((200, "{}"), "unknown")):
+        e, opener = env({("POST", path): answer})
+        ticks = iter([0, 1, 1])
+        via = open_transport(type("ClioStub", (), {"env": "dev"})(), "direct", environment=e)
+        result = via.restart(wait=1, clock=lambda: next(ticks), sleep=lambda _: None)
+        assert result.state == expected and not result.safe_to_retry
+        assert [r["path"] for r in opener.requests].count(path) == 1
 
 
 if __name__ == "__main__":

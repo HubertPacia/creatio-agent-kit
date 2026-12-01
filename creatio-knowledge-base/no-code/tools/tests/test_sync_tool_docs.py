@@ -60,6 +60,23 @@ def test_the_facts_ledger_is_in_sync():
     assert by_id["P-5.5"]["scope"]["deployment"] == [".NET Framework"]
 
 
+def test_fact_attachments_and_severity():
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "platform-facts.md"
+        source.write_text(
+            '## Data\n\n'
+            '**P-1 Never omit UsrOrder.** 8.3, run. used by: `push.py (UsrPkg)`, `push.py`, unknown.py.\n\n'
+            '**P-2 UsrOrder can be read.** 8.3, run. used by: `proc.py validate`.\n'
+            'attach: env_sql, describe_schema, env_sql\n\n'
+            '**P-3 Always check UsrOrder.** 8.3, run. used by: `push.py`.\nattach:\n',
+            encoding="utf-8",
+        )
+        inferred, overridden, cleared = parse(source)
+        assert inferred["attachTo"] == ["push_package"] and inferred["severity"] == "hard"
+        assert overridden["attachTo"] == ["env_sql", "describe_schema"] and overridden["severity"] == "note"
+        assert overridden["usedBy"] == ["`proc.py validate`"] and cleared["attachTo"] == []
+
+
 def test_malformed_facts_report_the_line():
     cases = [
         ("**P-1 UsrOrder**", 1, "fact outside a section"),

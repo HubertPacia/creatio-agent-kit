@@ -3,7 +3,8 @@
     cases_from_package(package, out, env=None) -> [report line]
 
 Into the project's layout `<out>/<Package>/` (S51; `out` = `<workspace>/tests`): `integration/<Object>.act` for an own object (insert,
-read, update, delete over OData), `integration/<Process>.act` + `integration/<Process>.json` for a process without a user task,
+read, update, delete over OData), `integration/rights-<Object>.act` for an own object a `SysEntitySchemaOperationRight` binding of the
+package names (S55-T10: a user without the role is refused, a user with it inserts), `integration/<Process>.act` + `integration/<Process>.json` for a process without a user task,
 `pages/<Page>.json` + `e2e/<Page>.act` for a Freedom UI form page of an own object (`layout="root"`: the test utility's own root,
 `Cases/<Package>/`, `ProcessCases/<Package>/`, `Configuration/...`, for the merge campaign). Every case carries a `# schema: <Name>` line.
 `coverage_report(package, out)` counts, per schema of the package, the cases in `unit/`, `integration/` and `e2e/`.
@@ -20,6 +21,7 @@ from datetime import date
 from pathlib import Path
 
 from .csharp.source import CSharpSource
+from .data.binding import DataBinding
 from .describe.registry import _is_freedom_page
 from .entity.catalog import column_flags
 from .entity.schema import EntitySchema
@@ -162,6 +164,20 @@ def object_case(entity: EntitySchema, user: str, env=None, looked: dict | None =
     return "\n".join(lines) + "\n", []
 
 
+def rights_case(entity: EntitySchema, env=None, looked: dict | None = None) -> tuple[str, list[str]]:
+    """(case text, stop lines) of the rights tier: `UsrTest_NoRole` is refused an insert, `UsrTest_Role` inserts and reads the row."""
+    text, stops = object_case(entity, "UsrTest_NoRole", env, looked)
+    insert = next((l for l in text.splitlines() if l.startswith("insert ")), None)
+    name = entity.name
+    lines = [HEADER.format(day=date.today().isoformat()), "# writes", f"# {name}: a user without the role is refused, a user with it inserts and reads",
+             "# users: UsrTest_NoRole holds no role of the object, UsrTest_Role holds the role the rights binding names (manage-user, manage-role)", "",
+             "use UsrTest_NoRole"]
+    if insert is None:
+        return "\n".join(lines + [f"# stop: {s}" for s in stops]) + "\n", stops
+    refused = insert.replace(" as R set", " set") + ' expect error "<the platform\'s denial text>"'
+    return "\n".join(lines + [refused, "use UsrTest_Role", insert, f"check-record {name} Id=$R exists", f"delete {name} $R"]) + "\n", []
+
+
 def process_case(process: ProcessSchema, user: str, env=None, looked: dict | None = None) -> str:
     """The process case: start (with samples for the simple input parameters), then `check-result <out> exists` per output."""
     ins, outs = [], []
@@ -231,6 +247,7 @@ def cases_from_package(package: Path | str, out: Path | str, env=None, user: str
         manager, data = _manager(d)
         if manager == "EntitySchemaManager" and not data.get("ExtendParent"):
             entities[d.name] = EntitySchema(package, d.name)
+    rights = {str(r.get("SubjectSchemaUId", "")).lower() for b in DataBinding.all(package) if b.schema_name == "SysEntitySchemaOperationRight" for r in b.rows()}
     for d in folders:
         manager, data = _manager(d)
         name = d.name
@@ -249,6 +266,10 @@ def cases_from_package(package: Path | str, out: Path | str, env=None, user: str
                 text, stops = object_case(e, user, env, looked)
                 report += [f"stop {name}: {s}" for s in stops]
                 _write(_dest(layout, out, pkg, "object", name), _tag(text, name), report, out)
+                if e.uid.lower() in rights:
+                    text, stops = rights_case(e, env, looked)
+                    report += [f"stop rights-{name}: {s}" for s in stops]
+                    _write(_dest(layout, out, pkg, "object", "rights-" + name), _tag(text, name), report, out)
             elif manager == "ProcessSchemaManager":
                 proc = ProcessSchema(package, name)
                 if any(short_type(el).startswith("ProcessSchemaUserTask") for el in proc.elements):

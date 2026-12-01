@@ -10,6 +10,8 @@ test, recipe or skill that carries it (`-` when nothing does yet). Facts not ver
 become recipes as they stand. An 8.3.2 test site exists (S48); a fact checked there carries `8.3.2`, the older ones were
 checked on 8.2.3.
 
+Add an `attach: env_sql, push_package` line to a fact paragraph to override the tools inferred from its `used by:` list.
+
 ## Processes
 
 **P-A1 `MsgChannelUtilities.PostMessage` reaches the process user's channel only.** It finds the channel by

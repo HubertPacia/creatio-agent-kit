@@ -161,7 +161,7 @@ def odata_filter(text: str) -> str:
     A column already ending in `Id` (`Id`, `UsrOwnerId`) and a column that is a path (`UsrContact/Id`) are left alone; a GUID inside a
     quoted string is not touched. `UsrContact=<guid>;UsrName=Bed` style lists are not parsed here: write `and`."""
     parts = re.split(r"('(?:[^']|'')*')", text)  # quoted strings stay as they are
-    return "".join(p if i % 2 else _LOOKUP_EQ.sub(lambda m: (m.group(1) if m.group(1).endswith("Id") else m.group(1) + "/Id") + " eq " + m.group(2), p)
+    return "".join(p if i % 2 else _LOOKUP_EQ.sub(lambda m: (m.group(1) if m.group(1).endswith(("Id", "UId")) else m.group(1) + "/Id") + " eq " + m.group(2), p)
                    for i, p in enumerate(parts))
 
 
@@ -207,6 +207,8 @@ class Environment:
         """Site-relative; `0/` added (Framework) or dropped (.NET Core) for the application paths."""
         path = path.lstrip("/")
         bare = path[2:] if path.startswith("0/") else path
+        if bare.startswith("api/"):
+            return "0/" + bare
         if bare.split("/", 1)[0] in APP_PATHS:
             return bare if self.net_core else "0/" + bare
         return path
@@ -263,6 +265,26 @@ class Environment:
         if binary and r.ok:
             r.text = ""
         return r
+
+    def wait_until_up(self, start, wait, sleep, clock, log, refresh_session=False):
+        """Poll the site after a restart, reporting progress every 15 seconds."""
+        beat = start
+        while True:
+            if refresh_session:
+                self._logged_in = False
+                self._cookies.clear()
+            try:
+                if self.fetch("odata/Contact?$top=1").ok:
+                    return True, f"restarted in {round(clock() - start)} s"
+            except (RuntimeError, OSError):
+                pass
+            now = clock()
+            if now - start >= wait:
+                return False, f"not up after {wait} s"
+            if now - beat >= 15:
+                beat = now
+                log(f"... still waiting for the site ({round(now - start)} s)")
+            sleep(3)
 
     def get(self, path: str, params: dict | None = None) -> Response:
         return self.request("GET", path, params=params)

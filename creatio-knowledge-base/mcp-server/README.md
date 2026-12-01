@@ -11,6 +11,34 @@ Large answers from `env_sql`, `process_runs`, `process_error`, `verify_pushed` a
 the path and relevant lines in reports. The JSONL file holds one SQL row or one
 rendered text line per entry.
 
+Matching platform facts can follow the answer and its continuation tail. The server matches the tool, the
+object or kind in the call, and the project version when available. Up to three facts fit within 600
+characters and the tool's remaining answer space, with hard facts first. `tool_stats` shows the number
+appended per tool in the current server session.
+
+The contract every answer follows (S54-T03, T10; applied to `get_recipe`, `search_recipes`, `get_code_style`, `env_sql`, `sample_records`, `lookup_values`,
+`find_record`, `record_context`, `record_history`, `process_runs`, `process_error`, `role_members`, `user_roles`, `role_diff`,
+`schema_layers`, `verify_pushed`, `cases_from_package`, `describe_brief` (8000); each takes `detail: bool = False`, which the family dispatcher forwards):
+
+1. **Names first.** An answer names a schema, column, lookup value, package or user by its name; a GUID appears only when the
+   caller needs it for the next call (a record Id to update, a process run Id to read) or asks `detail=true`. A record's `Id` is
+   printed once, as the last line of the record; `env_sql` answers a GUID column `<X>Id` as `<X>: <Name>` when table `<X>` can
+   be read (`CreatedBy`, `ModifiedBy`, `Owner` read `Contact`) and leaves it when it cannot; the role tools add the ids they were
+   asked about as one `ids:` line under `detail=true`.
+2. **One tail.** A list answer cut at the tool's `limit` ends with `showing N of M` and `next: <the exact call that continues>`
+   (`offset=<k>`); the default `limit` is named in the tool's docstring.
+3. **A cap.** Every answer is cut at a per-tool size in characters, the `CAPS` table in `server.py` (`get_recipe` 12000,
+   `search_recipes` 4000, `get_code_style` 8000, `env_sql` 8000, the site tools above 6000); the cut keeps the lines that fit and
+   ends with `details: <file>` that holds the whole answer (`showing N of M rows|lines; details: <file>` for `env_sql` and
+   `cases_from_package`). `detail=true` lifts the cap (`env_sql` keeps its cap and its `details:` file; `detail=true` keeps the GUIDs).
+4. **Errors say the next call.** An error answer is one line of what went wrong and a last line `try: <a correct call>` with real
+   argument names; never a stack (`env_sql`: `try: env_sql(env, "select ... limit 20")`).
+
+Concise by default, whole on request: `get_recipe(id)` answers the summary, the traps and `code: N lines - get_recipe(id, part="code")`
+(`part="all"` or `detail=true` answers the whole recipe); `search_recipes` answers one line per hit (`id [area] first sentence`);
+`get_code_style(guide)` answers the headings and `get_code_style(guide, section=<heading>)` one section (the whole guide with
+`detail=true`).
+
 ## What it gives the model
 
 Recipes (`kb_index.py`):
@@ -31,6 +59,7 @@ every list answer has a `limit`, default 40, and a `... N more` tail; `0` means 
 | Tool | Purpose |
 | --- | --- |
 | `describe_package(package, kind?, limit?, offset?)` | One line per schema, SQL script and data binding, from the package index. |
+| `describe_brief(package, project?, limit?, detail?)` | The first read of a package before a plan: the package line (assembly or plain, the architecture level, its workspace dependencies), schema counts, the objects (parent, own columns, lookups, copies in other packages), the processes (start, script, custom user task), the pages (Freedom or Classic, object, rules), up to ten platform facts for its kinds and the project's version, the next calls. `limit` counts the object, process and page items; `detail` adds the columns. |
 | `describe_schema(package, schema, limit?, offset?)` | The summary of one schema: what the toolkit's `inspect` prints. |
 | `describe_item(package, schema, query, limit?, offset?)` | One part, chosen by `"<topic> [<name>] [k=v]"`; `"topics"` lists what the schema answers, `"help"` the whole query grammar. |
 | `who_sets(path, target, limit?, offset?)` | Every place that writes `<Entity>.<Column> [= value]`: process steps and scripts, C#, client pages, SQL scripts. Read-only. |
@@ -84,7 +113,7 @@ The environment (`creatio_schemas/environment.py` over clio; `env` is a clio env
 | `sys_setting(code, envs, workspace?)` | A setting's value on each environment and the data bindings of the workspace that set it. |
 | `push_package(package, env, ...)` | `IsChanged` cleared, `push-pkg`, the compilation log, `compile-package` for an assembly package (never `compile-configuration`), the probes of the changed items; `dry_run` shows the plan; `allow_removed` ("UsrOld,UsrGone"): schemas taken out of the package on purpose (the CLI's `--allow-removed`); `build`, `skip_stale_bin` as the CLI's. |
 | `verify_pushed(package, env, schemas?, bin?)` | Is the site running the pushed code: per schema `same` / `differs (metadata or body ...)` / `not on the site`, a script process `not published` / `compile error`, a client schema `not served`; read-only. |
-| `ci_check(packages, package?, cyrillic?, base?)` | The package rules of the CI pipeline (`ci-cd/pipeline.py check`) on a packages folder: schema folder files, duplicate UIds, `alert(` / `debugger`, one `.sql` and one `.dll` per folder; with `base` (a git ref) a binding or SQL script changed since it without a new descriptor date; one line per problem, `exit code` 0/1. Read-only. |
+| `ci_check(packages, package?, cyrillic?, base?, architecture?, json?)` | The package rules of the CI pipeline (`ci-cd/pipeline.py check`) on a packages folder: schema folder files, duplicate UIds, `alert(` / `debugger`, one `.sql` and one `.dll` per folder; with `base` (a git ref) a binding or SQL script changed since it without a new descriptor date; one line per problem, `exit code` 0/1; `architecture` adds the placement check, `json` with it answers the architecture report as JSON. Read-only. |
 | `ci_hierarchy(packages)` | The install order by levels from `descriptor.json` with the dependency report (inside, outside, used by, PROBLEMS). Read-only. |
 | `ci_lint(packages, locale?, package?)` | Schemas without `resource.<locale>.xml` and process Read Data elements that read every column; two parts, each with its `exit code`. Read-only. |
 | `ci_build(packages, out, package?)` | `clio compress` per package into `out`, plus `out/Pkg.zip`; writes into `out` only. |
@@ -118,6 +147,8 @@ after a tool they had to work around. The feedback round clusters these lines in
 
 ## Two lists
 
+The published definitions are byte-stable per list and role: nothing in them changes between sessions (S54-T02).
+
 `KB_TOOLS` picks the list the server publishes (S52-T03, the default since S52-T09): `families` (the default, 29 tools) or `flat`
 (67 tools, one per function above). A family is one tool per noun with an `action` parameter whose values are listed in the tool's schema, and the family's description names
 each action in one clause. The functions behind the tools are the same; a family forwards the parameters its action's function
@@ -130,7 +161,7 @@ actions' tools is in the profile. `run_tests` is gone from both lists.
 | --- | --- | --- |
 | `recipe` | `search`, `get`, `api`, `overview`, `facts`, `evidence` | `search_recipes`, `get_recipe`, `find_api`, `kb_overview`, `search_facts`, `fact_evidence` |
 | `code_style` | `get` | `get_code_style` |
-| `describe` | `package`, `schema`, `item` | `describe_package`, `describe_schema`, `describe_item` |
+| `describe` | `package`, `brief`, `schema`, `item` | `describe_package`, `describe_brief`, `describe_schema`, `describe_item` |
 | `find` | `schema`, `text`, `caption`, `uid`, `lookups`, `shell` | `find_schema`, `find_text`, `resolve_caption`, `resolve_uid`, `list_lookups`, `shell_source` |
 | `uses` | `deps`, `sets`, `reads` | `schema_deps`, `who_sets`, `who_reads_message` |
 | `diff` | `schema`, `download`, `snapshot`, `compare`, `env` | `schema_diff`, `review_download`, `schema_snapshot`, `snapshot_compare`, `env_diff` |
@@ -336,6 +367,7 @@ calls with `"refused": true`, and `tool_stats` reports their count.
 | `ci_push_all` | write | site | kind:dev or test | yes | yes | no |
 | `ci_verify` | read | site | - | no | yes | no |
 | `column_transitions` | read | site | - | yes | yes | no |
+| `describe_brief` | read | local | - | no | no | no |
 | `describe_item` | read | local | - | no | no | no |
 | `describe_package` | read | local | - | no | no | no |
 | `describe_schema` | read | site | - | no | yes | no |

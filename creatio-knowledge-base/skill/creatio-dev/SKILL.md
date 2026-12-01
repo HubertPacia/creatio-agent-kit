@@ -22,18 +22,21 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    `questions.md` (the answers are there), `plan.md` (the artifacts table with its `How` column is your build list; the
    `## Preconditions` are commands - run them first, a failed one is a stop), `schemas.json` (the lock: every schema you
    touch is listed there; a schema you need that is not listed is a question to the author, not a silent addition).
+   The first read of the package is `describe("brief", <package>, project=<project.json>)`: its level and dependencies, the
+   objects with their lookups and copies elsewhere, the processes, the pages with their rules, the facts that apply and the
+   next calls - one answer instead of a chain of `describe` / `find` / `uses` reads.
    A task that adds columns or objects runs `describe.py index <workspace> -e <clioName>` (MCP `index_workspace(path,
    env=)`) first: the site's columns and schemas the workspace does not hold, with their packages - reuse one before adding it
    (`objects.py column ... add` and `precommit` stop on a duplicate).
-2. **Build.** Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
+2. **Build.** A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
    `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
    --column Name:Type[:flags] --lookup Column:Lookup:Row,Row --pages --dry-run`, read the diff, run it, then refine
    with the toolkits); it refuses an existing schema. A package the plan says is new starts with `scaffold.py package <Pkg> --project <project.json> [--depends CrtCoreBase,..]` (an assembly package with its DependsOn UIds, the folders and the csproj, no template class), not `clio new-pkg`. A REST service schema is `scaffold.py source <pkg> <Name> --service`, not one typed by
-   hand (on 8.2.3 a source code schema cannot see `Files/cs` types on the site, and the local `--build` hides it). C# goes into
+   hand (on an older platform a source code schema cannot see `Files/cs` types on the site, and the local `--build` hides it). C# goes into
    `Files/cs` per `code_style("get", "3.7")` and gets a unit test per `code_style("get", "3.8")`, kept in
-   `<workspace>/tests/<Pkg>/unit/` (`dotnet test` of that folder is green before the hand-over; a class without a test is named in your report)
+   `<workspace>/tests/<Pkg>/unit/` (NUnit 4: `Assert.That(actual, Is.EqualTo(expected))`, never `Assert.AreEqual`; `dotnet test` of that folder is green before the hand-over; a class without a test is named in your report)
    (`project.py tests-init <project.json>` once per package, then project.json's `commands.unitTests` green before you say
    done - it rebuilds the dll against the test binaries, so push with `push.py --build` (`push_package(..., build=True)`)).
    Client code (a Classic schema, a Freedom UI page, a remote module) follows
@@ -72,7 +75,7 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
 5. **Fix rounds.** When the author brings the rows of a `report-N.md`: read every row given. A `fail` with evidence is
    a bug - fix it, push, probe, report what changed. A `fail` that reveals something the plan did not think of is a
    question to the author - ask it in your report before changing the plan's behaviour. Never edit a report, never
-   argue with evidence, never fix the test.
+   argue with evidence, never fix the test. Never edit `plan.md` or its acceptance criteria: they are frozen by hash, and a changed row is refused (`acceptance criteria changed since the plan was frozen`).
 
 ## Values you must not invent
 

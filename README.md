@@ -16,6 +16,8 @@ agent as tools, and four agent skills (Claude Code, Codex, Copilot) that turn th
 | [postman/](postman/) | a Postman collection for manual API checks against a site; a helper, not part of the pipeline | - |
 | [AGENTS.md](AGENTS.md) | the rules for any AI that changes this repository | - |
 
+See [Compatibility](COMPATIBILITY.md) for verified platform facts, certified generators, and benchmark passes by version.
+
 ## Quick start
 
 Requires Python 3.10+, .NET 8 SDK (or newer), Node.js (context7 runs through `npx`), clio for the package round
@@ -104,6 +106,10 @@ turns a tracker's CSV export into one task folder per key (`task.md`), skipping 
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+[SECURITY.md](SECURITY.md): what to report and where (draft).
+
+[THREAT-MODEL.md](THREAT-MODEL.md): the assets, the actors, the controls that exist and the ones that do not (draft).
 
 ## What is not in the repository
 

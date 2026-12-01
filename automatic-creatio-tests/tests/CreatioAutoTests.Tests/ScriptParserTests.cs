@@ -7,6 +7,31 @@ public class ScriptParserTests
 {
     private readonly ScriptParser _parser = new();
 
+    [TestCase("start UsrOrder_Process WITHIN 500MS", 500)]
+    [TestCase("insert UsrOrder as Order set UsrName=Sample within 0ms", 0)]
+    [TestCase("update UsrOrder $Order set UsrAmount=5 within 100ms", 100)]
+    [TestCase("open UsrOrderPage within 2147483648ms", -1)]
+    [TestCase("click SaveButton within -5ms", -1)]
+    public void A_millisecond_clause_is_parsed_separately_from_command_arguments(string line, int milliseconds)
+    {
+        var command = _parser.Parse(new[] { line }).Single();
+
+        Assert.That(command.BudgetMilliseconds, Is.EqualTo(milliseconds));
+        Assert.That(command.RawText, Is.EqualTo(line));
+        Assert.That(command.Arguments.Select(a => a.Value), Does.Not.Contain("within").IgnoreCase);
+    }
+
+    [TestCase("update UsrOrder $Order set UsrName=\"Sample within 500ms\"")]
+    [TestCase("open UsrOrderPage for within")]
+    [TestCase("wait-count UsrOrder UsrName=Sample eq 1 within 5 second")]
+    public void Other_uses_of_within_are_kept(string line)
+    {
+        var command = _parser.Parse(new[] { line }).Single();
+
+        Assert.That(command.BudgetMilliseconds, Is.Null);
+        Assert.That(command.Arguments, Is.EqualTo(ScriptParser.Tokenize(line).Skip(1)));
+    }
+
     [Test]
     public void Blank_lines_and_comments_are_skipped_but_line_numbers_are_kept()
     {

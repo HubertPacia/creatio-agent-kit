@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - older SDK
 # to switch to `all`.
 PROFILES: dict[str, set[str]] = {
     "dev": {
-    "describe_item", "describe_package", "describe_schema", "describe_table", "env_call", "env_odata", "env_sql",
+    "describe_brief", "describe_item", "describe_package", "describe_schema", "describe_table", "env_call", "env_odata", "env_sql",
     "find_api", "find_schema", "find_text", "get_code_style", "get_recipe", "index_workspace", "kb_overview",
     "list_lookups", "lookup_values", "page_audit", "precommit_check", "process_error", "process_runs", "push_package",
     "report_gap", "resolve_caption", "resolve_uid", "run_process", "sample_records", "schema_deps",
@@ -45,7 +45,7 @@ PROFILES: dict[str, set[str]] = {
     "verify_pushed", "who_reads_message", "who_sets", "search_facts", "fact_evidence",
     },
     "tester": {
-    "cases_from_package", "column_transitions", "describe_item", "describe_package", "describe_schema",
+    "cases_from_package", "column_transitions", "describe_brief", "describe_item", "describe_package", "describe_schema",
     "describe_table", "env_call", "env_odata", "env_sql", "find_api", "find_record", "find_schema", "find_text",
     "fire_timer", "get_code_style", "get_recipe", "kb_overview", "list_lookups", "lookup_values", "make_fixture",
     "process_error", "process_runs", "process_timers", "record_context", "record_history", "report_gap",
@@ -79,29 +79,23 @@ def _call(tool: str, args: str = "") -> str:
     return f"{tool}({args})"
 
 
-_SEARCH, _GET, _STYLE = _call("search_recipes"), _call("get_recipe"), _call("get_code_style")
+_SEARCH, _STYLE = _call("search_recipes"), _call("get_code_style")
 _CLIO_SEARCH, _CLIO_GET = _call("search_recipes", "query, area='Clio'"), _call("get_recipe", "'execute-sql-script'")
 _CLIO_BLOCK = _call("get_recipe", "'clio-sql-and-data'")
+_FACTS = _call("search_facts", "query")
 from kb_index import KnowledgeBase, Recipe, default_root, recipe_part, tokenize
 
 mcp = _Server(
     "creatio-kb",
+    # A router, not a manual: what the server is, which family to start with,
+    # the one rule that must never be missed; the rest lives in the tools'
+    # docstrings and answers (S56-T01).
     instructions=(
-        "Curated Creatio development recipes for this solution: Classic UI (7.x) "
-        "pages, details and sections, Freedom UI (8.x) pages and Angular remote "
-        "modules, Mobile SDK handler modules, and C# server code. "
-        "Search this knowledge base BEFORE writing Creatio code - it carries the "
-        "project's idioms, naming rules and known traps that general knowledge "
-        f"does not have. Start with {_SEARCH}, then {_GET} for the full "
-        f"example. Before writing code read {_STYLE}: guide='csharp' for C#, "
-        "guide='frontend' for Classic UI, Freedom UI, remote modules and mobile - the "
-        "formatting, naming and architecture rules of Creatio platform code. "
-        "The Clio area covers the clio CLI (packages, SQL, schemas, pages, apps, "
-        f"rights, its own MCP server): {_CLIO_SEARCH} finds the "
-        f"block skill and the command reference; {_CLIO_GET} "
-        f"returns a command's full syntax, options and examples; {_CLIO_BLOCK} "
-        "returns the block's workflow and verified traps. "
-        f"Check every version-sensitive claim with {_call('search_facts', 'query')} before writing it."
+        "The Creatio knowledge base provides curated development recipes for Classic UI, "
+        "Freedom UI, remote modules, mobile and C#. It also provides style guides and platform facts. "
+        f"Start with {_SEARCH} for recipes, {_STYLE} for code style and {_FACTS} for facts. "
+        f"The Clio area covers CLI workflows and command reference through {_CLIO_SEARCH}. "
+        "Check every version-sensitive claim against the facts before writing it."
     ),
 )
 
@@ -121,6 +115,7 @@ ROLE = _role()
 
 DEFINED: list[str] = []     # every tool this file defines
 REGISTERED: list[str] = []  # the ones the profile let through
+_FACT_COUNTS: Counter[str] = Counter()
 
 
 def _annotations(tools) -> ToolAnnotations:
@@ -170,15 +165,21 @@ def _site_prerequisites(tool: str, arguments: dict) -> str:
 def _guarded(tool, fn, layout=None):
     """Check the declared capability before dispatching a published tool."""
     layout = layout or signature(fn)
-    logged = stats_log.instrument(fn)
 
     @wraps(fn)
     def invoke(*args, **kwargs):
         start = perf_counter()
         call = layout.bind(*args, **kwargs)
         call.apply_defaults()
+        supplied = call.arguments.copy()
         refusal = _site_prerequisites(tool, call.arguments)
         if not refusal:
+            @wraps(fn)
+            def answer(*args, **kwargs):
+                text = fn(*args, **kwargs)
+                return _with_facts(tool, text, supplied)
+
+            logged = stats_log.instrument(answer)
             return logged(*call.args, **call.kwargs) if CAPABILITIES[tool]["requires"] else logged(*args, **kwargs)
         if stats_log.enabled():
             folder = stats_log.stats_folder()
@@ -194,6 +195,48 @@ def _guarded(tool, fn, layout=None):
         return refusal
 
     return invoke
+
+
+def _with_facts(tool: str, text: str, arguments: dict) -> str:
+    """Append matching ledger facts within the space left by the tool's answer."""
+    if not isinstance(text, str) or text.startswith(("error:", "refused:")):
+        return text
+    terms = {word for value in arguments.values() if isinstance(value, str)
+             for word in re.findall(r"[\w-]+", value.casefold())}
+    if not terms:
+        return text
+    try:
+        attached = [record for record in facts.load() if tool in record.get("attachTo", ())
+                    and terms.intersection(name.casefold() for name in record["objects"] + record["kinds"])]
+    except (OSError, ValueError):
+        return text
+    if not attached:
+        return text
+    project = arguments.get("project") or arguments.get("env", "")
+    version = _platform_version(project)
+    cap = 600
+    if not arguments.get("detail") and arguments.get("part") != "all" and tool in CAPS:
+        cap = min(cap, CAPS[tool] - len(text))
+    elif tool == "env_sql":
+        cap = min(cap, ENV_SQL_CAP - len(text))
+    elif tool in ("process_runs", "process_error", "verify_pushed", "schema_layers"):
+        cap = min(cap, DETAILS_CAP - len(text))
+    lines = []
+    for record in sorted(attached, key=lambda record: record.get("severity") != "hard"):
+        scope = record["scope"]["platform"]
+        if version and scope and not any(version == v or version.startswith(v + ".") for v in scope):
+            continue
+        fact_id = record["id"]
+        statement = " ".join(record["statement"].split())
+        line = f'fact {fact_id}: {statement} ({_call("get_recipe", json.dumps(fact_id))})'
+        if len(line) + 1 <= cap:
+            lines.append(line)
+            cap -= len(line) + 1
+        if len(lines) == 3:
+            break
+    if lines and stats_log.enabled():
+        _FACT_COUNTS[tool] += len(lines)
+    return "\n".join([text, *lines])
 
 
 def _counted_tool(*args, **kwargs):
@@ -251,14 +294,21 @@ def kb() -> KnowledgeBase:
 
 @mcp.tool()
 def kb_overview() -> str:
-    """
+    """Recipe index: overview - browse areas and recipe counts.
     Map of the Creatio knowledge base: areas, topics and how many recipes each holds.
 
     Call this first when you do not know what the knowledge base covers. For a
     concrete task, go straight to search_recipes instead.
     """
     base = kb()
-    lines = [f"Creatio knowledge base at {base.root}", f"{len(base.recipes)} recipes.", ""]
+    lines = [
+        f"Creatio knowledge base at {base.root}", f"{len(base.recipes)} recipes.",
+        f"Before writing Creatio code, search with {_SEARCH} and read the full example with {_call('get_recipe', '<id>')}.",
+        f"Read {_STYLE} before writing or reviewing code. Use guide='csharp' for C# and guide='frontend' for client code.",
+        f"For Clio, {_CLIO_SEARCH} finds block skills and command references. "
+        f"{_CLIO_GET} shows syntax, options and examples. {_CLIO_BLOCK} shows workflows and verified traps.",
+        "",
+    ]
     for area, topics in base.areas().items():
         lines.append(f"{area} ({sum(topics.values())})")
         for topic, count in topics.items():
@@ -279,54 +329,56 @@ def kb_overview() -> str:
 
 
 @mcp.tool()
-def search_recipes(query: str, area: str = "", limit: int = 8) -> str:
-    """
+def search_recipes(query: str, area: str = "", limit: int = 8, offset: int = 0) -> str:
+    """Recipe search: search - find implementation examples by task.
     Find knowledge base recipes for a Creatio task, by keyword, API name or symptom - ALWAYS before writing Creatio code
     (the recipes carry the idioms, naming rules and known traps of this codebase). `query` in plain words
     ("filter a lookup field", "crt.OpenLookupPageRequest"); `area` narrows to ClassicUI, FreedomUI, RemoteModule, Mobile,
     Backend, SQL, Clio or Tools (empty searches everything: Classic and Freedom often have one recipe each for the same
-    task). A ranked list of ids with titles and summaries, or the whole recipe when exactly one matches; an empty `query` with
-    an `area` lists the area; `get_recipe` reads one.
+    task). One line per hit: id, area, the first sentence; `limit` (default 8, at most 25) hits a page, `offset` continues
+    (the tail says `showing N of M; next: ...`). The recipe itself when exactly one matches; an empty `query` with an `area`
+    lists the area; `get_recipe` reads one.
     """
     base = kb()
-    limit = max(1, min(limit, 25))
+    limit, offset = max(1, min(limit, 25)), max(offset, 0)
     results = [(r, 0.0) for r in base.list(area=area)] if area and not query.strip() else base.search(query, area=area or None, limit=25)
-    results = results if len(results) == 1 else results[:limit]
     if not results:
+        word = query.split()[0] if query.split() else "lookup"
         return (
             f'No recipe matched "{query}"'
             + (f" in area {area}" if area else "")
-            + ".\nTry fewer or more general words, or call kb_overview to see what exists."
+            + ".\nTry fewer or more general words, or call kb_overview to see what exists.\n"
+            + f"try: {_call('search_recipes', repr(word))}"
         )
-
     if len(results) == 1:
         return f"1 recipe for \"{query}\": [{results[0][0].area}] {results[0][0].id}\n\n" + get_recipe(results[0][0].id)
-    lines = [f'{len(results)} recipe(s) for "{query}"' + (f" in {area}" if area else "") + ":", ""]
-    for recipe, score in results:
-        lines.append(f"[{recipe.area}] {recipe.id}   (score {score:.1f})")
-        lines.append(f"    {recipe.title}")
-        summary = recipe.summary(300)
-        if summary:
-            lines.append(f"    {summary}")
-        lines.append("")
+    page = results[offset:offset + limit]
+    lines = []
+    for recipe, _ in page:
+        sentence = recipe.summary(300).split(". ")[0][:160] if recipe.description.strip() else recipe.title
+        lines.append(f"{recipe.id} [{recipe.area}] {sentence}")
+    if offset + len(page) < len(results):
+        lines.append(f"showing {len(page)} of {len(results)}; next: {_call('search_recipes', f'query, offset={offset + len(page)}')}")
     lines.append(f"Use {_call('get_recipe', '<id>')} to read the full recipe with its code.")
-    return "\n".join(lines)
+    return _with_details("\n".join(lines), CAPS["search_recipes"], "search_recipes")
 
 
 @mcp.tool()
-def get_recipe(recipe_id: str, part: str = "all") -> str:
-    """
-    The text of one recipe. `part`: `all` (default), `traps` (the Trap / Do not / Verified / Gap header lines - ask for
-    this FIRST), `summary` (the header), `code` (the code or the fenced blocks). `recipe_id`: the id search_recipes gave
+def get_recipe(recipe_id: str, part: str = "", detail: bool = False) -> str:
+    """Recipe content: get - read a summary, code, or a specific part.
+    The text of one recipe. By default the concise form: the summary and the traps (the Trap / Do not / Verified / Gap lines)
+    plus one line naming the size of the code. `part`: `code` (the code or the fenced blocks), `traps`, `summary` (the
+    header) or `all`; `detail=true` or `part="all"` answers the whole recipe. `recipe_id`: the id search_recipes gave
     (`Frontend/ClassicUI/Fields/HowToFilterLookupField`); a bare file name when unambiguous; for clio a command name
     (`execute-sql-script`), a block skill (`clio-sql-and-data`) or a file toolkit (`tools/objects` ... `tools/uitests`).
     The code is a template: schema and column names and the generated attribute suffixes are replaced with the project's.
-    A platform fact id returns its ledger record and evidence card path.
+    A platform fact id returns its ledger record and evidence card path. An answer is cut at 12000 characters
+    (the tail names a `details:` file) unless `detail=true` or `part="all"`.
     """
     if facts.FACT_ID.fullmatch(recipe_id):
         record, path = _fact_record(recipe_id)
         if record is None:
-            return f"No fact with id {recipe_id}."
+            return f"No fact with id {recipe_id}.\ntry: {_call('search_facts', repr('ledger'))}"
         return json.dumps({**record, "evidencePath": path.relative_to(_ROOT.parent).as_posix() if path else None},
                           ensure_ascii=False)
     base = kb()
@@ -336,12 +388,36 @@ def get_recipe(recipe_id: str, part: str = "all") -> str:
         if twins:
             lines = [f'"{recipe_id}" exists in more than one area. Pick one:', ""]
             lines += [f"[{r.area}] {r.id}" for r in twins]
+            lines.append(f"try: {_call('get_recipe', repr(twins[0].id))}")
             return "\n".join(lines)
         return (
             f'No recipe with id "{recipe_id}". '
-            "Use search_recipes to find the right id."
+            "Use search_recipes to find the right id.\n"
+            f"try: {_call('search_recipes', repr(recipe_id.rsplit('/', 1)[-1]))}"
         )
-    return _recipe_text(recipe, part)
+    whole = detail or part == "all"
+    text = _recipe_text(recipe, part or "all") if part or whole else _concise_recipe(recipe)
+    if text.startswith("error:"):
+        return f"{text}\ntry: " + _call("get_recipe", repr(recipe.id) + ', part="code"')
+    text = text.rstrip()
+    if not whole:
+        text = _with_details(text, CAPS["get_recipe"], "get_recipe")
+    return text + (
+        f"\n\nnext: {_call('get_code_style', 'guide=<guide>')} before writing code. "
+        "Use 'csharp' for C# and 'frontend' for client code."
+    )
+
+
+def _concise_recipe(recipe: Recipe) -> str:
+    """The summary, the traps it does not already hold, and one line that names the size of the code and the call that reads it."""
+    text = _recipe_text(recipe, "summary")
+    traps = recipe_part(recipe, "traps")
+    new = [line for line in traps.splitlines() if line not in text]
+    if not traps.startswith("(this recipe has no") and new:
+        text += "\n\n" + "\n".join(new)
+    code = recipe_part(recipe, "code")
+    size = 0 if code.startswith("(this recipe has no") else len(code.splitlines())
+    return text.rstrip() + f"\n\ncode: {size} lines - " + _call("get_recipe", repr(recipe.id) + ', part="code"')
 
 
 def _recipe_text(recipe: Recipe, part: str = "all") -> str:
@@ -374,7 +450,8 @@ def _fact_record(id: str) -> tuple[dict | None, Path | None]:
 
 @mcp.tool()
 def search_facts(query: str, object: str = "", kind: str = "", version: str = "") -> str:
-    """Search platform facts by claim or detail. Filter by stock object, schema kind or exact version."""
+    """Fact search: search - find platform facts by claim or detail.
+    Search platform facts by claim or detail. Filter by stock object, schema kind or exact version."""
     fact_id = query.strip().upper()
     terms = set() if facts.FACT_ID.fullmatch(fact_id) else set(tokenize(query))
     candidates = []
@@ -415,7 +492,8 @@ def _rank_facts(records: list[dict], terms: set[str]) -> list[dict]:
 
 @mcp.tool()
 def fact_evidence(id: str) -> str:
-    """Read evidence card paragraphs that mention a platform fact."""
+    """Fact evidence: read - locate supporting card paragraphs.
+    Read evidence card paragraphs that mention a platform fact."""
     record, path = _fact_record(id)
     if record is None:
         return f"No fact with id {id}."
@@ -434,7 +512,7 @@ def fact_evidence(id: str) -> str:
 
 @mcp.tool()
 def find_api(symbol: str, limit: int = 10) -> str:
-    """
+    """Recipe API references: find - locate recipes that use a symbol.
     Reverse lookup: which recipes use a given Creatio API symbol.
 
     Use this when you already have a symbol in hand and want to see it used
@@ -464,8 +542,8 @@ def find_api(symbol: str, limit: int = 10) -> str:
 
 
 @mcp.tool()
-def get_code_style(section: str = "", guide: str = "csharp") -> str:
-    """
+def get_code_style(section: str = "", guide: str = "csharp", detail: bool = False) -> str:
+    """Code style: get - read a guide or section.
     The code style and architecture guides of Creatio code, derived from the platform's own sources.
 
     guide="csharp" (default): back-end C# - formatting (tabs, CRLF, #region layout), naming, DI via
@@ -477,15 +555,21 @@ def get_code_style(section: str = "", guide: str = "csharp") -> str:
     Read the right guide BEFORE writing or reviewing Creatio code: recipes show WHAT to call;
     the guide says how the code must look.
 
-    section: optional - a section number ("4") or words from its heading
-             ("logging", "review checklist"). Empty returns the whole guide.
+    section: optional - a section number ("4") or words from its heading ("logging", "review checklist").
+             Empty answers the headings of the guide; a heading answers that one section.
+    detail:  true answers the whole guide when no section is given and lifts the cap of 8000 characters.
     """
     text = kb().code_style(section, guide)
     if text is None:
-        return f"No {guide} guide next to the knowledge base (csharp = CREATIO_CODE_STYLE.md, frontend = CREATIO_FRONTEND_CODE_STYLE.md)."
+        return (f"No {guide} guide next to the knowledge base (csharp = CREATIO_CODE_STYLE.md, frontend = CREATIO_FRONTEND_CODE_STYLE.md).\n"
+                f"try: {_call('get_code_style', 'guide=' + repr('csharp'))}")
     if not text:
-        return f'No section matches "{section}". Call {_STYLE} with no argument to see the headings.'
-    return text
+        return f'No section matches "{section}".\ntry: {_call("get_code_style", "guide=" + repr(guide))}'
+    if not section.strip() and not detail:
+        text = "\n".join(line for line in text.splitlines() if line.startswith("## "))
+    elif not detail:
+        text = _with_details(text.rstrip(), CAPS["get_code_style"], "get_code_style")
+    return text.rstrip() + "\n\nnext: " + _call("get_code_style", f"guide={guide!r}, section=<heading>")
 
 
 def _tools_path() -> None:
@@ -502,7 +586,7 @@ from creatio_schemas.describe import DEFAULT_LIMIT  # noqa: E402
 
 @mcp.tool()
 def describe_package(package: str, kind: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Package contents: describe - list schemas and filter by kind.
     What a Creatio package holds, one line per schema and SQL script: kind, name,
     caption, counts (columns, elements, rules, page elements) and the parent or the
     replaced base. Call this BEFORE reading any file of a package.
@@ -522,8 +606,30 @@ def describe_package(package: str, kind: str = "", limit: int = DEFAULT_LIMIT, o
 
 
 @mcp.tool()
-def describe_schema(package: str, schema: str, limit: int = DEFAULT_LIMIT, offset: int = 0, env: str = "") -> str:
+def describe_brief(package: str, project: str = "", limit: int = DEFAULT_LIMIT, detail: bool = False) -> str:
+    """Package briefing: describe - one read of a package before a plan.
+    The first read of a package, instead of a chain of describe / find / uses / recipe calls: the package line (assembly or
+    plain, its architecture level, what it depends on in the workspace), schema counts, the objects (parent, own columns,
+    lookups, copies in other packages), the processes (start timer / signal / none, a script, a custom user task), the pages
+    (Freedom or Classic, the object, the rules), up to ten platform facts for its kinds and the project's version, the next calls.
+
+    package: the package folder of a clio workspace.
+    project: project.json - `environment.platformVersion` filters the facts, `paths.architecture` gives the level.
+    limit:   object, process and page items to show (default 40, 0 = all); a cut answer ends with `showing N of M` and `next:`.
+    detail:  also each object's own columns, and no size cap.
     """
+    _tools_path()
+    from creatio_schemas.describe.brief import brief
+    try:
+        text = brief(package, project.strip() or None, limit, detail, _call)
+    except (OSError, KeyError, ValueError) as e:
+        return f"error: {e.args[0] if e.args else e}\ntry: {_call('describe_brief', json.dumps('<package folder>') + ', project=' + json.dumps('<project.json>'))}"
+    return text if detail else _with_details(text, CAPS["describe_brief"], "describe_brief")
+
+
+@mcp.tool()
+def describe_schema(package: str, schema: str, limit: int = DEFAULT_LIMIT, offset: int = 0, env: str = "") -> str:
+    """Schema structure: describe - summarize fields, elements, and properties.
     The summary of one schema - columns and flags of an object, elements, parameters
     and flows of a process, rules of a rule addon, elements and data sources of a
     Freedom UI page, engine and dependencies of a SQL script. 6x-40x fewer tokens than
@@ -579,7 +685,7 @@ for a window with the body's line numbers; a body over 120 lines starts with a l
 
 @mcp.tool()
 def describe_item(package: str, schema: str, query: str = "topics", limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Schema item: describe - query topics, fields, elements, and properties.
     One part of a schema, chosen by a query "<topic> [<name>] [key=value ...]"; "topics" lists what the schema can answer.
     The forms a task uses most: object "columns type=Lookup" / "column UsrAmount" / "map"; process "elements" / "element X" /
     "params" / "script Calc" (the decoded C# body); page "elements" / "handler crt.SaveRecordRequest" / "about UsrStatus" /
@@ -605,7 +711,7 @@ def describe_item(package: str, schema: str, query: str = "topics", limit: int =
 
 @mcp.tool()
 def index_workspace(path: str, rebuild: bool = False, stats: bool = False, env: str = "", project: str = "") -> str:
-    """
+    """Workspace index: build - index schemas and dependencies; stats - report coverage.
     Build or refresh the package index (`<workspace>/.creatio-index/index.sqlite`, one store for every package): per schema
     its kind, caption, summary, files and references. `path`: a clio workspace root, a packages folder or one package.
     The index checks itself against the disk on every describe_* / find_schema call: run this after a `clio pull-pkg`,
@@ -617,14 +723,14 @@ def index_workspace(path: str, rebuild: bool = False, stats: bool = False, env: 
     _tools_path()
     from creatio_schemas.describe import index_workspace as _iw
     try:
-        return _iw(path, rebuild, stats, env or None, project or None)
+        return _site_line(project) + _iw(path, rebuild, stats, env or None, project or None)
     except (FileNotFoundError, KeyError, ValueError) as e:
         return f"error: {e}"
 
 
 @mcp.tool()
 def list_lookups(path: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Lookup columns: list - show lookup references in a workspace.
     Which lookup holds this status or type, with its values: every lookup object of a workspace or
     package - an object whose parent chain reaches
     BaseLookup, through the workspace's own objects or the stock ones - one line each:
@@ -644,7 +750,7 @@ def list_lookups(path: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
 
 @mcp.tool()
 def resolve_caption(path: str, text: str, kind: str = "", culture: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Schema caption: resolve - find names by localized caption.
     The workspace by what the users call things: a caption (or a `Usr` name) in, the objects, pages, columns, page elements,
     process parameters and lookup values that carry it out, one line each, best match first (the whole caption, then a whole
     word, then a part; at equal match: object, page, column, element, parameter, lookup value). Call this FIRST on a task text
@@ -664,7 +770,7 @@ def resolve_caption(path: str, text: str, kind: str = "", culture: str = "", lim
 
 @mcp.tool()
 def find_schema(path: str, schema: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Schema location: find - list copies across workspace packages.
     Where a schema lives and what touches it, without searching: the package, kind,
     summary, every file with its absolute path, the schemas it refers to and the schemas
     and data bindings that refer to it (across the workspace). Call this before reading
@@ -681,7 +787,7 @@ def find_schema(path: str, schema: str, limit: int = DEFAULT_LIMIT, offset: int 
 
 @mcp.tool()
 def find_text(path: str, pattern: str, kind: str = "", context: int = 0, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Workspace source: search - find text in schema files.
     A regex over the lines of every file the package index knows - the answer to "where is this text" without a Grep
     over raw schema files: one line per hit, `<Package>/<Item> (<kind>) <line>: <text>`, `context` lines around each.
     `kind` keeps one kind (object, page, rules, sql, csharp, data, ...); `kind="resource"` searches the resource XML the
@@ -704,7 +810,7 @@ def find_text(path: str, pattern: str, kind: str = "", context: int = 0, limit: 
 
 @mcp.tool()
 def schema_deps(path: str, schema: str, direction: str = "both", kind: str = "", via: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Schema dependencies: trace - list incoming and outgoing references.
     The typed dependency graph around one schema, from the workspace index: `depends on` (its
     parent, lookup columns, data sources, signals, sub-processes, details, mixins, bindings) and
     `dependents` (every object, process, page, DCM, rule, binding or C# listener of the workspace
@@ -726,7 +832,7 @@ def schema_deps(path: str, schema: str, direction: str = "both", kind: str = "",
 
 @mcp.tool()
 def schema_impact(path: str, schemas: str, tasks: str = "", current: str = "", md: bool = False, limit: int = DEFAULT_LIMIT, kind: str = "") -> str:
-    """
+    """Schema change impact: trace - find dependents and active task locks.
     What a change to these schemas touches: every typed dependent (pages, processes, rules, DCM,
     bindings, listeners) of each schema, and - with `tasks` (the loop's tasks folder from
     project.json paths.tasks) - the other active task folders that change or depend on them, from
@@ -751,7 +857,8 @@ def schema_impact(path: str, schemas: str, tasks: str = "", current: str = "", m
 
 @mcp.tool()
 def merge_plan(path: str, schemas: str = "", env: str = "", limit: int = DEFAULT_LIMIT, offset: int = 0, direction: str = "up") -> str:
-    """What collapsing the replacing layers of a schema into one would do, without writing anything: per schema
+    """Merge plan: preview - show the impact of collapsing schema layers.
+    What collapsing the replacing layers of a schema into one would do, without writing anything: per schema
     `<Schema> <kind>: <N> layers, target <package>` (`direction` "up", the default: the top package, the one that depends on
     every other layer's package, `depends: unchanged`, and `conflict reference from below` when a package under the top names
     a column a removed layer adds; "down": the lowest package, which gains the removed packages' dependencies), `layer <pkg>: +n columns / elements / methods` in
@@ -772,7 +879,8 @@ def merge_plan(path: str, schemas: str = "", env: str = "", limit: int = DEFAULT
 
 @mcp.tool()
 def merge_layers(path: str, schema: str, target: str = "", env: str = "", direction: str = "up") -> str:
-    """The replacing layers of one OBJECT or PAGE (Freedom or Classic) collapsed into one layer of the target package -
+    """Merge layers: preview - collapse replacing object or page layers into one.
+    The replacing layers of one OBJECT or PAGE (Freedom or Classic) collapsed into one layer of the target package -
     printed, NEVER written: the merge plan lines, then `write <file>` / `delete <folder>` for each file, or `stopped: ...
     - nothing written` (a conflict, siblings whose order only the site knows, a site row that still points at a layer to
     remove, a Classic method that cannot fold, a reference from below). A page: its diff arrays concatenated in fold order, a
@@ -793,7 +901,8 @@ def merge_layers(path: str, schema: str, target: str = "", env: str = "", direct
 
 @mcp.tool()
 def merge_package(path: str, child: str, parent: str, env: str = "") -> str:
-    """One CHILD package folded into its PARENT - printed, NEVER written: one line per item, `layer <kind> <Name> -> <parent>
+    """Merge package: preview - fold a child package into its parent.
+    One CHILD package folded into its PARENT - printed, NEVER written: one line per item, `layer <kind> <Name> -> <parent>
     ... merge` for a schema both replace (merged through merge_layers' engines), `move <kind> <Name> -> <parent> uid kept` for
     what the child owns (processes, own objects and pages, bindings, SQL scripts, Files/cs), `depends <pkg>: DependsOn <child>
     -> <parent>` for the packages to redirect, `note` lines, and `stop` lines (a name clash, a Custom layer on the site, a rule
@@ -811,7 +920,8 @@ def merge_package(path: str, child: str, parent: str, env: str = "") -> str:
 
 @mcp.tool()
 def merge_run(path: str, child: str, parent: str, env: str, evidence: str) -> str:
-    """The rehearsal of the whole package-merge procedure, NEVER merging or pushing: the plan (plan.txt), the baseline cases
+    """Merge rehearsal: capture - save the plan, baseline cases, and evidence.
+    The rehearsal of the whole package-merge procedure, NEVER merging or pushing: the plan (plan.txt), the baseline cases
     generated from the child (cases/) unless the folder has some, every case run on the site `env` (before/report.*; a red case
     stops), a snapshot of every object and page of the plan (before/<Schema>.snapshot), then `rehearsal: nothing written`. Evidence
     goes to the `evidence` folder; the last line is the first stop or the rehearsal line, `exit code` 1 on a stop. To merge, the
@@ -832,7 +942,7 @@ def push_package(package: str, env: str, probe: bool = False, dry_run: bool = Fa
                  baseline: str = "", skip_drift: bool = False, skip_foreign_files: bool = False,
                  skip_sql_dates: bool = False, skip_compile_package: bool = False, allow_removed: str = "", page: str = "",
                  skip_stale_bin: bool = False, build: bool = False) -> str:
-    """
+    """Push package: install - load, compile, and optionally probe schemas on a site.
     Install a package with the push CLI's checks around it: drift (schemas modified on the site after the package's last
     commit), dropped dependencies, task ownership (`project` + `task`, or `tasks`), SQL dates, IsChanged cleared, push-pkg,
     the compilation (the log of push-pkg's own build, then compile-package for an assembly package; never
@@ -864,7 +974,7 @@ def push_package(package: str, env: str, probe: bool = False, dry_run: bool = Fa
                                   dry_run=dry_run, force=force)
         except (OSError, KeyError, ValueError, RuntimeError) as e:
             out, code = [f"error: {type(e).__name__}: {e.args[0] if e.args else e}"], 2
-        return "\n".join(out + [f"exit code {code}"])
+        return _site_line(project) + "\n".join(out + [f"exit code {code}"])
     lines: list[str] = []
     # the answer is the summary, the whole log a file (a dry run's answer is its commands)
     task_folder = _push.resolve_task(task or None, tasks or None, project or None)  # a relative task under the project's paths.tasks, not the server's cwd
@@ -881,7 +991,37 @@ def push_package(package: str, env: str, probe: bool = False, dry_run: bool = Fa
         lines.append(f"error: {e.args[0] if e.args else e}")
         code = 2
     lines.append(f"exit code {code}")
-    return "\n".join(lines)
+    return _site_line(project) + "\n".join(lines)
+
+
+def _site_fingerprint(project: str, cfg: dict) -> dict:
+    """Read the project's local site fingerprint when present."""
+    try:
+        workspace = (cfg.get("paths") or {}).get("workspace") or cfg["package"]["workspace"]
+        file = Path(project).resolve().parent / workspace / ".creatio-env" / f"{cfg['environment']['clioName']}.json"
+        return json.loads(file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _platform_version(project: str) -> str:
+    """Prefer the cached platform version to the version declared in the project."""
+    if not project.endswith(".json"):
+        return ""
+    try:
+        cfg = json.loads(Path(project).read_text(encoding="utf-8-sig"))
+        return _site_fingerprint(project, cfg).get("platformVersion") or cfg["environment"].get("platformVersion", "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+def _site_line(project: str) -> str:
+    """Format the project's cached site fingerprint for a tool answer."""
+    try:
+        cfg = json.loads(Path(project).read_text(encoding="utf-8-sig"))
+        return f"site {_site_fingerprint(project, cfg)['fingerprint'][:8]}\n"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
 
 
 def _package_path(package: str, project: str = "") -> str:
@@ -915,13 +1055,16 @@ def _site(env: str):
 
 
 @mcp.tool()
-def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write: bool = False) -> str:
-    """Run SQL on a Creatio environment through clio and return the rows as JSON (one object per row). Several
+def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write: bool = False, detail: bool = False) -> str:
+    """SQL query: run - execute statements and return rows.
+    Run SQL on a Creatio environment through clio and return the rows as JSON (one object per row). Several
     statements (`;` at a line end) run one by one and each answers under `-- statement k` with its own rows, or
     `affected: N` when it has none. A statement that is not select / with / show / explain is refused unless
     `write=true`; with it the answer ends with `affected: N`. `out=<file.csv>` writes every row of the last statement
     that returned rows (UTF-8 with BOM, `;`) and answers `N rows -> file` and the first five. Table and column names:
-    `describe_table` first, not a guess. An `[ERR]` from the database comes back as `error: ...`. `env`: a clio name or a project.json path."""
+    `describe_table` first, not a guess. A GUID column `<X>Id` is answered as `<X>: <Name>` when table `<X>` can be read
+    (`CreatedBy`, `ModifiedBy`, `Owner` read `Contact`), else it stays; `detail=true` keeps every GUID. An `[ERR]` from the database
+    comes back as `error: ...` and a last line `try: ...`. `env`: a clio name or a project.json path."""
     import csv
     import json
     import re
@@ -930,7 +1073,7 @@ def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write
     statements = split_statements(sql)
     bare = [re.sub(r"--[^\n]*|/\*.*?\*/", " ", st, flags=re.S).strip().lower() for st in statements]
     if not write and any(not re.match(r"(select|with|show|explain)\b", b) for b in bare):
-        return "error: a writing statement needs write=true"
+        return "error: a writing statement needs write=true\n" + f"try: {_call('env_sql', 'env, sql, write=true')}"
     answers, last_rows, affected = [], [], 0
     try:
         db = _site(env)
@@ -943,11 +1086,12 @@ def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write
                 affected += counts[0]
             answers.append((k, rows, counts[0] if counts else None))
     except (OSError, KeyError, ValueError, RuntimeError) as e:
-        return f"error: {e.args[0] if e.args else e}"
+        return f"error: {e.args[0] if e.args else e}\n" + "try: " + _call("env_sql", 'env, "select ... limit 20"')
     lines = []
     all_rows = []
     for k, rows, n in answers:
-        body = [json.dumps(r, ensure_ascii=False, default=str) for r in rows]
+        shown_rows = rows if detail or (out and rows is last_rows) else _name_ids(db, rows)  # the CSV keeps the GUIDs
+        body = [json.dumps(r, ensure_ascii=False, default=str) for r in shown_rows]
         all_rows.extend(body)
         if out and rows is last_rows:
             columns = list(dict.fromkeys(c for r in rows for c in r))
@@ -970,7 +1114,8 @@ def env_sql(env: str, sql: str, limit: int = DEFAULT_LIMIT, out: str = "", write
 
 @mcp.tool()
 def describe_table(env: str, table: str) -> str:
-    """The real shape of a database table on a site, so no column name is guessed: one line per column
+    """Column metadata: describe - inspect a database table on a site.
+    The real shape of a database table on a site, so no column name is guessed: one line per column
     (`name type[(length)] [null]`), then `primary key: ...` and `foreign key: <column> -> <table>.<column>`.
     Creatio table names are the object names (`UsrOrder`); a column of a lookup is `<Column>Id`. Read-only. `env`: a clio name or a project.json path."""
     import re
@@ -999,7 +1144,8 @@ def describe_table(env: str, table: str) -> str:
 
 @mcp.tool()
 def env_call(env: str, method: str, path: str, body: str = "") -> str:
-    """Call a site path with login and CSRF: `rest/<Svc>/<Method>`, `ServiceModel/<Svc>.svc/<Method>`,
+    """Site service: call - send an authenticated HTTP request to an endpoint.
+    Call a site path with login and CSRF: `rest/<Svc>/<Method>`, `ServiceModel/<Svc>.svc/<Method>`,
     `odata/<Entity>`, `ServiceModel/ProcessEngineService.svc/RunProcess`. `method` GET/POST/PATCH/DELETE, `body` a JSON
     text. Returns `status: N` and the JSON answer (a JSON string inside an XML answer is unwrapped), or
     `error: <status>: <reason>` with the reason taken from the WCF fault page. Writes whatever the call writes. `env`: a clio name or a project.json path."""
@@ -1017,7 +1163,8 @@ def env_call(env: str, method: str, path: str, body: str = "") -> str:
 
 @mcp.tool()
 def env_odata(env: str, entity: str, select: str = "", filter: str = "", top: int = 20) -> str:
-    """Read records of an object through OData 4: `select` comma-separated columns (a lookup is `<Column>Id`),
+    """OData records: read - select, filter, and limit rows.
+    Read records of an object through OData 4: `select` comma-separated columns (a lookup is `<Column>Id`),
     `filter` an OData expression (`Name eq 'x'`; a lookup is compared as `UsrContact eq <guid>` and sent as the path
     `UsrContact/Id eq <guid>`, the form the platform wants in a filter), at most `top` rows, as JSON - one object per line. `env`: a clio name or a project.json path."""
     import json
@@ -1029,7 +1176,73 @@ def env_odata(env: str, entity: str, select: str = "", filter: str = "", top: in
 
 
 ENV_SQL_CAP = 8000
-DETAILS_CAP = 8000
+DETAILS_CAP = 6000
+CAPS = {"get_recipe": 12000, "search_recipes": 4000, "get_code_style": 8000, "env_sql": ENV_SQL_CAP, "describe_brief": 8000,  # characters (S54-T03, T10); a longer answer is cut with a `details:` file
+        **dict.fromkeys(("process_runs", "process_error", "verify_pushed", "schema_layers", "cases_from_package", "sample_records", "lookup_values",
+                         "find_record", "record_context", "record_history", "role_members", "user_roles", "role_diff"), DETAILS_CAP)}
+
+_GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+_NAMED_ID = re.compile(rf"(?<=\S) \({_GUID}\)")  # `Name (guid)`
+_RECORD_HEAD = re.compile(rf"^(\S+) ({_GUID})$")  # `UsrOrder <guid>`
+_MORE = re.compile(r"^  \.\.\. (\d+) more(?:; next: offset=(\d+))?")
+_NOT_NAMED = {"CreatedBy": "Contact", "ModifiedBy": "Contact", "Owner": "Contact"}  # `<X>Id` columns whose table is not `<X>`
+
+
+def _name_ids(db, rows: list[dict]) -> list[dict]:
+    """Contract rule 1 for `env_sql`: a `<X>Id` GUID reads as `<X>: <Name>` when table `<X>` has that row; any other stays as it is."""
+    table = lambda column: _NOT_NAMED.get(column[:-2], column[:-2])
+    wanted: dict[str, set[str]] = {}
+    for row in rows:
+        for column, value in row.items():
+            if column.endswith("Id") and column != "Id" and isinstance(value, str) and re.fullmatch(_GUID, value) and re.fullmatch(r"[A-Za-z_]\w*", table(column)):
+                wanted.setdefault(table(column), set()).add(value)
+    names: dict[str, dict[str, str]] = {}
+    for name, ids in wanted.items():
+        listed = ", ".join(f"'{i}'" for i in sorted(ids)[:200])  # shortcut: 200 ids per table, the rest stay GUIDs; upgrade when a page needs more
+        try:
+            names[name] = {str(r["Id"]).lower(): r["Name"] for r in db.sql(f'select "Id", "Name" from "{name}" where "Id" in ({listed})') if r.get("Name")}
+        except (OSError, KeyError, ValueError, RuntimeError):
+            pass  # no such table, or no Name column: the GUIDs stay
+    out = []
+    for row in rows:
+        new = {}
+        for column, value in row.items():
+            name = names.get(table(column), {}).get(str(value).lower()) if column.endswith("Id") and column != "Id" else None
+            new[column[:-2] if name and column[:-2] not in row else column] = name or value
+        out.append(new)
+    return out
+
+
+def _ids_last(text: str) -> str:
+    """Contract rule 1 for record blocks: `Name (guid)` reads `Name`; a record's `Id` is printed once, as the last line of its block."""
+    out, head, body = [], None, []
+
+    def close():
+        if head:
+            out.extend([head[0], *[l for l in body if not l.startswith("  Id = ")], f"  Id = {head[1]}"])
+
+    for line in _NAMED_ID.sub("", text).split("\n"):
+        match = _RECORD_HEAD.match(line)
+        if match or not (head and line.startswith("  ") and not line.startswith("  ...")):
+            close()
+            head, body = match.groups() if match else None, []
+            if not match:
+                out.append(line)
+        else:
+            body.append(line)
+    close()
+    return "\n".join(out)
+
+
+def _tail(text: str, tool: str, args: str) -> str:
+    """Contract rule 2: a `  ... N more` tail reads `showing K of M; next: <the call that continues>`."""
+    head, _, last = text.rpartition("\n")
+    match = _MORE.match(last)
+    if not match:
+        return text
+    shown = int(match[2]) if match[2] else len(head.split("\n"))
+    more = f"offset={shown}" if match[2] else "limit=0"
+    return f"{head}\nshowing {shown} of {shown + int(match[1])}; next: {_call(tool, f'{args}, {more}')}"
 
 
 def _with_details(text: str, cap: int, name: str, *, preview: str | None = None) -> str:
@@ -1075,24 +1288,27 @@ def _with_details(text: str, cap: int, name: str, *, preview: str | None = None)
     return "\n".join([*shown, tail])
 
 
-def _answer(env: str, work, limit: int = DEFAULT_LIMIT, *, details: str = "") -> str:
-    """`work(Environment)` -> text, cut to `limit` lines; a failure is `error: ...`."""
+def _answer(env: str, work, limit: int = DEFAULT_LIMIT, *, details: str = "", detail: bool = False, args: str = "") -> str:
+    """`work(Environment)` -> text, cut to the tool's `CAPS` size (`detail` lifts it) and to `limit` lines (the tail names the call `tool(args, ...)`
+    that continues); a failure is `error: ...`."""
     from creatio_schemas.describe import cut
     _tools_path()
     try:
         text = work(_site(env))
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
-    if details:
-        text_with_details = _with_details(text, DETAILS_CAP, details)
+    if details and not detail:
+        text_with_details = _with_details(text, CAPS.get(details, DETAILS_CAP), details)
         if text_with_details != text:
             return text_with_details
-    return "\n".join(cut(text.splitlines(), limit, "lines")) or "(nothing)"
+    shown = "\n".join(cut(text.splitlines(), limit, "lines")) or "(nothing)"
+    return _tail(shown, details, args) if args else shown
 
 
 @mcp.tool()
 def run_process(env: str, process: str, params: str = "", results: str = "") -> str:
-    """Start a business process on a clio environment (ProcessEngineService.svc/RunProcess) and read its run back in one
+    """Process execution: run - start a business process and read its results.
+    Start a business process on a clio environment (ProcessEngineService.svc/RunProcess) and read its run back in one
     answer: `ok` or `FAILED <reason>` with the process id, each result parameter, then the run's `SysProcessLog` row -
     status, start, end and the first line of the error (`process_error` gives the whole error and the element it stopped
     on). `params` is a JSON object (`{"OrderId": "<guid>", "Quantity": 3}`), `results` a comma list of result parameter
@@ -1127,28 +1343,32 @@ def run_process(env: str, process: str, params: str = "", results: str = "") -> 
 
 @mcp.tool()
 def process_runs(env: str, process: str = "", record: str = "", since: str = "", until: str = "", limit: int = 20,
-                 window: int = 30, time_zone: str = "", noise: str = "", steps: bool = False, element: str = "", status: str = "") -> str:
-    """What ran when this record changed (`record=UsrOrder:<id>`), or the runs of one process: the business-process runs of `SysProcessLog`, each with its start (UTC and `time_zone`), process, status,
+                 window: int = 30, time_zone: str = "", noise: str = "", steps: bool = False, element: str = "", status: str = "",
+                 detail: bool = False) -> str:
+    """Process runs: list - inspect execution status by process or record.
+    What ran when this record changed (`record=UsrOrder:<id>`), or the runs of one process: the business-process runs of `SysProcessLog`, each with its start (UTC and `time_zone`), process, status,
     log id, owner and the first line of its error; the state in brackets is completed, running, failed or cancelled. `process` (name or UId - every copy of that schema) gives its newest
     `limit` runs; `record` (`<Entity>:<Id>`) gives every run that started within `window` seconds of a change of that
     record or of a row pointing at it (its details), oldest first - "what ran when the manager pressed the button".
-    `since` / `until` (`2026-11-11T08:00`, UTC unless a zone is written) bound the start. `noise` (comma list of names or
+    `since` / `until` (`YYYY-MM-DDTHH:MM`, UTC unless a zone is written) bound the start. `noise` (comma list of names or
     prefixes, as `project.json` `environment.noiseProcesses`) hides those processes with a line saying how many. `steps` prints
     under each run the elements it went through (`SysProcessElementLog`: caption, status, start .. end in UTC). A process with no run
     on a site whose `SysProcessLog` is empty answers `process logging is off`. `element` (its caption, or its element UId) with
     `status=running` instead counts the tasks of that element still open (`SysProcessElementLog`, no end date): the count, then one
     line per task - start, run id, the record the run waits on, the owner. A stuck one is cancelled by its run id with
-    `env/proc-runs.py cancel` (dev sites only). Read-only. `env`: a clio name or a project.json path."""
+    `env/proc-runs.py cancel` (dev sites only). The answer names the process and the user, the run id once; `detail=true` lifts the
+    6000-character cap. Read-only. `env`: a clio name or a project.json path."""
     from creatio_schemas.runs import process_runs as _runs, render_runs
     return _answer(env, lambda e: render_runs(_runs(e, process.strip() or None, record.strip() or None, since.strip() or None,
                                                     until.strip() or None, max(1, min(limit, 200)), max(0, window),
                                                     [n.strip() for n in noise.split(",") if n.strip()], time_zone or None, steps,
-                                                    element.strip() or None, status.strip() or None)), details="process_runs")
+                                                    element.strip() or None, status.strip() or None)), details="process_runs", detail=detail, limit=0)
 
 
 @mcp.tool()
 def process_timers(env: str, process: str, record: str = "", window: int = 30, time_zone: str = "", workspace: str = "") -> str:
-    """The pending timers of a process (every copy of its schema), soonest first: the fire time in UTC and `time_zone`, the
+    """Process timers: list - inspect pending fire times.
+    The pending timers of a process (every copy of its schema), soonest first: the fire time in UTC and `time_zone`, the
     timer element's caption, its state, and the run and element ids. A timer is a Quartz trigger (`qrtz_triggers`) whose group is
     the id of the run's element in `SysProcessElementLog`; its time is .NET ticks, converted here. A timer-started process with no
     run is listed too: its CRON start trigger (group = the schema UId) as `(start timer)` with its CRON and trigger name, no run.
@@ -1160,7 +1380,8 @@ def process_timers(env: str, process: str, record: str = "", window: int = 30, t
 
 @mcp.tool()
 def fire_timer(env: str, process: str, record: str, project: str, timer: str = "", delay: int = 20, time_zone: str = "") -> str:
-    """Moves one pending timer of the run around `record` (`<Entity>:<Id>`) to now + `delay` seconds, so the step after it can be
+    """Timer execution: reschedule - bring a pending process timer forward.
+    Moves one pending timer of the run around `record` (`<Entity>:<Id>`) to now + `delay` seconds, so the step after it can be
     checked without waiting a day, or, with `record` empty, the CRON start trigger of a timer-started process, so its first run starts
     now: `update qrtz_triggers set next_fire_time = <ticks> where trigger_name = ... and job_group = <element id>` (`trigger_group =
     <schema UId>` for a start trigger), then the row read back (`read back: due ... (<state>)`).
@@ -1179,56 +1400,68 @@ def fire_timer(env: str, process: str, record: str, project: str, timer: str = "
 
 
 @mcp.tool()
-def process_error(env: str, log_id: str, time_zone: str = "") -> str:
-    """One run's error in full (`SysProcessLog.ErrorDescription` without the platform's stack frames, the message chain
+def process_error(env: str, log_id: str, time_zone: str = "", detail: bool = False) -> str:
+    """Process error: read - retrieve a failed run's message chain.
+    One run's error in full (`SysProcessLog.ErrorDescription` without the platform's stack frames, the message chain
     kept) and the element it stopped on (`SysProcessElementLog`: caption, status, start). `log_id` is the id
-    `process_runs` or `run_process` printed. Read-only."""
+    `process_runs` or `run_process` printed. `detail=true` lifts the 6000-character cap. Read-only."""
     from creatio_schemas.runs import process_error as _error, render_error
-    return _answer(env, lambda e: render_error(_error(e, log_id.strip(), time_zone or None)), details="process_error")
+    return _answer(env, lambda e: render_error(_error(e, log_id.strip(), time_zone or None)), details="process_error", detail=detail, limit=0)
 
 
 @mcp.tool()
-def find_record(env: str, id: str, objects: str = "", everywhere: bool = False, time_zone: str = "") -> str:
-    """Which table holds this Id? Scans the base tables that have a uuid `Id` (`objects`, comma-separated names, first;
+def find_record(env: str, id: str, objects: str = "", everywhere: bool = False, time_zone: str = "", detail: bool = False) -> str:
+    """Record ID: find - identify the table holding a row.
+    Which table holds this Id? Scans the base tables that have a uuid `Id` (`objects`, comma-separated names, first;
     the workspace's objects are the usual hint) in unions of 50 and stops at the first batch that holds it unless
     `everywhere`. Answers the table, the record's caption (Name, Caption, Title...), and the dates and authors of its
-    creation and last change in UTC and `time_zone` (`+03:00` or an IANA name). Read-only."""
+    creation and last change in UTC and `time_zone` (`+03:00` or an IANA name). `detail=true` lifts the 6000-character cap. Read-only."""
     from creatio_schemas.records import find_record as _find, render_hits
-    return _answer(env, lambda e: render_hits(_find(e, id, [o.strip() for o in objects.split(",") if o.strip()], everywhere, time_zone or None)))
+    return _answer(env, lambda e: render_hits(_find(e, id, [o.strip() for o in objects.split(",") if o.strip()], everywhere, time_zone or None)),
+                   details="find_record", detail=detail, limit=0)
 
 
 @mcp.tool()
-def record_context(env: str, entity: str, id: str, columns: str = "", depth: int = 1, time_zone: str = "", limit: int = DEFAULT_LIMIT) -> str:
-    """One record as the database holds it: its columns with every lookup named (`Name` of the referenced row, found
+def record_context(env: str, entity: str, id: str, columns: str = "", depth: int = 1, time_zone: str = "", limit: int = DEFAULT_LIMIT,
+                   detail: bool = False) -> str:
+    """Record context: read - show column values and lookup names.
+    One record as the database holds it: its columns with every lookup named (`Name` of the referenced row, found
     through the foreign keys), then the tables that have a row pointing at it with the count and the first 20 rows.
     `columns` is a comma list with `*` wildcards (default: every column with a value); `depth` 0 the record only,
-    1 + the rows pointing at it, 2 + their lookups named. Read-only."""
+    1 + the rows pointing at it, 2 + their lookups named. A lookup reads as its Name and the record's `Id` is the last line of the
+    record; `detail=true` prints every GUID where the library puts it. Read-only."""
     from creatio_schemas.records import record_context as _context, render_context
-    return _answer(env, lambda e: render_context(_context(e, entity, id, columns, max(0, min(depth, 2)), time_zone or None)), limit)
+    shape = (lambda text: text) if detail else _ids_last
+    return _answer(env, lambda e: shape(render_context(_context(e, entity, id, columns, max(0, min(depth, 2)), time_zone or None))), limit,
+                   details="record_context", detail=detail, args="env, entity, id")
 
 
 @mcp.tool()
-def record_history(env: str, record: str, column: str = "", clusters: int = 0, time_zone: str = "", limit: int = DEFAULT_LIMIT) -> str:
-    """The change log of one record (`record=UsrOrder:<id>`) from the object's `Sys<Entity>Log`: per change when, who and per
+def record_history(env: str, record: str, column: str = "", clusters: int = 0, time_zone: str = "", limit: int = DEFAULT_LIMIT,
+                   detail: bool = False) -> str:
+    """Record history: read - show changes, timestamps, and users.
+    The change log of one record (`record=UsrOrder:<id>`) from the object's `Sys<Entity>Log`: per change when, who and per
     column `was -> became` (an insert lists the columns that have a value; a lookup is logged by its text). `column` keeps the
     changes of one column. `clusters` (milliseconds) adds, for each change, the other records of the entity the same user changed
     within that many milliseconds - "closing one order closed the user's other orders in the same millisecond". An object with no
-    log table answers `change tracking is off for <Entity>`. Read-only."""
+    log table answers `change tracking is off for <Entity>`. `detail=true` prints every GUID and lifts the 6000-character cap. Read-only."""
     from creatio_schemas.records import record_history as _history, render_history
 
     def work(e):
         answer = _history(e, record.strip(), column.strip(), max(0, clusters), time_zone or None)
         answer["column"] = column.strip()
-        return render_history(answer)
+        text = render_history(answer)
+        return text if detail else _NAMED_ID.sub("", text)
 
-    return _answer(env, work, limit)
+    return _answer(env, work, limit, details="record_history", detail=detail, args="env, record")
 
 
 @mcp.tool()
 def column_transitions(env: str, column: str, from_: str = "", to: str = "", since: str = "", out: str = "", time_zone: str = "",
                        limit: int = DEFAULT_LIMIT) -> str:
-    """Every change of one column over all records of an object, from its change log: `column=UsrOrder.UsrStatus`, each line the time,
-    the record, `from -> to` and who. `from_` / `to` (case-blind) keep matching transitions, `since` (`2026-11-01` or `2026-11-01T08:00`, UTC)
+    """Column transitions: trace - list value changes across records.
+    Every change of one column over all records of an object, from its change log: `column=UsrOrder.UsrStatus`, each line the time,
+    the record, `from -> to` and who. `from_` / `to` (case-blind) keep matching transitions, `since` (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, UTC)
     the later ones. `out` writes every transition to a CSV (UTF-8 with a BOM, `;`) and the answer names the file. An insert is a transition
     from empty; a lookup reads as the log has it (its text). Reads at most 50000 log rows. Read-only."""
     from creatio_schemas.records import column_transitions as _transitions, render_transitions, transitions_csv
@@ -1242,28 +1475,37 @@ def column_transitions(env: str, column: str, from_: str = "", to: str = "", sin
 
 
 @mcp.tool()
-def lookup_values(env: str, lookup: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """What a lookup holds on the site, instead of a `select` on a guessed table: `<lookup>: N rows`, then one line per row
-    `Id  Name  [Code]  [Description cut to 60]` ordered by Name, a page of `limit` (0 = all) from `offset` with a
-    `next: offset=` tail. A missing table says so (and names `Usr<lookup>` when that one exists). Read-only. `env`: a clio name or a project.json path."""
+def lookup_values(env: str, lookup: str, limit: int = DEFAULT_LIMIT, offset: int = 0, detail: bool = False) -> str:
+    """Lookup values: list - read rows and captions from a site.
+    What a lookup holds on the site, instead of a `select` on a guessed table: `<lookup>: N rows`, then one line per row
+    `Name  [Code]  [Description cut to 60]  Id <guid>` ordered by Name (`detail=true`: the Id first, as the library prints it), a page of `limit`
+    (0 = all) from `offset` with a `showing N of M; next: ...` tail. A missing table says so (and names `Usr<lookup>` when that one exists). Read-only. `env`: a clio name or a project.json path."""
     from creatio_schemas.testdata import lookup_values as _values
-    return _answer(env, lambda e: _values(e, lookup.strip(), max(limit, 0), max(offset, 0)), 0)
+    def work(e):
+        text = _values(e, lookup.strip(), max(limit, 0), max(offset, 0))
+        return text if detail else re.sub(rf"^({_GUID})  (.+)$", r"\2  Id \1", text, flags=re.M)
+
+    return _answer(env, work, 0, details="lookup_values", detail=detail, args="env, lookup")
 
 
 @mcp.tool()
-def sample_records(env: str, entity: str, filter: str = "", n: int = 3, columns: str = "", limit: int = DEFAULT_LIMIT) -> str:
-    """`n` records of an object (at most 50; the newest by CreatedOn when `filter` is empty), one block each:
-    `Column (type) = value`, every lookup as the referenced row's Name and its Id (`<id> (no row)` when the row is gone).
+def sample_records(env: str, entity: str, filter: str = "", n: int = 3, columns: str = "", limit: int = DEFAULT_LIMIT, detail: bool = False) -> str:
+    """Record samples: read - show a filtered sample of object rows.
+    `n` records of an object (at most 50; the newest by CreatedOn when `filter` is empty), one block each:
+    `Column (type) = value`, every lookup as the referenced row's Name (`<id> (no row)` when the row is gone) and the record's `Id` once, as the
+    last line of the block; `detail=true` prints every GUID where the library puts it.
     `filter` is a SQL `where` fragment (`"UsrAmount" > 10`) - one fragment, no `;`, no writing word. The system columns
     (CreatedOn, ModifiedBy, ProcessListeners...) show only when `columns` names them. Read the values; never copy them
     into a case - `make_fixture` makes the case's record. Read-only. `env`: a clio name or a project.json path."""
     from creatio_schemas.testdata import sample_records as _sample
-    return _answer(env, lambda e: _sample(e, entity.strip(), filter, n, columns), limit)
+    shape = (lambda text: text) if detail else _ids_last
+    return _answer(env, lambda e: shape(_sample(e, entity.strip(), filter, n, columns)), limit, details="sample_records", detail=detail, args="env, entity")
 
 
 @mcp.tool()
 def make_fixture(env: str, entity: str, alias: str = "A", columns: str = "", workspace: str = "") -> str:
-    """A synthetic record of the object's shape as a DSL block for a backend case (`insert <Entity> as <alias> set ...`):
+    """Record fixture: generate - produce a synthetic insert block for a backend case.
+    A synthetic record of the object's shape as a DSL block for a backend case (`insert <Entity> as <alias> set ...`):
     the required columns (NOT NULL without a default, and with `workspace` - the clio workspace or package path, `package.workspace` of project.json - the ones the object's metadata marks required; name the others in `columns`), text `<Column> <alias>`, numbers 1,
     dates today, booleans false; a lookup takes its first row by Name (the Id, its Name in a `#` line above); a reference
     to another object gets its own `insert` above, bound as `$<Column>`, one level deep (deeper: a `# set by hand` line);
@@ -1276,7 +1518,8 @@ def make_fixture(env: str, entity: str, alias: str = "A", columns: str = "", wor
 
 @mcp.tool()
 def shell_source(env: str, pattern: str, context: int = 2, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """How the platform's CLIENT side does something on this exact site version - a stock component's preprocessor, a request
+    """Site client source: search - find platform symbols and surrounding code.
+    How the platform's CLIENT side does something on this exact site version - a stock component's preprocessor, a request
     handler, how a crt.* control loads its list: a regex over the Freedom UI shell's code (its bundles and webpack chunks).
     The first call for a site version downloads them once into ~/.creatio-kit/shell/<host>/<hash>/ (says `downloaded N files
     (M MB)`); then `<file>:<line>: <text>` per hit, the minified line cut to 200 characters around the match, `context` lines
@@ -1293,7 +1536,8 @@ def shell_source(env: str, pattern: str, context: int = 2, limit: int = DEFAULT_
 
 @mcp.tool()
 def env_diff(env: str = "", save: str = "", before: str = "", after: str = "", other: str = "", limit: int = DEFAULT_LIMIT) -> str:
-    """What changed on a site between two moments, from clio's manifest. `save=<file.yaml>` with `env` runs `clio save-state`
+    """Site state: save - capture a manifest; compare - show changes between manifests.
+    What changed on a site between two moments, from clio's manifest. `save=<file.yaml>` with `env` runs `clio save-state`
     (features, settings, web services, packages with their schemas' hashes) and answers the file and the item count per
     section - save one before a push and one after. `before` + `after` (two such files) answers the differences grouped by
     section, one line per change (`+ item`, `- item`, `~ item key: was -> now`), or `no differences`. `other` with `env`
@@ -1320,7 +1564,8 @@ def env_diff(env: str = "", save: str = "", before: str = "", after: str = "", o
 
 @mcp.tool()
 def set_feature(env: str, feature: str, state: str, project: str) -> str:
-    """Switch a feature for all users on a dev site: `clio set-feature <feature> 1|0` (`state` on / off). WRITES, and is refused
+    """Feature toggle: set - switch a feature on or off for all users.
+    Switch a feature for all users on a dev site: `clio set-feature <feature> 1|0` (`state` on / off). WRITES, and is refused
     (`refused: <env> is not a dev environment`) unless `project` (a project.json path) marks the environment `"kind": "dev"`
     with a `clioName` equal to `env` - the guard of `fire_timer`. A platform refusal comes back as `error: ...`."""
     _tools_path()
@@ -1334,40 +1579,50 @@ def set_feature(env: str, feature: str, state: str, project: str) -> str:
 
 
 @mcp.tool()
-def role_members(env: str, role: str, units: bool = False) -> str:
-    """The users a role reaches through `SysAdminUnitInRole` - the closure, nested roles and the org structure included,
+def role_members(env: str, role: str, units: bool = False, detail: bool = False) -> str:
+    """Role membership: list - show direct and inherited users.
+    The users a role reaches through `SysAdminUnitInRole` - the closure, nested roles and the org structure included,
     not only the direct members `SysUserInRole` lists - each with the unit the membership came through. `units` adds
-    organization units and roles. Read-only."""
-    from creatio_schemas.access import render_members, role_members as _members
-    return _answer(env, lambda e: render_members(_members(e, role, units)))
+    organization units and roles. Names only; `detail=true` adds the line `ids: <role>=<Id>`. Read-only."""
+    from creatio_schemas.access import _unit, render_members, role_members as _members
+    return _answer(env, lambda e: render_members(_members(e, role, units)) + (f"\nids: {role}={_unit(e, role)['Id']}" if detail else ""),
+                   details="role_members", detail=detail, limit=0)
 
 
 @mcp.tool()
-def user_roles(env: str, user: str) -> str:
-    """The roles of a user (login or contact name) through `SysAdminUnitInRole`, each direct or through another unit. Read-only."""
-    from creatio_schemas.access import render_roles, user_roles as _roles
-    return _answer(env, lambda e: render_roles(_roles(e, user)))
+def user_roles(env: str, user: str, detail: bool = False) -> str:
+    """User roles: list - show direct and inherited memberships.
+    The roles of a user (login or contact name) through `SysAdminUnitInRole`, each direct or through another unit. Names only; `detail=true` adds the line `ids: <user>=<Id>`. Read-only."""
+    from creatio_schemas.access import find_user, render_roles, user_roles as _roles
+    return _answer(env, lambda e: render_roles(_roles(e, user)) + (f"\nids: {user}={find_user(e, user)['Id']}" if detail else ""),
+                   details="user_roles", detail=detail, limit=0)
 
 
 @mcp.tool()
-def role_diff(env: str, role: str, users: str) -> str:
-    """Which of these users (comma-separated logins or contact names) are not in the role: `in <role>: ...` and
-    `not in <role>: ...`, then `exit code 1` when anyone is missing. Read-only."""
-    from creatio_schemas.access import role_diff as _diff
+def role_diff(env: str, role: str, users: str, detail: bool = False) -> str:
+    """Role membership: compare - show which users are in or out.
+    Which of these users (comma-separated logins or contact names) are not in the role: `in <role>: ...` and
+    `not in <role>: ...`, then `exit code 1` when anyone is missing. Names only; `detail=true` adds the line `ids: <name>=<Id>, ...` of the role and the users. Read-only."""
+    from creatio_schemas.access import _unit, find_user, role_diff as _diff
     missing = []
 
     def work(e):
         result = _diff(e, [u.strip() for u in users.split(",") if u.strip()], role)
         missing.extend(result["missing"])
-        return f"in {role}: {', '.join(result['present']) or '-'}\nnot in {role}: {', '.join(result['missing']) or '-'}"
+        text = f"in {role}: {', '.join(result['present']) or '-'}\nnot in {role}: {', '.join(result['missing']) or '-'}"
+        if detail:
+            names = [(role, _unit(e, role))] + [(u, find_user(e, u)) for u in (u.strip() for u in users.split(",")) if u]
+            text += "\nids: " + ", ".join(n + "=" + str(r["Id"]) for n, r in names)
+        return text
 
-    text = _answer(env, work)
+    text = _answer(env, work, details="role_diff", detail=detail, limit=0)
     return text if text.startswith("error:") else text + f"\nexit code {1 if missing else 0}"
 
 
 @mcp.tool()
 def sys_setting(code: str, envs: str, workspace: str = "", time_zone: str = "") -> str:
-    """A system setting's value on each clio environment of the comma list `envs` - per value row who it is for, the value
+    """Site setting: compare - read a setting's values across environments.
+    A system setting's value on each clio environment of the comma list `envs` - per value row who it is for, the value
     (a lookup by name), the date and the author - and, with `workspace` (a folder with `packages/`), every data binding of
     the workspace that sets it and the value a push would write. Read-only."""
     from creatio_schemas.access import render_setting, sys_setting as _setting
@@ -1382,7 +1637,7 @@ def sys_setting(code: str, envs: str, workspace: str = "", time_zone: str = "") 
 
 @mcp.tool()
 def schema_diff(package: str, schemas: str = "", against: str = "", limit: int = DEFAULT_LIMIT) -> str:
-    """
+    """Schema diff: compare - show changes against a package or revision.
     What did my edit change, in schema terms, before a push or a commit: the working copy against git HEAD
     (default), another revision, or a folder holding the package (a pulled copy of the
     environment). Per item the lines the describe layer prints: `+` added (a column, an
@@ -1402,7 +1657,8 @@ def schema_diff(package: str, schemas: str = "", against: str = "", limit: int =
 
 @mcp.tool()
 def review_download(package: str, keep: str = "", limit: int = DEFAULT_LIMIT) -> str:
-    """A pulled package (a folder that holds it, or its path) sorted against git HEAD before anything is committed:
+    """Package download: review - compare pulled files with the committed state.
+    A pulled package (a folder that holds it, or its path) sorted against git HEAD before anything is committed:
     files that differ only in line endings or a BOM (nothing changed), the items changed in content (`schema_diff`'s
     lines, renames by UId), dependencies dropped or added (descriptor.json, csproj), resource folders with no schema,
     files git does not track. `keep` (space-separated items) adds the `git checkout HEAD -- <path>` lines that would
@@ -1417,14 +1673,15 @@ def review_download(package: str, keep: str = "", limit: int = DEFAULT_LIMIT) ->
 
 
 @mcp.tool()
-def verify_pushed(package: str, env: str, schemas: str = "", bin: str = "", project: str = "") -> str:
-    """Is the site running the pushed code (after push_package, before trusting a test): per schema of the package (or
+def verify_pushed(package: str, env: str, schemas: str = "", bin: str = "", project: str = "", detail: bool = False) -> str:
+    """Push verification: compare - check package schemas against the site.
+    Is the site running the pushed code (after push_package, before trusting a test): per schema of the package (or
     `schemas`, comma-separated) the site's SysSchema metadata and body (md5) against the working copy - `same`, `same (line
     endings)`, `differs (metadata|body: site <md5> repo <md5>)`, `not on the site`; a script process: `not published: ...` when
     its generated source is missing or older than its schema, `compile error: CS....` when it does not compile (with `bin`, the
     Creatio assemblies, else the `project` json's `paths.platformBin`); a client schema: `not served: ...` when conf/content/<Schema>.js does not hold the new body (the site's
     client cache). Then one line per schema with its layer order on the site (`<Schema>: pkg1 < pkg2 < Custom`, the last wins;
-    `layers: not read (<reason>)` when the site does not answer). Read-only. Ends with `N same, M not`. `env`: a clio name or a project.json path (a package name then resolves through it)."""
+    `layers: not read (<reason>)` when the site does not answer). Names only (no UId); `detail=true` lifts the 6000-character cap. Read-only. Ends with `N same, M not`. `env`: a clio name or a project.json path (a package name then resolves through it)."""
     _tools_path()
     from creatio_schemas.cli import resolve_package
     from creatio_schemas.describe.layers import order_line, schema_layers as _layers
@@ -1441,18 +1698,21 @@ def verify_pushed(package: str, env: str, schemas: str = "", bin: str = "", proj
         layers = [order_line(_layers(site, n)) for n, _ in results]
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         layers = [f"layers: not read ({str(e.args[0] if e.args else e).splitlines()[-1]})"]
-    return _with_details("\n".join(lines[:-1] + layers + lines[-1:]), DETAILS_CAP, "verify_pushed")
+    text = "\n".join(lines[:-1] + layers + lines[-1:])
+    return text if detail else _with_details(text, DETAILS_CAP, "verify_pushed")
 
 
 @mcp.tool()
 def precommit_check(workspace: str, project: str = "") -> str:
-    """The staged files of a workspace that must not be committed - over 5 MB, an archive (.rar .zip .7z .gz .bak),
+    """Workspace precommit: check - flag staged files that should stay out.
+    The staged files of a workspace that must not be committed - over 5 MB, an archive (.rar .zip .7z .gz .bak),
     a binary (.dll .exe .pdb) outside Files/Bin of an assembly package, a file outside packages/ and the known roots -
     one line each, then `exit code 1`; `ok` when there is none; outside a git work tree `not a git work tree: nothing checked ...` and `exit code 1`, never `ok`. Also a staged object whose new columns or new schema the last
     `index_workspace(env=)` pass found on the site in another package (reuse it). Lines that do not stop (`no site pass yet`, a
     physical column) follow as `note:` lines. Enterprise lint flags esq-in-loop as a problem and esq-without-limit,
     lookup-without-cache and script-task-too-long as notes. mssql-only-sql and sql-backward-compatible are problems
-    for PostgreSQL in the optional project.json and notes when the database is unspecified. Read-only."""
+    for PostgreSQL in the optional project.json and notes when the database is unspecified. The layer gate uses
+    paths.architecture from project.json or architecture.json in the workspace. Read-only."""
     _tools_path()
     from creatio_schemas.describe.review import NotGitTree, precommit
     try:
@@ -1492,19 +1752,35 @@ def _names(package: str) -> list[str]:
 
 
 @mcp.tool()
-def ci_check(packages: str, package: str = "", cyrillic: bool = False, base: str = "") -> str:
-    """The package rules of the CI pipeline (`ci-cd/pipeline.py check`), the stage that runs before a merge: every schema folder has
+def ci_check(packages: str, package: str = "", cyrillic: bool = False, base: str = "", architecture: str = "", json: bool = False) -> str:
+    """CI package rules: check - validate package and schema metadata.
+    The package rules of the CI pipeline (`ci-cd/pipeline.py check`), the stage that runs before a merge: every schema folder has
     `metadata.json`, `descriptor.json`, `properties.json`; no duplicate schema UId across the packages; no `alert(` or `debugger`
     in a `.js` schema; one `.sql` per `SqlScripts/<Name>/` named after its folder; one `.dll` per `Assemblies/<Name>/`; with
     `cyrillic` also no Cyrillic outside comments; with `base` (a git ref, `origin/main`) also no data binding or SQL script
     changed since that ref whose `descriptor.json` `ModifiedOnUtc` stayed (the site installs them only on a new date). `packages`
-    is the folder that holds the package folders, `package` a comma-separated subset. One line per problem, `package rules: ok` when there is none; ends with `exit code` 0/1. Read-only."""
-    return _ci("pipeline.py", ["check", packages] + _names(package) + (["--cyrillic"] if cyrillic else []) + (["--base", base.strip()] if base.strip() else []))
+    is the folder that holds the package folders, `package` a comma-separated subset. With `architecture` (a config file path),
+    also check placement of objects and columns across the packages folder; `json` with `architecture` answers only the architecture
+    report as JSON (`{status, configHash, violations, grandfathered, counts, kept}`). One line per problem, `package rules: ok` when
+    there is none; ends with `exit code` 0/1. Read-only."""
+    if json and architecture.strip():
+        _tools_path()
+        from creatio_schemas.describe.architecture import arch_check
+        return arch_check(packages, architecture.strip(), as_json=True)[0]
+    args = ["check", packages] + _names(package)
+    if cyrillic:
+        args.append("--cyrillic")
+    if base.strip():
+        args.extend(["--base", base.strip()])
+    if architecture.strip():
+        args.extend(["--architecture", architecture.strip()])
+    return _ci("pipeline.py", args)
 
 
 @mcp.tool()
 def ci_hierarchy(packages: str) -> str:
-    """The install order of the packages of a folder and their dependency report (`clio-ext.py hierarchy`): levels from
+    """Package dependencies: order - report dependency levels and install order.
+    The install order of the packages of a folder and their dependency report (`clio-ext.py hierarchy`): levels from
     `descriptor.json` DependsOn (level 0 depends on nothing inside the folder), per package what it depends on, what lies outside
     the folder and who uses it, then PROBLEMS (a descriptor `Name` that differs from its folder, a `ProjectPath` that does not
     exist). Read it before a deploy of several packages or a dependency change. Read-only (the files go to a temp folder)."""
@@ -1519,7 +1795,8 @@ def ci_hierarchy(packages: str) -> str:
 
 @mcp.tool()
 def ci_lint(packages: str, locale: str = "uk-UA", package: str = "") -> str:
-    """The two content checks of clio-ext on a packages folder: schemas without `resource.<locale>.xml` (`find-missing-loc`) and
+    """CI content: lint - check resources and package content.
+    The two content checks of clio-ext on a packages folder: schemas without `resource.<locale>.xml` (`find-missing-loc`) and
     Read Data elements of business processes that read every column of their object (`validate-processes`, `package` limits it
     to one package). Each part ends with its own `exit code`; both 0 when the folder is clean. Read-only."""
     loc = _ci("clio-ext/clio-ext.py", ["find-missing-loc", "-p", packages, "-l", locale])
@@ -1529,7 +1806,8 @@ def ci_lint(packages: str, locale: str = "uk-UA", package: str = "") -> str:
 
 @mcp.tool()
 def ci_build(packages: str, out: str, package: str = "") -> str:
-    """The build stage of the CI pipeline (`pipeline.py build`): `clio compress` per package into `out`/<Package>.gz and one
+    """CI artifacts: build - compress packages for deployment.
+    The build stage of the CI pipeline (`pipeline.py build`): `clio compress` per package into `out`/<Package>.gz and one
     `out`/Pkg.zip, the artifact the deploy takes; the packages in dependency order (or `package`, comma-separated, in that order).
     Needs clio on the PATH. Writes into `out` only; ends with `exit code` 0/1."""
     return _ci("pipeline.py", ["build", packages, "--out", out] + _names(package))
@@ -1537,7 +1815,8 @@ def ci_build(packages: str, out: str, package: str = "") -> str:
 
 @mcp.tool()
 def ci_deploy(packages: str, env: str, package: str = "", restart: bool = True, redis: bool = True, compile_all: bool = False, artifact: str = "") -> str:
-    """The deploy stage of the CI pipeline (`pipeline.py deploy`) on the clio environment `env`: `IsChanged` cleared in
+    """Deploy packages: install - apply CI artifacts to a site.
+    The deploy stage of the CI pipeline (`pipeline.py deploy`) on the clio environment `env`: `IsChanged` cleared in
     `SysSchema`, `SysPackageSchemaData` and `SysPackageSqlScript`, `clio push-pkg` per package in dependency order (or `package`,
     comma-separated, in that order; or, with `artifact`, the `.gz` files of a build or backup artifact - a `Pkg.zip` or its
     folder - in its `order.txt` order, which is also the rollback), `compile-configuration` (`compile_all` for a full rebuild),
@@ -1550,7 +1829,8 @@ def ci_deploy(packages: str, env: str, package: str = "", restart: bool = True, 
 
 @mcp.tool()
 def ci_backup(packages: str, env: str, package: str = "", out: str = "Backup") -> str:
-    """What the site runs now, saved before a deploy (`pipeline.py backup`): `clio pull-pkg` per package of the folder (or
+    """CI backup: save - pull installed packages before deployment.
+    What the site runs now, saved before a deploy (`pipeline.py backup`): `clio pull-pkg` per package of the folder (or
     `package`, comma-separated) into `out/<stamp>/` and `out/Pkg-<stamp>.zip`, the same shape as a build artifact, so the
     rollback is `ci_deploy(artifact=<that zip>)`. A package not on the site is noted and skipped. Writes into `out` only;
     ends with `exit code` 0/1."""
@@ -1559,7 +1839,8 @@ def ci_backup(packages: str, env: str, package: str = "", out: str = "Backup") -
 
 @mcp.tool()
 def ci_verify(packages: str, env: str, package: str = "") -> str:
-    """After a deploy: is the site running the pushed code (`pipeline.py verify`, the kit's `push.py verify` per package of
+    """CI verification: compare - check deployed packages against source.
+    After a deploy: is the site running the pushed code (`pipeline.py verify`, the kit's `push.py verify` per package of
     the folder): per schema `same` / `differs` / `not on the site`, a script process `not published` / `compile error`, a client
     schema `not served`; exit 1 on any difference. Read-only. For one package with the details use `verify_pushed`."""
     return _ci("pipeline.py", ["verify", packages, "-e", env] + _names(package))
@@ -1567,7 +1848,8 @@ def ci_verify(packages: str, env: str, package: str = "") -> str:
 
 @mcp.tool()
 def ci_push_all(packages: str, env: str, package: str = "", retry: bool = False, continue_on_error: bool = False) -> str:
-    """Only the push of several packages (`clio-ext.py push-all`), one `clio push-pkg` at a time in dependency order (or `package`,
+    """CI package push: install - push packages in dependency order.
+    Only the push of several packages (`clio-ext.py push-all`), one `clio push-pkg` at a time in dependency order (or `package`,
     comma-separated, in that order) after `IsChanged` is cleared; stops at the first failure, or with `continue_on_error` pushes
     the rest. The failed ones go to `error-pkg.txt` next to the packages folder and `retry` pushes exactly that list again.
     One log line per step in `logs/<date>.log` next to the packages folder. No compile, restart or Redis: `ci_deploy` does the
@@ -1580,7 +1862,7 @@ def ci_push_all(packages: str, env: str, package: str = "", retry: bool = False,
 
 @mcp.tool()
 def who_sets(path: str, target: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Column writers: find - locate assignments to a field or attribute.
     Every place that WRITES a column: `<Entity>.<Column>` or `<Entity>.<Column> = <value>`. Process
     Add/Modify data steps and script tasks, C# (Files/cs and source schemas: SetColumnValue, Update().Set),
     client pages (this.set, $context.<Column> =), SQL scripts. One line per place with kind and
@@ -1597,7 +1879,7 @@ def who_sets(path: str, target: str, limit: int = DEFAULT_LIMIT, offset: int = 0
 
 @mcp.tool()
 def who_reads_message(path: str, sender: str, limit: int = DEFAULT_LIMIT, offset: int = 0) -> str:
-    """
+    """Page messages: find - locate subscribers to a published message.
     The publishers (`MsgChannelUtilities.PostMessage*` naming the sender) and the subscribers
     (`ServerChannel` handlers with a `Header.Sender` check naming it) of a websocket message sender,
     over C# and client code of a workspace or package. Read-only.
@@ -1613,7 +1895,7 @@ def who_reads_message(path: str, sender: str, limit: int = DEFAULT_LIMIT, offset
 
 @mcp.tool()
 def page_audit(path: str, page: str, all: bool = False) -> str:
-    """
+    """Page audit: inspect - report page issues.
     What makes a Freedom UI page slow, one line per finding over a threshold: elements per tab (over
     80), grids with no master filter, attributes through 3+ joins, comboboxes (over 25), page and
     object business rules (over 20, any disabled, duplicated), object columns (over 100), handler
@@ -1633,7 +1915,7 @@ def page_audit(path: str, page: str, all: bool = False) -> str:
 
 @mcp.tool()
 def resolve_uid(path: str, text: str) -> str:
-    """
+    """Schema UID: resolve - map IDs to names and names to IDs.
     Which lookup value, schema, column or process element is this GUID, and what is the GUID of a
     dotted name: what a UId names in the workspace - a schema, a column (`column UsrOrder.UsrAmount`), a process
     element or parameter - or the UId of a dotted name (`UsrOrder.UsrAmount`,
@@ -1651,15 +1933,16 @@ def resolve_uid(path: str, text: str) -> str:
 
 
 @mcp.tool()
-def schema_layers(path_or_env: str, schema: str, rule: str = "", workspace: str = "") -> str:
-    """`schema` may be a comma list (one block per schema, in that order). Is this page, object or method overridden in another package or in Custom on the site, and why are my changes not
+def schema_layers(path_or_env: str, schema: str, rule: str = "", workspace: str = "", detail: bool = False) -> str:
+    """Schema layers: list - show replacement chains across packages or on a site.
+    `schema` may be a comma list (one block per schema, in that order). Is this page, object or method overridden in another package or in Custom on the site, and why are my changes not
     visible after a push: the copies of a schema on the environment in the order the platform applies them (the last wins):
     package, replacing or not, modified on / by, IsChanged, body size and md5. Run it BEFORE planning a change to a page
     or object that the platform or another package already has, and as the tester's first preflight step: a copy in the
     customisation package is applied after every package you push and silently overrides it - the answer then ends with
     `Custom layer present: <package>`. `path_or_env`: a clio environment name or a project.json path (its
     `environment.customLayer`). `rule`: a business rule UId, its state per layer. `workspace`: finds a schema the site renamed
-    by its UId. Reads the environment (SELECTs), writes nothing."""
+    by its UId. Packages by name, no UId; `detail=true` lifts the 6000-character cap. Reads the environment (SELECTs), writes nothing."""
     import json
     from creatio_schemas.describe.layers import CUSTOM_LAYER, render, schema_layers as _layers
     project = path_or_env.strip() if path_or_env.strip().endswith(".json") else None
@@ -1668,7 +1951,7 @@ def schema_layers(path_or_env: str, schema: str, rule: str = "", workspace: str 
         custom = json.loads(Path(project).read_text(encoding="utf-8-sig")).get("environment", {}).get("customLayer") if project else None
         text = "\n".join(render(_layers(env, s, rule or None, custom or CUSTOM_LAYER, workspace or None), env.clio_name or env.url)
                          for s in (x.strip() for x in schema.split(",")) if s) or "error: give a schema"
-        return _with_details(text, DETAILS_CAP, "schema_layers")
+        return text if detail else _with_details(text, DETAILS_CAP, "schema_layers")
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
 
@@ -1676,7 +1959,8 @@ def schema_layers(path_or_env: str, schema: str, rule: str = "", workspace: str 
 @mcp.tool()
 def schema_snapshot(schema: str, env: str = "", workspace: str = "", columns: str = "", out: str = "", limit: int = 0,
                     page_file: str = "") -> str:
-    """An OBJECT (or a PAGE) as text lines, to prove a layer merge changed nothing. `workspace`: the effective schema over
+    """Schema snapshot: capture - export an effective object or page for comparison.
+    An OBJECT (or a PAGE) as text lines, to prove a layer merge changed nothing. `workspace`: the effective schema over
     every layer on disk (`layers: a > b`, `column <Name> <uid> <type> ...`, `index ...`); `env`: what the site holds
     (`table T column <col> <type>`, `rows <n>`, `checksum <col> <md5>` per column ordered by Id, `copy <package>` per
     layer). Take it BEFORE and AFTER, then `snapshot_compare`. `columns`: the columns to checksum (name them on a big
@@ -1700,7 +1984,8 @@ def schema_snapshot(schema: str, env: str = "", workspace: str = "", columns: st
 
 @mcp.tool()
 def snapshot_compare(before: str, after: str, ignore_layers: bool = False) -> str:
-    """Two snapshot files (`schema_snapshot` out=...) compared: `+ - ~` lines, or `same` when nothing differs.
+    """Schema snapshots: compare - report added, removed, and changed lines.
+    Two snapshot files (`schema_snapshot` out=...) compared: `+ - ~` lines, or `same` when nothing differs.
     A difference ends with `exit code 1` - after a layer merge it is the bug report. `ignore_layers` leaves out the lines a
     merge changes by design (`layers:`, `siblings`, `copy`, `layer ...`)."""
     from creatio_schemas.integrity import compare
@@ -1712,8 +1997,10 @@ def snapshot_compare(before: str, after: str, ignore_layers: bool = False) -> st
 
 
 @mcp.tool()
-def cases_from_package(package: str, out: str = "", env: str = "", user: str = "Supervisor", report: bool = False, project: str = "") -> str:
-    """The baseline test cases of a package, written from its schemas into the project's layout `<out>/<Package>/` (`out` = the tests folder,
+def cases_from_package(package: str, out: str = "", env: str = "", user: str = "Supervisor", report: bool = False, project: str = "",
+                       detail: bool = False) -> str:
+    """Test cases: generate - write baseline cases; report - show schema coverage.
+    The baseline test cases of a package, written from its schemas into the project's layout `<out>/<Package>/` (`out` = the tests folder,
     default `<package.workspace>/tests` of `project`): integration/<Object>.act for an own object (insert the required columns, read back,
     update, read back, delete - over OData), integration/<Process>.act + <Process>.json for a process without a user task,
     pages/<Page>.json + e2e/<Page>.act for a Freedom UI form page. One line per file (`wrote`, `same`, `kept` = an edited case is never
@@ -1721,41 +2008,48 @@ def cases_from_package(package: str, out: str = "", env: str = "", user: str = "
     page does not show) and `not generated: ...`. `report=True` writes nothing and answers the coverage: per schema and `Files/cs` class
     `unit n | integration n | e2e n` (cases counted by their `# schema:` line or file name), `not covered: <Schema> (<kind>)` for every one
     with 0, `covered N of M` - the line the success report must answer for every schema. `env` lets a lookup take the first row of its
-    object. Writes files into `out` only."""
+    object. A long answer is cut at 6000 characters with `showing N of M lines; details: <file>`; `detail=true` lifts the cap. Writes files into `out` only."""
     _tools_path()
     from creatio_schemas.cases import cases_from_package as generate, coverage_report, tests_root
     try:
         root = out or (str(tests_root(project)) if project else "")
         if not root:
             return "error: give out or project"
-        if report:
-            return "\n".join(coverage_report(package, root))
-        lines = generate(package, root, _site(env) if env else None, user)
+        lines = coverage_report(package, root) if report else generate(package, root, _site(env) if env else None, user)
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
-    return "\n".join(lines) + f"\nexit code {1 if any(l.startswith('stop') for l in lines) else 0}" if lines else "(no schema to write cases for)"
+    text = "\n".join(lines) if report else "\n".join(lines) + f"\nexit code {1 if any(l.startswith('stop') for l in lines) else 0}" if lines else "(no schema to write cases for)"
+    cut = text if detail else _with_details(text, DETAILS_CAP - 40, "cases_from_package")  # 40: room for the `showing N of M lines; ` the tail gains
+    if cut == text:
+        return text
+    shown, _, tail = cut.rpartition("\n")
+    return f"{shown}\nshowing {len(shown.split(chr(10)))} of {text.count(chr(10)) + 1} lines; {tail}"
 
 
 @mcp.tool()
 def tool_stats(days: int = 1) -> str:
-    """What this server returned to the agents over the last `days` days (today included): calls, characters, the average and the
+    """Test and tool usage: summarize - show call sizes, errors, and gaps.
+    What this server returned to the agents over the last `days` days (today included): calls, characters, the average and the
     largest answer per tool, the ten largest answers (tool and argument names, never values) and the share of answers that were cut
     with a `... N more` tail, and ends with the count of gaps recorded by `report_gap` (all of them, not per day). Read it to see
     which tool costs the most context and whether the gaps were recorded at all (zero gaps next to twenty `env_sql` calls is the
     signal), and with `errors: N` - the calls that raised (a parser that choked, a tool bug): each is one line of
     `.stats/errors.jsonl` with the tool, the argument names and the last frames, and the call itself answered
-    `error: ...` instead of failing. The first line names the role profile the server runs with (`profile: tester (40 of 66 tools)`). The same table is
+    `error: ...` instead of failing. The first line names the role profile the server runs with (`profile: <role> (<n> of <m> tools)`). The same table is
     `python mcp-server/tool_stats.py [days]`. Off when the server runs with CREATIO_KB_STATS=0. Reads
     `mcp-server/.stats/<date>.jsonl` and `dev/gaps/gaps.jsonl`, writes nothing."""
     profile = f"profile: all ({len(DEFINED)} tools)" if ROLE == "all" else f"profile: {ROLE} ({len(REGISTERED)} of {len(DEFINED)} tools)"
     rows = stats_log.read(days)
     summary = stats_log.summarise(rows, stats_log.read_gaps(), stats_log.read_errors(days))
-    return f"{profile}\nrefused: {sum(row.get('refused') is True for row in rows)}\n{summary}"
+    counts = ", ".join(f"{tool} {count}" for tool, count in sorted(_FACT_COUNTS.items()))
+    facts_line = f"\nfacts appended (session): {counts}" if counts else ""
+    return f"{profile}\nrefused: {sum(row.get('refused') is True for row in rows)}{facts_line}\n{summary}"
 
 
 @mcp.tool()
 def report_gap(kind: str, need: str, instead: str, script: str = "", task: str = "", text: str = "") -> str:
-    """You are about to write your own script, type a query no tool covers, look a value up by hand in the designer, or you just worked
+    """Recipe and tool gaps: report - record missing or unusable behavior and workarounds.
+    You are about to write your own script, type a query no tool covers, look a value up by hand in the designer, or you just worked
     around a tool that answered wrong, cut or in a shape you could not use: record it here first, at that moment, not at the end.
     `kind`: `missing` (no tool does it), `misbehaved` (a tool did, wrongly or unusably: say what it answered and what you expected),
     `by-hand` (you did it outside the tools), `framework` (the test framework's DSL cannot express a step of a case - name the step in
@@ -1790,6 +2084,22 @@ def report_gap(kind: str, need: str, instead: str, script: str = "", task: str =
 
 
 _TYPE_DEFAULT = {str: "", int: 0, bool: False}
+
+
+_FAMILY_SEARCH_KEYS = {
+    "recipe": "Recipe and fact: search - find recipes; get - read code; api - find symbols; overview - browse; facts - search claims; evidence - read proof.",
+    "code_style": "Code style: get - read a guide or section.",
+    "describe": "Package and schema: package - list contents; brief - one read before a plan; schema - show structure; item - query details.",
+    "find": "Schema and lookup search: schema - find copies; text - search files; caption - resolve labels; uid - resolve IDs; lookups - list; shell - search source.",
+    "uses": "Schema and column uses: deps - trace references; sets - find writers; reads - find message subscribers.",
+    "diff": "Schema and package diff: schema - show changes; download - review files; snapshot - capture; compare - compare snapshots; env - compare manifests.",
+    "merge": "Merge packages and layers: plan - preview impact; layers - collapse layers; package - fold packages; run - rehearse.",
+    "records": "Record and lookup collections: sample - inspect rows; lookup - list values; odata - query rows; fixture - generate a test record.",
+    "record": "Record and column changes: find - locate ID; context - read values; history - show edits; transitions - trace changes.",
+    "process": "Process and timer: run - start; runs - list executions; timers - list pending timers; error - read failure.",
+    "roles": "Role and user membership: members - list users; user - list roles; diff - compare users.",
+    "ci": "CI packages: check - validate; hierarchy - order; lint - inspect; build - compress; backup - pull; verify - compare; push_all - install.",
+}
 
 
 def _family_tool(name: str, actions: dict[str, str], enforce: bool = False):
@@ -1837,11 +2147,11 @@ def _family_tool(name: str, actions: dict[str, str], enforce: bool = False):
     clauses = []
     for action, fn in members.items():
         text = " ".join((fn.__doc__ or "").split())
-        text = text.split(". ")[0]
+        text = text.split(". ", 1)[1].split(". ")[0]
         if len(text) > 160:  # whole words only
             text = text[:160] if text[160] == " " else text[:160].rsplit(" ", 1)[0]
         clauses.append(f"{action}: {text}")
-    dispatcher.__doc__ = f"{name}: " + "; ".join(clauses)
+    dispatcher.__doc__ = f"{_FAMILY_SEARCH_KEYS[name]} {name}: " + "; ".join(clauses)
     return dispatcher
 
 

@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -235,6 +236,20 @@ def test_what_pull_pkg_wrote_becomes_name_gz():
         before = pipeline.archives(folder)
         (folder / "usrbase.gz").write_bytes(b"old clio")
         assert pipeline.pulled_gz(folder, "UsrBase", before) == folder / "UsrBase.gz" and (folder / "UsrBase.gz").read_bytes() == b"old clio"
+
+
+def test_check_architecture_option():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "packages"
+        fixture = HERE.parents[1] / "creatio-knowledge-base/no-code/tools/objects/tests/fixtures/UsrPkg"
+        shutil.copytree(fixture, root / "UsrPkg")
+        config = Path(tmp) / "architecture.json"
+        args = ["check", str(root), "--architecture", str(config)]
+        config.write_text(json.dumps({"levels": [{"level": 1, "package": "UsrModel"},
+                                                  {"level": 4, "package": "UsrPkg"}]}), encoding="utf-8")
+        assert pipeline.main(args) == 1
+        config.write_text(json.dumps({"levels": [{"level": 1, "package": "UsrPkg"}]}), encoding="utf-8")
+        assert pipeline.main(args) == 0
 
 
 if __name__ == "__main__":

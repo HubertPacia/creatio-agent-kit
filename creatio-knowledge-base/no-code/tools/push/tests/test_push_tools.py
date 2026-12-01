@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -1839,6 +1841,207 @@ def test_a_pinned_clio_version_that_differs_is_a_warning_line_once():
         logs = []  # the pinned one is installed: no line
         assert push(pkg, "dev", FakeClio(), log=logs.append, project=project, skip_foreign_files=True) == 0
         assert not any("pinned" in line for line in logs), logs
+
+
+class LostPush(FakeClio):
+    """push-pkg answers a timeout (it may have landed); the site's hashes of UsrProcess are `meta`."""
+
+    def __init__(self, meta):
+        super().__init__()
+        self.meta = meta
+
+    def run(self, args, cwd=None):
+        if args[0] == "push-pkg":
+            self.calls.append((args, cwd))
+            raise RuntimeError("clio exited 1: System.Net.WebException: The operation has timed out.")
+        return super().run(args, cwd)
+
+    def execute_sql_rows(self, sql):
+        if 'p."Name" = ' in sql:  # verify's SITE_SQL: what the site holds of the package
+            self.calls.append((["sql-rows", sql], None))
+            return [{"name": "UsrProcess", "manager": "ProcessSchemaManager", "meta": self.meta, "content": ""}]
+        return super().execute_sql_rows(sql)
+
+
+def test_a_lost_push_answer_is_unknown_and_the_site_hashes_decide_with_no_second_push():
+    import hashlib
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None):
+        pkg = package(Path(tmp))
+        add_process(pkg)
+        meta = hashlib.md5((pkg / "Schemas" / "UsrProcess" / "metadata.json").read_bytes()).hexdigest()
+        fake, logs, details = LostPush(meta), [], Path(tmp) / "d.log"
+        assert push(pkg, "dev", fake, log=logs.append, skip_drift=True, details=details) == 0, logs
+        assert "push-pkg: unknown (timeout after 0 s) - reconciling..." in logs, logs
+        assert any(l.startswith("push-pkg: ok (reconciled: the site holds every schema's hashes; operation ") for l in logs), logs
+        assert [a[0] for a, _ in fake.calls].count("push-pkg") == 1
+        text = details.read_text(encoding="utf-8")  # the call log: operation id, operation, state, ms
+        assert re.search(r"  transport [0-9a-f-]{36} push-pkg unknown \d+ ms", text) and re.search(r"transport \S+ sql succeeded", text), text
+        fake, logs = LostPush("0" * 32), []  # the site does not hold the pushed hash: stop, do not push again
+        assert push(pkg, "dev", fake, log=logs.append, skip_drift=True) == 1
+        assert logs[-2].startswith("push-pkg: FAILED state unknown: check the site before pushing again (operation "), logs
+        assert logs[-1] == "push FAILED at push-pkg" and [a[0] for a, _ in fake.calls].count("push-pkg") == 1
+
+
+def test_the_clio_adapter_names_the_four_states_and_only_a_refusal_is_safe_to_retry():
+    from creatio_schemas.transport import ClioTransport
+
+    class Answers(FakeClio):
+        def __init__(self, error):
+            super().__init__()
+            self.error = error
+
+        def run(self, args, cwd=None):
+            self.calls.append((args, cwd))
+            if self.error:
+                raise self.error
+            return "done"
+
+    lines = []
+    cases = [(None, "succeeded", False), (RuntimeError("clio exited 1: another compilation is in progress"), "not_started", True),
+             (RuntimeError("clio exited 1: The operation has timed out"), "unknown", False),
+             (RuntimeError("clio exited 1: build failed"), "failed", False), (RuntimeError("could not run clio: no file"), "not_started", False)]
+    for error, state, retry in cases:
+        m = ClioTransport(Answers(error), lines.append).compile_package("UsrPkg")
+        assert (m.state, m.safe_to_retry) == (state, retry), (error, m)
+    assert len(lines) == len(cases) and all(re.fullmatch(r"  transport [0-9a-f-]{36} compile-package \w+ \d+ ms", l) for l in lines), lines
+    site = ClioTransport(FakeClio())
+    assert site.sql('update "SysSchema" set "IsChanged"=false', write=True).ok and site.sql("select 1") == []
+    assert site.clio.calls[0][0][0] == "execute-sql-script" and site.clio.calls[1][0][0] == "sql-rows"
+
+
+def test_a_lost_compile_answer_is_reconciled_from_the_compile_history():
+    class LostCompile(FakeClio):
+        def __init__(self, rows):
+            super().__init__()
+            self.history = rows
+
+        def run(self, args, cwd=None):
+            if args[0] == "compile-package":
+                self.calls.append((args, cwd))
+                raise RuntimeError("clio exited 1: A task was canceled.")
+            return super().run(args, cwd)
+
+        def execute_sql_rows(self, sql):
+            if '"CompilationHistory"' in sql:
+                self.calls.append((["sql-rows", sql], None))
+                return self.history
+            return super().execute_sql_rows(sql)
+
+    quiet = dict(skip_drift=True, skip_sql_dates=True)
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.push._git", return_value=None), \
+            patch("creatio_schemas.push.time.sleep"), patch.object(push_module, "COMPILE_WAIT_S", 0):
+        pkg = _assembly(Path(tmp))
+        fake, logs = LostCompile([{"project": "UsrPkg.csproj", "at": "2026-11-24 10:00:00", "ok": True}]), []
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 0, logs
+        assert "compile-package: unknown (timeout after 0 s) - reconciling..." in logs
+        assert any(l.startswith("compile-package: ok (reconciled, operation ") for l in logs), logs
+        query = next(a[1] for a, _ in fake.calls if a[0] == "sql-rows" and "CompilationHistory" in a[1])
+        assert "\"CreatedOn\" > (now() at time zone 'utc') - interval '60 seconds'" in query, query
+        assert [a[0] for a, _ in fake.calls].count("compile-package") == 1
+        fake, logs = LostCompile([]), []  # no row: the state stays unknown, no second compile-package
+        assert push(pkg, "dev", fake, log=logs.append, **quiet) == 1
+        assert logs[-2].startswith("compile-package: FAILED state unknown: check the site before pushing again"), logs
+        assert [a[0] for a, _ in fake.calls].count("compile-package") == 1
+
+
+def test_the_transport_comes_from_the_flag_then_the_project_then_clio():
+    from creatio_schemas.transport import ClioTransport, DirectTransport, open_transport, transport_kind
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project.json"
+        project.write_text(json.dumps({"environment": {"transport": "direct"}}), encoding="utf-8")
+        assert transport_kind() == "clio" and transport_kind(project) == "direct" and transport_kind(project, "clio") == "clio"
+        opened = []
+        site = open_transport(FakeClio(), project=project, environment=lambda: opened.append(1))
+        assert isinstance(site, DirectTransport) and not opened  # the HTTP side opens when an operation needs it
+        assert isinstance(open_transport(FakeClio()), ClioTransport)
+        try:
+            transport_kind(given="ftp")
+            raise AssertionError("an unknown transport must be refused")
+        except ValueError as e:
+            assert "clio, direct" in str(e)
+        pkg, logs = package(Path(tmp)), []  # the direct adapter: push-pkg still goes through clio, the happy path unchanged
+        with patch("creatio_schemas.push._git", return_value=None), \
+                patch.object(DirectTransport, "schemas", return_value=[]), \
+                patch.object(DirectTransport, "compilation_log", return_value=SUMMARY):
+            assert push(pkg, "dev", FakeClio(), log=logs.append, transport="direct", skip_drift=True,
+                        skip_foreign_files=True) == 0, logs
+        assert logs[:2] == ["clio: 8.1.0.158", "transport: direct (push-pkg, compile-package and free SQL through clio)"], logs
+
+
+def test_direct_push_reads_schemas_and_compilation_history_while_hashing_through_sql():
+    from creatio_schemas.environment import Environment
+    from creatio_schemas.transport import DirectTransport
+
+    stamp = "2026-12-01T08:00:00Z"
+
+    class OlderClio(FakeClio):
+        def run(self, args, cwd=None):
+            if args[0] == "compile-package" and "--wait" in args:
+                raise RuntimeError("Option 'wait' is unknown")
+            return super().run(args, cwd)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        descriptor = pkg / "descriptor.json"
+        data = json.loads(descriptor.read_text(encoding="utf-8"))
+        data["Descriptor"]["Type"] = 1
+        descriptor.write_text(json.dumps(data), encoding="utf-8")
+        history = [{"at": stamp, "project": "UsrPkg.csproj", "ok": True}]
+        clio, logs = OlderClio(), []
+        package_id = "5d2a1c3e-0000-4000-8000-000000000001"
+        schema_filters = []
+
+        def open_response(request, timeout=None):
+            url = urllib.parse.urlsplit(request.full_url)
+            path = url.path
+            if path.endswith("/AuthService.svc/Login"):
+                body = {"Code": 0}
+            elif path == "/0/odata/SysPackage":
+                body = {"value": [{"Id": package_id, "Name": pkg.name, "UId": data["Descriptor"]["UId"], "Version": "1"}]}
+            elif path == "/0/odata/SysSchema":
+                where, = urllib.parse.parse_qs(url.query)["$filter"]
+                schema_filters.append(where)
+                body = {"value": [{"Name": "UsrOrder"}] if "ModifiedOn gt " in where else []}
+            else:
+                assert request.get_method() == "GET" and path.startswith("/0/odata/"), path
+                body = {"value": []}
+            return SimpleNamespace(status=200, headers=None, read=lambda: json.dumps(body).encode())
+
+        environment = Environment("https://dev.example.com", "Supervisor", "unused",
+                                  opener=SimpleNamespace(open=open_response))
+
+        def read_git(pkg, args, **kw):
+            return {"log": stamp, "rev-parse": str(pkg.parent), "show": json.dumps(data), "ls-tree": ""}[args[0]]
+
+        with patch("creatio_schemas.push._git", side_effect=read_git), \
+                patch("creatio_schemas.environment.open_environment", return_value=environment), \
+                patch("creatio_schemas.push._changed_files", return_value=[]), \
+                patch.object(DirectTransport, "compilation_history", side_effect=[history, history]) as poll, \
+                patch.object(DirectTransport, "compilation_log", return_value=SUMMARY):
+            assert push(pkg, "dev", clio, log=logs.append, transport="direct",
+                        skip_foreign_files=True, skip_stale_bin=True) == 0, logs
+        assert schema_filters == [
+            f"(SysPackage/Id eq {package_id}) and (ModifiedOn gt {stamp})",
+            f"SysPackage/Id eq {package_id}",
+        ]
+        assert poll.call_args_list[0].kwargs == {"top": 1} and poll.call_args_list[1].args == (stamp,)
+        sql = [args[1] for args, _ in clio.calls if args[0] == "sql-rows"]
+        assert any('md5(s."MetaData")' in q for q in sql)
+        assert all('"CompilationHistory"' not in q and 's."Name" "Schema"' not in q for q in sql)
+
+
+def test_direct_deps_uses_the_fixed_package_read():
+    from creatio_schemas.push import fill_dependencies
+    from creatio_schemas.transport import open_transport
+
+    uid = "5d2a1c3e-0000-4000-8000-000000000001"
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg, clio = package(Path(tmp)), FakeClio()
+        with patch("creatio_schemas.transport.DirectTransport.packages",
+                   return_value=[{"Name": "UsrOrder", "UId": uid, "Version": "1"}]) as packages:
+            lines, found = fill_dependencies(pkg, clio.execute_sql_rows, ["UsrOrder"], transport=open_transport(clio, "direct"))
+        assert found and "UsrOrder" in lines[0] and not clio.calls
+        packages.assert_called_once_with("Name eq 'UsrOrder'")
 
 
 if __name__ == "__main__":

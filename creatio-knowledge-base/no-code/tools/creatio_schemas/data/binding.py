@@ -355,6 +355,7 @@ class DataBinding(PackageItem):
         missing = [n for n in used if n not in known]
         if missing:
             raise KeyError(f"{schema_name} has no column(s) {missing}; have {sorted(known)}")
+        used.sort(key=lambda n: n == "Id")  # the site returns the key column Id last in Columns (S55-T06, gap 104)
         columns = [{"ColumnUId": known[n]["UId"], "IsForceUpdate": False, "IsKey": n in key_columns, "ColumnName": n,
                     "DataTypeValueUId": known[n]["S2"]} for n in used]
         desc = Descriptor.new(ddir / "descriptor.json", {"UId": new_uid(), "Name": name, "ModifiedOnUtc": "", "InstallType": 0,

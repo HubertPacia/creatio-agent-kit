@@ -22,8 +22,8 @@ Workflow:
 
 1. `recipe("search")` with the task in plain words — "make a field required
    conditionally", "add rows to a detail in bulk", "run a business process".
-2. `recipe("get", id, part="traps")` on the best hit FIRST - the Trap / Verified / Gap lines of the recipe, a few lines - then `recipe("get", id)`
-   (or `part="code"`) to read the full example.
+2. `recipe("get", id)` on the best hit FIRST - the summary and the Trap / Verified / Gap lines, a few lines, and one line naming the size of
+   the code - then `recipe("get", id, part="code")` to read the example (`detail=true` answers the whole recipe).
 3. Write the code following that recipe's shape.
 
 When you already have a symbol in hand — from existing code, an error, a review —
@@ -94,8 +94,8 @@ the JSON. SQL is for what no tool answers, and a writing statement needs `write=
 sure of (publish, layers, `IsChanged`, roles, OData paths, Classic DOM) is in `recipe("get", "platform-facts")`, one
 id per fact, with what is not verified at the end.
 
-For C# code, also read `code_style("get")` (whole, or a section such as `"logging"` or
-`"review checklist"`): recipes show what to call, the style guide says how the code
+For C# code, also read `code_style("get")` (the headings; then a section such as `"logging"` or
+`"review checklist"`, the whole guide with `detail=true`): recipes show what to call, the style guide says how the code
 must look — tabs, `#region` layout, `[DefaultBinding]`, exception and logging rules.
 For client code read `code_style("get", guide="frontend")` the same way: the Classic schema
 skeleton and JSDoc tags, the Freedom UI handler and request rules, the remote module and

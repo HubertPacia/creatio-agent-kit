@@ -3,6 +3,7 @@
 import contextlib
 import importlib
 import json
+import re
 import os
 import shutil
 import sys
@@ -346,7 +347,9 @@ def test_forensics_tools_answer_from_the_database():
     with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: fake)):
         found = server.find_record("dev", uid, "UsrOrder", time_zone="+03:00")
         assert found.startswith("UsrOrder  Name = Order 7\n  created  2026-11-10 22:30:00 UTC (01:30 +03:00) 11.11 by Ivan"), found
-        assert server.record_context("dev", "UsrOrder", uid, depth=1).startswith(f"UsrOrder {uid}\n  Id = {uid}\n  Name = Order 7")
+        context = server.record_context("dev", "UsrOrder", uid, depth=1)
+        assert context.startswith("UsrOrder\n  Name = Order 7\n") and f"\n  Id = {uid}\n(no other" in context and f"UsrOrder {uid}" not in context, context
+        assert server.record_context("dev", "UsrOrder", uid, depth=1, detail=True).startswith(f"UsrOrder {uid}\n  Id = {uid}\n  Name = Order 7")
         assert server.role_members("dev", "UsrManagers") == "Ivan P  [user]  direct  login ivan"
         assert server.user_roles("dev", "ivan") == "UsrManagers  [functional role]  direct"
         assert server.role_diff("dev", "UsrManagers", "ivan") == "in UsrManagers: -\nnot in UsrManagers: ivan\nexit code 1"
@@ -547,10 +550,43 @@ def test_offset_reaches_the_describe_tools():
 
 def test_get_recipe_takes_a_part():
     rid = "Frontend/FreedomUI/Data/HowToLoadDataWithSdkModel"
-    traps, whole = server.get_recipe(rid, "traps"), server.get_recipe(rid)
+    traps, whole, concise = server.get_recipe(rid, "traps"), server.get_recipe(rid, "all"), server.get_recipe(rid)
     assert traps.startswith("# How to load records from an entity using sdk.Model") and "primaryColumnValue" in traps and len(traps) < len(whole) / 2
-    assert server.get_recipe(rid, "all") == whole and "viewConfigDiff" in server.get_recipe(rid, "code")
-    assert server.get_recipe(rid, "nope") == "error: part must be one of summary, code, traps, all"
+    assert server.get_recipe(rid, detail=True) == whole and "viewConfigDiff" in server.get_recipe(rid, "code")
+    answer = server.get_recipe(rid, "nope")
+    assert answer.startswith("error: part must be one of summary, code, traps, all\ntry: ") and rid in answer and "part=" in answer
+    # the concise form: summary and traps, one line for the code, the code itself only on request (S54-T03)
+    lines = concise.splitlines()
+    assert "primaryColumnValue" in concise and "viewConfigDiff" not in concise and len(concise) < len(whole), len(concise)
+    code_line = next(line for line in lines if line.startswith("code: "))
+    assert re.fullmatch(r"code: \d+ lines - " + re.escape(server._call("get_recipe", f"'{rid}', part=\"code\"")), code_line), code_line
+    assert server.get_recipe("Nope/Missing").splitlines()[-1].startswith("try: ") and server.get_recipe("P-9.99").splitlines()[-1].startswith("try: ")
+
+
+def test_a_cap_cuts_the_three_tools_with_the_tail():
+    assert {k: server.CAPS[k] for k in ("get_recipe", "search_recipes", "get_code_style")} == {"get_recipe": 12000, "search_recipes": 4000, "get_code_style": 8000}
+    base = server.kb()
+    big = base.get("Frontend/FreedomUI/Data/HowToLoadDataWithSdkModel")
+    with patch.object(server, "CAPS", {**server.CAPS, "get_recipe": 300}):
+        cut = server.get_recipe(big.id)
+        assert len(cut.split("\n\nnext:")[0]) < 400 and "\ndetails: " in cut and server.get_recipe(big.id, detail=True) == server.get_recipe(big.id, "all")
+    # search: one line per hit, a visible cut with the call that continues, the `Use get_recipe` tail last
+    first, second = server.search_recipes("lookup", limit=3), server.search_recipes("lookup", limit=3, offset=3)
+    hits = first.splitlines()
+    assert len(hits) == 5 and re.search(r"^showing 3 of \d+; next: .*offset=3\)$", hits[3]) and hits[4].startswith("Use "), first
+    assert all(re.fullmatch(r"\S+ \[\w+\] .+", h) for h in hits[:3]) and second.splitlines()[0] not in hits[:3]
+    assert server.search_recipes("zzqqxx").splitlines()[-1].startswith("try: ")
+    with patch.object(server, "CAPS", {**server.CAPS, "search_recipes": 200}):
+        assert "details: " in server.search_recipes("lookup", limit=25)
+    # code style: the headings, one section, the whole guide only with detail
+    headings, one, whole = server.get_code_style(), server.get_code_style("logging"), server.get_code_style(detail=True)
+    assert headings.splitlines()[0].startswith("## 1.") and len(headings) < 1000 and len(whole) > 5 * len(headings)
+    assert one.startswith("## 5. Logging") and len(one) < len(whole) / 3
+    for answer, guide in ((headings, "csharp"), (one, "csharp"), (server.get_code_style(guide="frontend"), "frontend")):
+        assert answer.splitlines()[-1] == "next: " + server._call("get_code_style", f"guide='{guide}', section=<heading>"), answer.splitlines()[-1]
+    assert server.get_code_style("zzqqxx").splitlines()[-1].startswith("try: ") and server.get_code_style(guide="nope").splitlines()[-1].startswith("try: ")
+    with patch.object(server, "CAPS", {**server.CAPS, "get_code_style": 200}):
+        assert "details: " in server.get_code_style("logging")
 
 
 class ProcessEnv(ScriptedEnv):
@@ -675,8 +711,9 @@ def test_env_sql_writes_a_whole_csv_answers_each_statement_and_guards_writes():
         assert parsed[0] == ["Id", "Name", "Empty"] and len(parsed) == 9 and parsed[2] == ["2", "n2;x", ""]
         # a writing statement is refused, then runs with write=true and reports the count; each statement has its own answer
         before = len(fake.ran)
-        assert server.env_sql("dev", 'update "UsrOrder" set "Name" = null') == "error: a writing statement needs write=true"
-        assert server.env_sql("dev", "-- a comment\nselect 1;\nupdate x set y = 1") == "error: a writing statement needs write=true"
+        refusal = "error: a writing statement needs write=true\ntry: env_sql(env, sql, write=true)"
+        assert server.env_sql("dev", 'update "UsrOrder" set "Name" = null') == refusal
+        assert server.env_sql("dev", "-- a comment\nselect 1;\nupdate x set y = 1") == refusal
         assert len(fake.ran) == before, "a refused statement must not reach the site"
         two = server.env_sql("dev", 'update "UsrOrder" set "Name" = null;\nselect 1', write=True).splitlines()
         assert two[0] == "-- statement 1" and two[1] == "affected: 3" and two[2] == "-- statement 2" and two[-1] == "affected: 3", two
@@ -800,9 +837,12 @@ def test_test_data_tools_answer_from_the_database():
         "with recursive up": [{"table": "UsrOrderStatus"}], 'from "UsrOrderStatus" order by "Name", "Id" limit 1': [{"Id": status, "Name": "Draft"}],
         "information_schema.columns": []})
     with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: fake)):
-        assert server.lookup_values("dev", "UsrOrderStatus") == f"UsrOrderStatus: 1 rows\n{status}  Draft"
+        assert server.lookup_values("dev", "UsrOrderStatus") == f"UsrOrderStatus: 1 rows\nDraft  Id {status}"
+        assert server.lookup_values("dev", "UsrOrderStatus", detail=True) == f"UsrOrderStatus: 1 rows\n{status}  Draft"
         sample = server.sample_records("dev", "UsrOrder", n=1)
-        assert f"  UsrStatusId (lookup UsrOrderStatus) = Draft ({status})" in sample and sample.endswith("columns: 2, lookups resolved: 1"), sample
+        assert sample.startswith("UsrOrder: 1 record(s)") and "  UsrStatusId (lookup UsrOrderStatus) = Draft\n" in sample and sample.endswith("columns: 2, lookups resolved: 1"), sample
+        assert f"\n  Id = {order}\ncolumns:" in sample and f"UsrOrder {order}" not in sample and status not in sample, sample
+        assert f"  UsrStatusId (lookup UsrOrderStatus) = Draft ({status})" in server.sample_records("dev", "UsrOrder", n=1, detail=True)
         assert server.sample_records("dev", "UsrOrder", filter="1=1; drop table x") == "error: filter must be one where fragment: no ';'"
         fixture = server.make_fixture("dev", "UsrOrder")
         assert fixture == ("# UsrStatus = Draft (the first UsrOrderStatus by Name)\n"
@@ -890,6 +930,63 @@ def _families_run(tools, code, role=None):
 _NAMES = "print(json.dumps(sorted(t.name for t in asyncio.run(server.mcp.list_tools()))))"
 
 
+def test_registered_tool_descriptions_open_with_short_search_keys():
+    nouns = {
+        "object", "column", "lookup", "page", "process", "rule", "user task", "package",
+        "record", "user", "role", "test", "case", "push", "merge", "split", "recipe", "fact",
+        "code style", "site", "sql", "odata", "timer", "feature", "index", "layer", "schema",
+        "workspace", "ci", "deploy",
+    }
+    code = "print(json.dumps({t.name: t.description for t in asyncio.run(server.mcp.list_tools())}))"
+    for mode in ("families", "flat"):
+        descriptions = json.loads(_families_run(mode, code)[0])
+        assert descriptions, mode
+        for name, description in descriptions.items():
+            first, period, _ = " ".join((description or "").split()).partition(".")
+            subject, colon, actions = first.partition(": ")
+            assert period and len(first) + len(period) < 160, (mode, name, first)
+            assert colon and actions and any(
+                subject.lower() == noun or subject.lower().startswith(noun + " ") for noun in nouns
+            ), (mode, name, first)
+
+
+def test_server_instructions_are_a_thin_router():
+    import re
+
+    code = "print(json.dumps([server.mcp.instructions, [t.name for t in asyncio.run(server.mcp.list_tools())]]))"
+    for mode in (None, "flat"):
+        instructions, published = json.loads(_families_run(mode, code)[0])
+        assert len(instructions) / 3.5 < 500, (mode, len(instructions))
+        assert len(instructions) / 3.5 < 200, (mode, len(instructions))
+        calls = set(re.findall(r"\b(\w+)\(", instructions))
+        assert calls <= set(published), (mode, calls - set(published))
+        assert calls == ({"recipe", "code_style"} if mode is None
+                         else {"search_recipes", "get_code_style", "search_facts"}), (mode, calls)
+
+
+def test_router_guidance_is_in_tool_answers():
+    code = """
+print(json.dumps([
+    server.kb_overview().splitlines()[2:5],
+    server.search_recipes("lookup", "FreedomUI").splitlines()[-1],
+    server.get_recipe("Frontend/FreedomUI/Data/HowToLoadDataWithSdkModel").splitlines()[-1],
+    [server.get_code_style(guide=guide).splitlines()[-1] for guide in ("csharp", "frontend")],
+]))
+"""
+    for mode in (None, "flat"):
+        overview, search, recipe, guides = json.loads(_families_run(mode, code)[0])
+        search_call, get_call, style_call = (
+            ('recipe("search"', 'recipe("get", ', 'code_style("get", ')
+            if mode is None else ("search_recipes(", "get_recipe(", "get_code_style(")
+        )
+        assert search_call in overview[0] and get_call in overview[0], overview[0]
+        assert "guide='csharp'" in overview[1] and "guide='frontend'" in overview[1], overview[1]
+        assert "area='Clio'" in overview[2] and get_call + "'execute-sql-script')" in overview[2], overview[2]
+        assert search.startswith(f"Use {get_call}<id>)"), search
+        assert recipe.startswith(f"next: {style_call}guide=<guide>) before writing code."), recipe
+        assert guides == [f"next: {style_call}guide='{g}', section=<heading>)" for g in ("csharp", "frontend")], guides
+
+
 def test_two_lists_families_is_the_default_and_a_nonsense_value_falls_back():
     import json
     from families import FAMILIES, FOLDED
@@ -899,7 +996,7 @@ def test_two_lists_families_is_the_default_and_a_nonsense_value_falls_back():
         assert len(names) == 29 and set(FAMILIES) <= names and "run_tests" not in names and not FOLDED & names, (value, len(names))
         assert ("unknown KB_TOOLS 'nonsense'" in err) == (value == "nonsense"), err
     out, err = _families_run("flat", _NAMES)
-    assert len(json.loads(out)) == 67 and not err.strip()
+    assert len(json.loads(out)) == 68 and not err.strip()
     # an answer that names a tool names it as the published list has it (gap 100)
     calls = "print(server._call('get_recipe', '<id>') + '|' + server._call('env_sql', 'e') + '|' + server._call('get_code_style'))"
     assert _families_run("families", calls)[0] == 'recipe("get", <id>)|env_sql(e)|code_style("get")'
@@ -930,7 +1027,7 @@ def test_every_family_action_reaches_its_member_and_an_unknown_action_is_one_lin
     for family, actions in FAMILIES.items():
         dispatcher = server._family_tool(family, actions)
         assert list(inspect.signature(dispatcher).parameters)[0] == "action" and typing.get_args(inspect.signature(dispatcher).parameters["action"].annotation) == tuple(actions)
-        assert dispatcher.__doc__.startswith(family + ": ") and all(f"{a}: " in dispatcher.__doc__ for a in actions)
+        assert dispatcher.__doc__.partition(". ")[2].startswith(family + ": ") and all(f"{a}: " in dispatcher.__doc__ for a in actions)
         for action, tool in actions.items():
             real = inspect.signature(members[tool])
             args = {p: ("x" if q.annotation in (str, "str") else 7 if q.annotation in (int, "int") else True) for p, q in real.parameters.items()
@@ -945,7 +1042,7 @@ def test_every_family_action_reaches_its_member_and_an_unknown_action_is_one_lin
         assert recipe("get", "HowToX") == "ok" and seen[-1] == ((), {"recipe_id": "HowToX"})  # the action and the member's arguments, positionally
     doc = server._family_tool("process", FAMILIES["process"]).__doc__
     assert " with the; runs: " in doc
-    assert all(f"; {a}: " in doc for a in ("runs", "timers", "error")) and doc.startswith("process: run: "), doc  # cut at a space, never mid-word
+    assert all(f"; {a}: " in doc for a in ("runs", "timers", "error")) and doc.partition(". ")[2].startswith("process: run: "), doc  # cut at a space, never mid-word
     # a value at the dispatcher's default is not forwarded (the member's own default holds); another value is
     process = server._family_tool("process", FAMILIES["process"])  # built before the patch: the signatures come from the real functions
     describe = server._family_tool("describe", FAMILIES["describe"])
@@ -1054,8 +1151,8 @@ def test_search_recipes_returns_a_single_hit_whole_and_lists_an_area():
     with patch.object(type(base), "search", lambda self, q, area=None, limit=8: top):
         one = server.search_recipes("HowToLoadDataWithSdkModel", "FreedomUI")
     many = server.search_recipes("lookup", "FreedomUI")
-    assert one.startswith('1 recipe for "HowToLoadDataWithSdkModel"') and "primaryColumnValue" in one and "viewConfigDiff" in one, one[:300]
-    assert "recipe(s) for" in many and f"Use {server._call('get_recipe', '<id>')}" in many and "viewConfigDiff" not in many
+    assert one.startswith('1 recipe for "HowToLoadDataWithSdkModel"') and "primaryColumnValue" in one and "\ncode: " in one, one[:300]
+    assert "[FreedomUI]" in many.splitlines()[0] and f"Use {server._call('get_recipe', '<id>')}" in many and "viewConfigDiff" not in many
     assert server.search_recipes("", "Tools").count("[Tools]") > 1 and not hasattr(server, "list_recipes")
 
 
@@ -1190,6 +1287,74 @@ def test_published_site_writes_check_the_project_before_dispatch():
             assert "refused: 7" in call("tool_stats").splitlines()
 
 
+def test_published_tools_append_matching_facts_and_count_them():
+    import asyncio
+
+    def record(n, version="8.3.2", severity="hard", term="object"):
+        return {"id": f"P-{n}", "statement": f"Check Order rule {n}.", "attachTo": ["describe_package"],
+                "severity": severity, "scope": {"platform": [version]}, "objects": [], "kinds": [term]}
+
+    def call(tool, **arguments):
+        return asyncio.run(server.mcp.call_tool(tool, arguments)).content[0].text
+
+    records = [record(1, severity="note"), record(2), record(3, "8.2.3"), record(4),
+               record(5, term="Contact"), record(6)]
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        args = {"package": str(folder / "UsrPkg"), "kind": "object"}
+        with patch.object(server, "_FACT_COUNTS", server.Counter()), \
+                patch.dict(os.environ, {"CREATIO_KB_STATS": "1", "CREATIO_KB_STATS_DIR": tmp}), \
+                patch("creatio_schemas.describe.describe_package", return_value="answer"), \
+                patch.object(server.facts, "load", return_value=records), \
+                patch.object(server, "_platform_version", return_value="8.3.2.4199"):
+            out = (call("describe", action="package", **args) if server.TOOLS == "families"
+                   else call("describe_package", **args))
+            assert re.findall(r"^fact (P-\d+):", out, re.M) == ["P-2", "P-4", "P-6"], out
+            assert f'({server._call("get_recipe", json.dumps("P-2"))})' in out
+            assert "facts appended (session): describe_package 3" in call("tool_stats")
+            assert server._with_facts("describe_item", "answer", args) == "answer"
+
+
+def test_fact_version_fallback_and_caps_keep_the_answer_tail():
+    records = [
+        {"id": "P-1", "statement": "Check " + "Order " * 100, "severity": "hard"},
+        {"id": "P-2", "statement": "Check Order.", "severity": "hard"},
+        {"id": "P-3", "statement": "Read Order.", "severity": "note"},
+    ]
+    for record in records:
+        record.update(attachTo=["search_recipes", "env_sql", "process_runs"], objects=["Order"], kinds=[],
+                      scope={"platform": ["8.3"]})
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        project = folder / "project.json"
+        project.write_text(json.dumps({"paths": {"workspace": "."},
+                                       "environment": {"clioName": "dev", "platformVersion": "8.2.3"}}),
+                           encoding="utf-8")
+        tail = "showing 1 of 2 rows; details: UsrOrder.jsonl"
+        args = {"query": "Order", "project": str(project)}
+        assert server._platform_version(str(project)) == "8.2.3"
+        assert server._platform_version("dev") == server._platform_version(str(folder / "missing.json")) == ""
+        with patch.object(server.facts, "load", return_value=records), \
+                patch.object(server, "_FACT_COUNTS", server.Counter()), \
+                patch.object(server, "CAPS", {"search_recipes": len(tail) + 62}), \
+                patch.object(server, "ENV_SQL_CAP", len(tail)), \
+                patch.object(server, "DETAILS_CAP", len(tail)):
+            assert server._with_facts("search_recipes", tail, args) == tail
+            assert server._with_facts("env_sql", tail, {"sql": "Order"}) == tail
+            assert server._with_facts("process_runs", tail, {"process": "Order"}) == tail
+            cache = folder / ".creatio-env"
+            cache.mkdir()
+            (cache / "dev.json").write_text('{"platformVersion":"8.3.2"}', encoding="utf-8")
+            result = server._with_facts("search_recipes", tail, args)
+            assert len(result) <= server.CAPS["search_recipes"]
+            assert result.startswith(tail + "\nfact P-2:")
+            uncapped = server._with_facts("search_recipes", tail, {"query": "Order", "detail": True})
+            assert len(uncapped) - len(tail) <= 600 and re.findall(r"^fact (P-\d+):", uncapped, re.M) == ["P-2", "P-3"]
+            assert server._with_facts("search_recipes", "error: UsrOrder", args) == "error: UsrOrder"
+            with patch.object(server.facts, "load", side_effect=OSError):
+                assert server._with_facts("search_recipes", tail, args) == tail
+
+
 def test_with_details_uses_the_temp_folder_and_keeps_each_answer():
     full = "UsrOrder\n" * 100
     with tempfile.TemporaryDirectory() as tmp, patch.object(server.tempfile, "gettempdir", return_value=tmp), \
@@ -1266,6 +1431,151 @@ def test_schema_layers_details():
                 patch("creatio_schemas.describe.layers.render", return_value=full):
             return server.schema_layers("dev", "UsrOrder")
     assert _assert_large_answer("schema_layers", call).count("UsrOrder detail") == 600
+
+
+def test_published_definitions_carry_no_date_path_or_name():
+    import re
+    bad = [re.compile(r"\d{4}-\d{2}-\d{2}"), re.compile(r"C:.Users", re.I), re.compile("DESKTOP")]
+    private = next((p / ".private" / "real-names.txt" for p in Path(__file__).resolve().parents if (p / ".private" / "real-names.txt").is_file()), None)
+    if private is None:
+        print("note: no private names list readable; the pattern part only")
+    else:
+        bad += [re.compile(s) for s in (l.strip() for l in private.read_text(encoding="utf-8-sig").splitlines()) if s and not s.startswith("#")]
+    for t in server.mcp._tool_manager.list_tools():
+        text = (t.description or "") + json.dumps(t.parameters)
+        for rx in bad:
+            assert not rx.search(text), f"{t.name}: {rx.pattern!r}"
+
+
+def test_push_and_index_answers_start_with_the_site_line(tmp_path=None):
+    root = Path(tempfile.mkdtemp())
+    (root / ".creatio-env").mkdir()
+    (root / ".creatio-env" / "dev.json").write_text(json.dumps({"fingerprint": "abcdef0123456789"}), encoding="utf-8")
+    project = root / "project.json"
+    project.write_text(json.dumps({"paths": {"workspace": "."}, "environment": {"clioName": "dev"}}), encoding="utf-8")
+    assert server._site_line(str(project)) == "site abcdef01" + chr(10)
+    assert server._site_line("") == "" and server._site_line(str(root / "none.json")) == ""
+    server._tools_path()
+    with patch("creatio_schemas.describe.index_workspace", return_value="indexed"):
+        assert server.index_workspace(str(root), project=str(project)) == "site abcdef01" + chr(10) + "indexed"
+    shutil.rmtree(root)
+
+
+def test_ci_check_runs_the_architecture_gate():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "packages"
+        shutil.copytree(TOOLS / "objects/tests/fixtures/UsrPkg", root / "UsrPkg")
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps({"levels": [{"level": 1, "package": "UsrModel"},
+                                                  {"level": 4, "package": "UsrPkg"}]}), encoding="utf-8")
+        result = server.ci_check(str(root), architecture=str(config))
+        assert "arch: object  UsrOrder defined in UsrPkg" in result and result.endswith("exit code 1"), result
+        assert server.ci_check(str(root)).endswith("exit code 0")
+
+
+def test_ci_check_json_answers_the_architecture_report():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "packages"
+        shutil.copytree(TOOLS / "objects/tests/fixtures/UsrPkg", root / "UsrPkg")
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps({"levels": [{"level": 1, "package": "UsrModel"}, {"level": 4, "package": "UsrPkg"}]}), encoding="utf-8")
+        report = json.loads(server.ci_check(str(root), architecture=str(config), json=True))
+        assert report["status"] == "blocked" and report["violations"] and "lines" not in report, report
+        assert server.ci_check(str(root), json=True).endswith("exit code 0")  # no architecture: the package rules as before
+
+
+def test_describe_brief_is_the_describe_family_action_with_a_cap():
+    from families import FAMILIES
+    pages = str(TOOLS / "pages" / "tests" / "fixtures" / "UsrPkg")
+    text = server.describe_brief(pages)
+    assert text.startswith("UsrPkg  assembly package, no architecture config") and "\nobjects:\n  UsrOrder  parent BaseEntity" in text
+    assert server._family_tool("describe", FAMILIES["describe"])("brief", package=pages) == text
+    with patch.dict(server.CAPS, {"describe_brief": 300}):
+        cut = server.describe_brief(pages)
+        assert len(cut) <= 300 and cut.splitlines()[-1].startswith("details: ") and server.describe_brief(pages, detail=True).startswith(text.splitlines()[0])
+    error = server.describe_brief(str(TOOLS / "nope")).splitlines()
+    assert error[0].startswith("error: ") and error[1].startswith("try: ") and "describe" in error[1], error
+
+
+def test_env_sql_names_the_guid_columns_and_ends_an_error_with_the_next_call():
+    person, status, row = (f"5d2a1c3e-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+
+    class Site(_SqlEnv):
+        def sql(self, text, counts=None):
+            if 'from "Contact"' in text:
+                return [{"Id": person.upper(), "Name": "Supervisor"}]
+            if 'from "UsrStatus"' in text:
+                raise RuntimeError("sql: 42P01: no such table")  # the lookup table cannot be named: the GUID stays
+            return super().sql(text, counts)
+
+    rows = [{"Id": row, "CreatedById": person, "UsrStatusId": status, "Qty": 3}]
+    with patch.object(server, "_site", return_value=Site(rows)):
+        assert json.loads(server.env_sql("dev", "select 1")) == {"Id": row, "CreatedBy": "Supervisor", "UsrStatusId": status, "Qty": 3}
+        assert json.loads(server.env_sql("dev", "select 1", detail=True)) == rows[0]
+    with patch.object(server, "_site", side_effect=RuntimeError("sql: [ERR] boom")):
+        assert server.env_sql("dev", "select boom").splitlines()[-1] == 'try: env_sql(env, "select ... limit 20")'
+
+
+def test_record_answers_name_lookups_print_the_id_last_and_end_a_cut_with_one_tail():
+    head, other = "5d2a1c3e-0000-4000-8000-000000000001", "5d2a1c3e-0000-4000-8000-000000000002"
+    text = f"UsrOrder: 1 record(s)\nUsrOrder {head}\n  Name (text) = A\n  UsrStatusId (lookup UsrOrderStatus) = Draft ({other})\n  Gone (lookup X) = {other} (no row)\ncolumns: 3"
+    answer = server._ids_last(text)
+    assert answer == f"UsrOrder: 1 record(s)\nUsrOrder\n  Name (text) = A\n  UsrStatusId (lookup UsrOrderStatus) = Draft\n  Gone (lookup X) = {other} (no row)\n  Id = {head}\ncolumns: 3"
+    assert server._tail("a\nb\n  ... 7 more; add limit=0 for all", "sample_records", "env, entity") == \
+        f"a\nb\nshowing 2 of 9; next: {server._call('sample_records', 'env, entity, limit=0')}"
+    assert server._tail("a\n  ... 2 more; next: offset=1; add limit=0 for all", "lookup_values", "env, lookup") == \
+        f"a\nshowing 1 of 3; next: {server._call('lookup_values', 'env, lookup, offset=1')}"
+    assert server._tail("a\nb", "lookup_values", "env, lookup") == "a\nb"
+    cols = lambda *names: [{"column": n, "type": "character varying", "length": "250", "nullable": "YES", "default": "''"} for n in names]
+    fake = ScriptedEnv({"table_name = 'UsrOrderStatus' order by ordinal_position": cols("Id", "Name"), "count(*)": [{"n": 3}],
+                        'from "UsrOrderStatus" order by "Name", "Id" offset': [{"Id": head, "Name": "Draft"}], "information_schema.columns": []})
+    with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: fake)):
+        lines = server.lookup_values("dev", "UsrOrderStatus", limit=1).splitlines()
+        assert lines == ["UsrOrderStatus: 3 rows", f"Draft  Id {head}", f"showing 1 of 3; next: {server._call('lookup_values', 'env, lookup, offset=1')}"]
+
+
+def test_roles_name_only_and_detail_adds_the_ids_asked_about():
+    uid, person = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    fake = ScriptedEnv({"where \"Name\" = 'UsrManagers'": [{"Id": person, "Name": "UsrManagers", "SysAdminUnitTypeValue": 6}],
+                        'm."Name" as "member"': [{"id": uid, "member": "ivan", "contact": "Ivan P", "kind": 4}],
+                        'u."SysAdminUnitTypeValue" = 4': [{"Id": uid, "login": "ivan", "contact": "Ivan P"}],
+                        'r."Name" as "role"': [{"id": person, "role": "UsrManagers", "kind": 6}],
+                        '"ParentRoleId", "SysAdminUnitTypeValue" from "SysAdminUnit"': [{"Id": person, "Name": "UsrManagers", "ParentRoleId": None, "SysAdminUnitTypeValue": 6}],
+                        'from "SysFuncRoleInOrgRole"': [], 'from "SysUserInRole" where': [{"SysUserId": uid, "SysRoleId": person}], 'select "SysAdminUnitId" as "id"': []})
+    with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: fake)):
+        assert uid not in server.role_members("dev", "UsrManagers") + server.user_roles("dev", "ivan") + server.role_diff("dev", "UsrManagers", "ivan")
+        assert server.role_members("dev", "UsrManagers", detail=True).endswith(f"\nids: UsrManagers={person}")
+        assert server.user_roles("dev", "ivan", detail=True).endswith(f"\nids: ivan={uid}")
+        assert server.role_diff("dev", "UsrManagers", "ivan", detail=True) == \
+            f"in UsrManagers: -\nnot in UsrManagers: ivan\nids: UsrManagers={person}, ivan={uid}\nexit code 1"
+
+
+def test_detail_lifts_the_cap_of_the_site_answers_and_a_cut_names_its_file():
+    full = "UsrOrder detail\n" * 600
+    whole = full.rstrip("\n")
+    assert all(server.CAPS[name] == server.DETAILS_CAP for name in ("process_runs", "process_error", "verify_pushed", "schema_layers", "cases_from_package",
+                                                                    "record_context", "role_diff")) and server.CAPS["env_sql"] == server.ENV_SQL_CAP
+    with tempfile.TemporaryDirectory() as tmp, patch.object(server.tempfile, "gettempdir", return_value=tmp), patch.object(server, "_site", return_value=_SqlEnv([])):
+        with patch("creatio_schemas.runs.process_runs"), patch("creatio_schemas.runs.render_runs", return_value=full):
+            assert server.process_runs("dev").splitlines()[-1].startswith("details: ") and server.process_runs("dev", detail=True) == whole
+        with patch("creatio_schemas.runs.process_error"), patch("creatio_schemas.runs.render_error", return_value=full):
+            assert server.process_error("dev", "x", detail=True) == whole
+        with patch("creatio_schemas.describe.layers.schema_layers"), patch("creatio_schemas.describe.layers.render", return_value=full):
+            assert server.schema_layers("dev", "UsrOrder", detail=True) == full
+        with patch("creatio_schemas.cli.resolve_package"), patch("creatio_schemas.verify.verify", return_value=[]), \
+                patch("creatio_schemas.verify.render", return_value=full + "1 same, 0 not"):
+            assert server.verify_pushed("UsrPkg", "dev", detail=True).startswith(full)
+        lines = [f"wrote integration/UsrOrder{n}.act" for n in range(600)]
+        with patch("creatio_schemas.cases.cases_from_package", return_value=lines):
+            answer = server.cases_from_package("UsrPkg", out=tmp)
+            *shown, tail = answer.splitlines()
+            assert len(answer) <= server.DETAILS_CAP
+            assert re.fullmatch(r"showing (\d+) of 601 lines; details: .+", tail) and int(re.match(r"showing (\d+)", tail)[1]) == len(shown), tail
+            assert server.cases_from_package("UsrPkg", out=tmp, detail=True).endswith("exit code 0") and len(server.cases_from_package("UsrPkg", out=tmp, detail=True)) > server.DETAILS_CAP
+    # the family dispatcher forwards `detail` to the member that declares it
+    dispatch = server._family_tool("records", server.FAMILIES["records"])
+    with patch.object(server, "lookup_values", lambda env, lookup, limit=40, offset=0, detail=False: f"detail={detail}"):
+        assert dispatch("lookup", "dev", "UsrOrderStatus", detail=True) == "detail=True" and dispatch("lookup", "dev", "UsrOrderStatus") == "detail=False"
 
 
 if __name__ == "__main__":

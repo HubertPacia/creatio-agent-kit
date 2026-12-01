@@ -5,7 +5,7 @@ FAMILIES: dict[str, dict[str, str]] = {
     "recipe": {"search": "search_recipes", "get": "get_recipe", "api": "find_api", "overview": "kb_overview",
                "facts": "search_facts", "evidence": "fact_evidence"},
     "code_style": {"get": "get_code_style"},
-    "describe": {"package": "describe_package", "schema": "describe_schema", "item": "describe_item"},
+    "describe": {"package": "describe_package", "brief": "describe_brief", "schema": "describe_schema", "item": "describe_item"},
     "find": {"schema": "find_schema", "text": "find_text", "caption": "resolve_caption", "uid": "resolve_uid",
              "lookups": "list_lookups", "shell": "shell_source"},
     "uses": {"deps": "schema_deps", "sets": "who_sets", "reads": "who_reads_message"},
@@ -33,7 +33,7 @@ def _capability(risk: str, scope: str, *requires: str, evidence: bool = False, t
 CAPABILITIES: dict[str, dict] = {
     **dict.fromkeys((
         "kb_overview", "search_recipes", "get_recipe", "find_api", "get_code_style", "search_facts", "fact_evidence",
-        "describe_package", "describe_item", "list_lookups", "resolve_caption", "find_schema",
+        "describe_package", "describe_brief", "describe_item", "list_lookups", "resolve_caption", "find_schema",
         "find_text", "schema_deps", "schema_impact", "schema_diff", "review_download",
         "precommit_check", "ci_check", "ci_hierarchy", "ci_lint", "who_sets", "who_reads_message",
         "page_audit", "snapshot_compare", "resolve_uid", "tool_stats",

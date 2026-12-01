@@ -177,7 +177,7 @@ python proc-runs.py cancel --project project.json <run id> [<run id> ..] [--wait
 ### env site
 
 ```
-python site.py -e <env> restart [--wait 120]       clio restart-web-app, then waits until the site answers
+python site.py -e <env> restart [--wait 120] [--transport direct|clio]
 python site.py -e <env> process-off <ProcessName>  ProcessEngineService.svc/DisableProcess, read back from SysProcessDisabled
 python site.py -e <env> process-on <ProcessName>   EnableProcess
 ```

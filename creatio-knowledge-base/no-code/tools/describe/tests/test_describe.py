@@ -1246,7 +1246,7 @@ def test_precommit_refuses_archives_binaries_large_and_stray_files():
         (root / "unstaged.rar").write_bytes(b"x")
         subprocess.run(["git", "add", "packages", "notes.txt", "README.md"], cwd=root, check=True)
         problems = precommit(root)
-        assert problems == ["notes.txt: outside packages/ (known roots: .gitignore, .gitattributes, .editorconfig, README.md, project.json, .clio, .vscode, tasks, docs)",
+        assert problems == ["notes.txt: outside packages/ (known roots: .gitignore, .gitattributes, .editorconfig, README.md, project.json, architecture.json, .clio, .vscode, tasks, docs)",
                             "packages/UsrPkg/Files/UsrPkg.pdb: a binary outside Files/Bin of an assembly package",
                             "packages/UsrPkg/Files/backup.zip: an archive",
                             "packages/UsrPkg/Files/big.json: 5.0 MB (over 5 MB)"], problems
@@ -2513,7 +2513,9 @@ def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
         EntitySchema.create(pkg, "UsrRegion", "Region").save()
         subprocess.run(["git", "add", "packages"], cwd=root, check=True)
         notes = []
-        assert precommit(root, notes) == [] and notes == ["no site pass yet - run index --env <name>"]  # said, and going on
+        assert precommit(root, notes) == [] and notes == [
+            "no architecture.json - the layer gate did not run", "no site pass yet - run index --env <name>",
+        ]
         con = store.connect(index_path(pkg))
         con.executemany("insert into site_columns values (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
             ("dev", "2026-11-21T08:00:00Z", "UsrPkg", "UsrOrder", "UsrArea", "Lookup", "UsrOtherPkg", "Area", 0),
@@ -2529,6 +2531,7 @@ def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
             "(add that package to the workspace or reference the column)",
             "packages/UsrPkg/Schemas/UsrRegion/metadata.json: UsrRegion exists on the site (dev, 2026-11-21) as object in package UsrOtherPkg: "
             "reuse it (add that package to the workspace)"], problems  # no --force offered
+        notes = [n for n in notes if not n.startswith("no architecture.json")]  # S53-T02: the gate's note when no config exists
         assert len(notes) == 1 and notes[0].startswith("warning: UsrLegacyCode exists on the site"), notes
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             assert main(["precommit", str(root)]) == 1
@@ -3681,7 +3684,8 @@ def _lint_precommit(root, files, database=None):
 
     notes = []
     with patch("creatio_schemas.describe.review._git", git):
-        return precommit(root, notes, project), notes
+        problems = precommit(root, notes, project)
+    return problems, [n for n in notes if not n.startswith("no architecture.json")]  # S53-T02's gate note is not a lint note
 
 
 def test_precommit_esq_in_loop():
@@ -3796,6 +3800,72 @@ def test_precommit_sql_backward_compatible():
         assert _lint_precommit(root, files) == ([], problems)
         files[rel] = files[rel].replace("false", "true")
         assert _lint_precommit(root, files, "PostgreSQL") == ([], [])
+
+
+def test_brief_is_one_read_of_a_package():
+    import json
+    import re
+    import tempfile
+    from creatio_schemas import facts
+    from creatio_schemas.describe.brief import brief
+    from creatio_schemas.process.schema import ProcessSchema
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        pkg, other = ws / "packages" / "UsrPkg", ws / "packages" / "UsrOther"
+        shutil.copytree(PAGES, pkg)
+        for src, names in ((PROCS, ("UsrDeleteOldLogs_Process", "UsrProcess_0d4c445")), (RULES, ("UsrPkgBusinessRule", "UsrTests_FormPageBusinessRule"))):
+            for name in names:
+                shutil.copytree(src / "Schemas" / name, pkg / "Schemas" / name)
+                for res in (src / "Resources").glob(f"{name}.*"):
+                    shutil.copytree(res, pkg / "Resources" / res.name)
+        p = ProcessSchema.create(pkg, "UsrDemo_Process", "Demo", ["en-US"])
+        p.add_element("script", "Calc", "Calc", after="StartEvent1", before="TerminateEvent1")
+        p.add_element("userTask:ReadDataUserTask", "Run", "Run", after="Calc", before="TerminateEvent1")["J6"] = "5d2a1c3e-0000-4000-8000-000000000001"  # not a stock task
+        p.save()
+        d = json.loads((pkg / "descriptor.json").read_text(encoding="utf-8-sig"))
+        d["Descriptor"].update(Name="UsrOther", UId="5d2a1c3e-0000-4000-8000-000000000002", DependsOn=[{"UId": d["Descriptor"]["UId"], "Name": "UsrPkg"}])
+        (other / "Schemas").mkdir(parents=True)
+        (other / "descriptor.json").write_text(json.dumps(d), encoding="utf-8")
+        shutil.copytree(pkg / "Schemas" / "UsrOrder", other / "Schemas" / "UsrOrder")
+        sd = json.loads((other / "Schemas" / "UsrOrder" / "descriptor.json").read_text(encoding="utf-8-sig"))
+        sd["Descriptor"]["ExtendParent"] = True
+        (other / "Schemas" / "UsrOrder" / "descriptor.json").write_text(json.dumps(sd), encoding="utf-8")
+        (ws / "architecture.json").write_text(json.dumps({"levels": [{"level": 1, "package": "UsrModel"}, {"level": 4, "packages": ["UsrPkg", "UsrOther"]}]}), encoding="utf-8")
+        project = ws / "project.json"
+        project.write_text(json.dumps({"environment": {"platformVersion": "8.2.3"}, "paths": {"architecture": "architecture.json"}}), encoding="utf-8")
+
+        text = brief(pkg, project)
+        lines = text.splitlines()
+        heads = [line for line in lines if not line.startswith(" ")]
+        assert heads[0] == "UsrPkg  assembly package, level 4 (architecture.json), depends on nothing in the workspace", heads
+        assert heads[1].startswith("schemas: 10 - ") and "process 3" in heads[1] and "rules 2" in heads[1], heads
+        assert heads[2:] == ["objects:", "processes:", "pages:", "facts (8.2.3; object, page, process, rules):", "next:"], heads
+        assert "  UsrOrder  parent BaseEntity, 17 own columns, lookups Contact, UsrOrderStatus; replaced in 1 package(s): UsrOther" in lines
+        assert "  UsrDeleteOldLogs_Process  start timer" in lines and "  UsrProcess_0d4c445  start none" in lines
+        assert "  UsrDemo_Process  start none; script (push compiles it); custom user task" in lines
+        assert "  UsrTests_FormPage  Freedom, object UsrPkg, rules UsrPkgBusinessRule, UsrTests_FormPageBusinessRule" in lines
+        assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", text)  # names, never GUIDs
+        # the fact filter: the package's kinds, the project's version (a record with no version holds for every one), ten at most
+        listed = [line.split()[0] for line in lines[lines.index(heads[-2]) + 1:lines.index("next:")]]
+        allowed = {r["id"] for r in facts.load() if {"object", "page", "process", "rules"} & set(r["kinds"])
+                   and (not r["scope"]["platform"] or any("8.2.3".startswith(v) for v in r["scope"]["platform"]))}
+        assert 0 < len(listed) <= 10 and set(listed) <= allowed, listed
+        assert any(r["scope"]["platform"] == ["8.3"] and {"process"} & set(r["kinds"]) for r in facts.load())  # a fact the version leaves out exists
+        assert lines[-3:] == [f'  describe_schema("{pkg.as_posix()}", "UsrOrder") - a schema\'s body',
+                              f'  get_recipe("{listed[0]}") - a fact\'s whole record',
+                              f'  schema_layers("{project.as_posix()}", "UsrOrder") - the site\'s copies before a replacing layer']
+        # the cap of the schemas list and its tail; detail adds the columns
+        cut_text = brief(pkg, project, limit=2)
+        assert "processes:" not in cut_text and cut_text.splitlines()[-1] == (
+            f'showing 2 of 8 schemas; next: describe_brief("{pkg.as_posix()}", project="{project.as_posix()}", limit=0)')
+        assert "    columns: UsrName, UsrStatus," in brief(pkg, project, detail=True) and "columns:" not in text
+        assert brief(other).splitlines()[:5] == ["UsrOther  assembly package, no architecture config, depends on UsrPkg", "schemas: 1 - object 1", "objects:",
+                                                 "  UsrOrder  replacing, 17 own columns, lookups Contact, UsrOrderStatus; also in 1 package(s): UsrPkg",
+                                                 "facts (any version; object):"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(["brief", str(pkg), "--project", str(project)]) == 0
+        assert out.getvalue() == text + "\n"
 
 
 if __name__ == "__main__":

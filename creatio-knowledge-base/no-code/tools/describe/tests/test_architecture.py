@@ -1,9 +1,12 @@
 """arch-check and arch-split (S53): the findings in the domain packages, the split that keeps the effective object."""
+import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent
@@ -11,6 +14,8 @@ sys.path.insert(0, str(TOOLS))
 
 from creatio_schemas import EntitySchema  # noqa: E402
 from creatio_schemas.describe.architecture import COLUMNS, DEFAULT, REQUIRED, Config, arch_check, arch_split  # noqa: E402
+from creatio_schemas.describe.architecture import arch_problems, place  # noqa: E402
+from creatio_schemas.describe.review import precommit  # noqa: E402
 
 CONFIG = {"levels": [{"level": 1, "package": "UsrModel", "dependsOn": ["CrtBase"]}, {"level": 4, "packages": ["UsrDomain"]}]}
 
@@ -175,6 +180,283 @@ def test_split_stops_on_a_level_1_that_depends_on_a_loser_and_on_a_column_name_a
         assert code == 0 and "Account layer of UsrOther: kept (1 line(s) of its own)" in text, text
         kept = EntitySchema(other, "Account")
         assert kept.delta.find(f'{COLUMNS}.["{rating}"].{REQUIRED}', "-") is not None and not kept.own_columns()
+
+
+def test_place_routes_every_kind_and_uses_domain_globs():
+    config = Config({"levels": [
+        {"level": 1, "package": "UsrModel"}, {"level": 2, "package": "UsrData"},
+        {"level": 3, "package": "UsrCode"},
+        {"level": 4, "packages": {"*": "UsrApp", "UsrSales": ["UsrOrder*"], "UsrService": ["UsrCase*"]}},
+    ]})
+    for kind, package in {
+        "object": "UsrModel", "column": "UsrModel", "page": "UsrSales", "process": "UsrSales",
+        "process-script": "UsrCode", "rule": "UsrSales", "binding": "UsrData", "page-binding": "UsrSales",
+        "sql": "UsrData", "source": "UsrCode",
+    }.items():
+        assert place(config, kind, "UsrOrder") == package, kind
+    assert place(config, "page", "UsrCase") == "UsrService"
+    assert place(config, "page", "UsrContact") == "UsrApp"
+    assert place(Config(CONFIG), "page", "UsrOrder") == "UsrDomain"
+    for cfg, kind, message in [(config, "unknown", "choose from object, column"), (Config(CONFIG), "sql", "level 2")]:
+        try:
+            place(cfg, kind, "UsrOrder")
+        except ValueError as e:
+            assert message in str(e), e
+        else:
+            raise AssertionError(f"expected placement error for {kind}")
+
+
+def test_precommit_reports_findings_with_workspace_or_project_config():
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.describe.review._git", return_value=""):
+        root = Path(tmp)
+        workspace(root)
+        notes = []
+        assert precommit(root, notes) == []
+        assert notes == ["no architecture.json - the layer gate did not run"]
+        config = root / "architecture.json"
+        config.write_text(json.dumps(CONFIG), encoding="utf-8")
+        problems = precommit(root, [])
+        assert len(problems) == 2 and problems[0].startswith("arch: columns Account in UsrDomain"), problems
+        assert problems[1].startswith("arch: object  UsrThing defined in UsrDomain"), problems
+        custom = config.rename(root / "UsrArchitecture.json")
+        project = root / "project.json"
+        project.write_text(json.dumps({"paths": {"architecture": custom.name}}), encoding="utf-8")
+        config.write_text("{}", encoding="utf-8")
+        assert precommit(root) == precommit(root, project=project) == problems
+        exceptions = [{"schema": name, "package": "UsrDomain", "why": "retired"} for name in ("UsrThing", "Account")]
+        custom.write_text(json.dumps(dict(CONFIG, exceptions=exceptions)), encoding="utf-8")
+        assert precommit(root) == []
+        custom.write_text("{}", encoding="utf-8")
+        assert precommit(root)[0].startswith("arch: ")
+
+
+def test_arch_place_cli_prints_the_package_or_kind_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(CONFIG), encoding="utf-8")
+        args = [sys.executable, str(HERE.parent / "describe.py"), "arch-place", str(config)]
+        result = subprocess.run([*args, "page-binding", "UsrOrder"], capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == "UsrDomain", result
+        result = subprocess.run([*args, "unknown", "UsrOrder"], capture_output=True, text=True)
+        assert result.returncode == 2 and "choose from object, column" in result.stderr, result
+
+
+def add_package(ws: Path, name: str, depends: list[str]) -> Path:
+    """An empty package `name` (UsrDomain's descriptor renamed) depending on `depends` (names of the workspace)."""
+    pkg = ws / name
+    (pkg / "Schemas").mkdir(parents=True)
+    d = json.loads((ws / "UsrDomain" / "descriptor.json").read_text("utf-8-sig"))
+    d["Descriptor"].update({"Name": name, "UId": f"5d2a1c3e-0000-4000-8000-0000000000{len(name):02d}",
+                            "DependsOn": [{"Name": n, "UId": "5d2a1c3e-0000-4000-8000-000000000001"} for n in depends]})
+    (pkg / "descriptor.json").write_text(json.dumps(d), "utf-8")
+    shutil.copytree(ws.parent / ".creatio-bases" / "UsrDomain", ws.parent / ".creatio-bases" / name)
+    return pkg
+
+
+def rules_workspace(root: Path) -> Path:
+    """workspace() plus UsrOther, a second domain depending on UsrDomain: its Account layer looks up UsrThing (UsrDomain's),
+    a C# file names UsrThing in a string; UsrPkg (level 2) depends on UsrDomain (level 4) - upward, and a cycle."""
+    ws = workspace(root)
+    other = add_package(ws, "UsrOther", ["UsrDomain"])
+    layer = EntitySchema.create_replacing(other, "Account")
+    layer.add_column("UsrThing", "Lookup", "Thing", ref="UsrThing")
+    layer.save()
+    (other / "Files" / "cs").mkdir(parents=True)
+    (other / "Files" / "cs" / "UsrThingReader.cs").write_text('namespace Terrasoft.Configuration\n{\n    public class UsrThingReader\n'
+                                                               '    {\n        public const string Schema = "UsrThing";\n    }\n}\n', "utf-8")
+    d = json.loads((ws / "UsrPkg" / "descriptor.json").read_text("utf-8-sig"))
+    d["Descriptor"]["DependsOn"].append({"Name": "UsrDomain", "UId": "11111111-2222-4333-8444-555555555555"})
+    (ws / "UsrPkg" / "descriptor.json").write_text(json.dumps(d), "utf-8")
+    return ws
+
+
+RULES_CONFIG = {"levels": [{"level": 1, "package": "UsrModel"}, {"level": 2, "package": "UsrPkg"},
+                           {"level": 4, "packages": ["UsrDomain", "UsrOther"]}],
+                "rules": [{"id": "no-domain-to-data", "kind": "deny-edge", "from": 4, "to": "UsrPk*", "source": "test 2026-12-01"},
+                          {"id": "domain-api", "kind": "contract", "domain": "UsrDomain", "exposes": ["UsrOrder*"], "source": "test"},
+                          {"id": "budget", "kind": "budget", "max-depends-on": 1, "max-cross-domain-refs": 0,
+                           "max-layers-per-object": 3, "source": "test"}]}
+
+
+def test_rules_deny_edge_contract_budget_levels_cycle_and_the_json():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = rules_workspace(Path(tmp))
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(RULES_CONFIG), encoding="utf-8")
+        text, code = arch_check(ws, config)
+        assert code == 1, text
+        lines = text.splitlines()
+        for expected in [
+            "kept    UsrOther -> UsrDomain (cross-domain)",
+            "rule levels: UsrPkg -> UsrDomain via depends-on [declared] fix: drop the DependsOn; move what UsrPkg uses from UsrDomain down to level 2 or lower",
+            "rule cycle: UsrDomain -> UsrPkg via depends-on [declared] fix: drop one DependsOn of the cycle (a lower level never depends on a higher one)",
+            "rule no-domain-to-data: UsrDomain/UsrThing -> UsrPkg/UsrOrderStatus via lookup [declared] fix: drop the reference, or move UsrThing out of UsrDomain",
+            "rule domain-api: UsrOther/Account -> UsrDomain/UsrThing via lookup [declared] fix: reference an exposed schema of UsrDomain, or add UsrThing to the exposes of rule domain-api",
+            "rule budget: UsrDomain -> max-depends-on via depends-on [declared] fix: 2 > 1: drop a DependsOn, or raise max-depends-on in rule budget",
+            "rule budget: UsrOther -> max-cross-domain-refs via cross-domain-refs [declared] fix: 2 > 0: reference fewer schemas of other domains, or raise max-cross-domain-refs in rule budget",
+        ]:
+            assert expected in lines, (expected, text)
+        inferred = [ln for ln in lines if ln.startswith("rule domain-api: UsrOther/Files/cs/UsrThingReader.cs -> UsrDomain/UsrThing via ")]
+        assert len(inferred) == 1 and "[inferred]" in inferred[0], text
+        assert not any("max-layers-per-object" in ln for ln in lines), "Account has 3 copies, the budget allows 3"
+        assert not any(ln.startswith("rule no-domain-to-data: UsrOther") for ln in lines), "UsrOther references nothing of UsrPkg"
+        assert lines[-1].endswith("; 8 rule violation(s)") and "rule budget: UsrPkg -> max-depends-on via depends-on [declared] fix: 6 > 1: drop a DependsOn, or raise max-depends-on in rule budget" in lines, text
+        assert any(p.startswith("arch: rule cycle: ") for p in arch_problems(ws, config))
+        # the JSON for CI: status, the config's hash, every violation with its path and confidence; the kept line apart
+        report, code = arch_check(ws, config, as_json=True)
+        data = json.loads(report)
+        assert code == 1 and data["status"] == "blocked" and data["kept"] == ["UsrOther -> UsrDomain (cross-domain)"]
+        assert data["configHash"] == hashlib.sha256(config.read_bytes()).hexdigest()
+        by_rule = {}
+        for v in data["violations"]:
+            assert set(v) == {"rule", "source", "target", "via", "path", "confidence", "fix"}, v
+            by_rule.setdefault(v["rule"], []).append(v)
+        assert set(by_rule) == {"level-1", "levels", "cycle", "no-domain-to-data", "domain-api", "budget"}, by_rule.keys()
+        assert {v["path"] for v in by_rule["domain-api"]} == {"UsrOther/Schemas/Account", "UsrOther/Files/cs/UsrThingReader.cs"}
+        assert by_rule["levels"][0]["path"] == "UsrPkg/descriptor.json" and by_rule["level-1"][0]["confidence"] == "declared"
+        # the CLI says the same
+        result = subprocess.run([sys.executable, str(HERE.parent / "describe.py"), "arch-check", str(ws), "--config", str(config), "--json"],
+                                capture_output=True, text=True)
+        assert result.returncode == 1 and json.loads(result.stdout)["violations"] == data["violations"], result.stderr
+        bad = dict(RULES_CONFIG, rules=[{"id": "x", "kind": "deny-edge", "from": 4}])
+        try:
+            arch_check(ws, Config(bad))
+            raise AssertionError("a deny-edge without `to` must be refused")
+        except ValueError as e:
+            assert "rule x: deny-edge needs 'to'" in str(e), e
+        try:
+            Config(dict(RULES_CONFIG, rules=[{"id": "x", "kind": "nope"}]))
+            raise AssertionError("an unknown rule kind must be refused")
+        except ValueError as e:
+            assert "deny-edge" in str(e), e
+
+
+def test_baseline_writes_the_observed_budgets_and_only_lowers_them():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = rules_workspace(Path(tmp))
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps({"levels": RULES_CONFIG["levels"]}), encoding="utf-8")
+        text, _ = arch_check(ws, config, baseline=True)
+        assert "baseline budget: max-depends-on 6, max-cross-domain-refs 2, max-layers-per-object 3" in text, text
+        assert "rule budget:" not in text, text
+        rule = json.loads(config.read_text("utf-8"))["rules"][0]
+        assert rule["kind"] == "budget" and rule["source"].startswith("arch-check --baseline "), rule
+        data = json.loads(config.read_text("utf-8"))
+        data["rules"][0]["max-depends-on"] = 1
+        config.write_text(json.dumps(data), encoding="utf-8")
+        text, _ = arch_check(ws, config, baseline=True)  # the ratchet: a limit below the observed value stays
+        assert "baseline budget: max-depends-on 1, max-cross-domain-refs 2, max-layers-per-object 3" in text, text
+        assert "rule budget: UsrPkg -> max-depends-on via depends-on" in text, text
+
+
+PACK = {"prefix": "Usr", "levels": [{"level": 1, "package": "UsrModel"}, {"level": 4, "packages": ["UsrDomain", "UsrSib"]}],
+        "exceptions": [{"schema": "ExtLegacy", "package": "UsrSib", "why": "retired next release"}],
+        "rules": [{"id": "siblings", "kind": "sibling-replacement", "source": "test"},
+                  {"id": "prefix", "kind": "prefix", "source": "test"},
+                  {"id": "sql", "kind": "sql-backward-compatible", "database": "PostgreSQL", "source": "test"},
+                  {"id": "seed-once", "kind": "initial-installation-binding", "source": "test"},
+                  {"id": "kinds", "kind": "kinds-per-level", "source": "test"}]}
+
+
+def pack_workspace(root: Path) -> Path:
+    """workspace() plus UsrSib, a domain depending on UsrPkg only: an Account layer beside UsrDomain's (siblings) adding
+    ExtNote, ExtThing and the excused ExtLegacy (no prefix), FixData (no prefix, not backward compatible, GETDATE()), its
+    MSSQL variant UsrFixMs, UsrSeed (a lookup binding installed once), UsrRecalc (a process with a script task)."""
+    from creatio_schemas import DataBinding, ProcessSchema
+    from creatio_schemas.sqlscript import SqlScript
+    ws = workspace(root)
+    sib = add_package(ws, "UsrSib", ["UsrPkg"])
+    layer = EntitySchema.create_replacing(sib, "Account")
+    layer.add_column("ExtNote", "ShortText", "Note")
+    layer.save()
+    for name in ("ExtThing", "ExtLegacy"):
+        EntitySchema.create(sib, name, name).save()
+    SqlScript.create(sib, "FixData", "update \"UsrOrder\" set \"ModifiedOn\" = GETDATE();\n").save()
+    SqlScript.create(sib, "UsrFixMs", "update UsrOrder set ModifiedOn = GETDATE();\n", engine="mssql").save()
+    DataBinding.create(sib, "UsrSeed", "UsrOrderStatus", ["Id"], [])
+    desc = sib / "Data" / "UsrSeed" / "descriptor.json"
+    desc.write_bytes(desc.read_bytes().replace(b'"InstallType": 0', b'"InstallType": 1'))
+    process = ProcessSchema.create(sib, "UsrRecalc", "Recalc")
+    process.add_element("script", "ScriptTask1")
+    process.save()
+    return ws
+
+
+def test_rules_pack_siblings_prefix_sql_bindings_kinds_per_level():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        text, code = arch_check(ws, Config(PACK))
+        assert code == 1, text
+        rules = sorted(ln for ln in text.splitlines() if ln.startswith("rule "))
+        assert rules == sorted([
+            "rule siblings: UsrDomain/Account -> UsrSib/Account via replaces [declared] fix: add DependsOn UsrDomain to UsrSib (or UsrSib to UsrDomain), or merge the layers (describe.py merge-plan)",
+            "rule prefix: UsrSib/Account.ExtNote -> Usr via column [declared] fix: rename to UsrExtNote, or add an exception with its why",
+            "rule prefix: UsrSib/ExtThing -> Usr via schema [declared] fix: rename to UsrExtThing, or add an exception with its why",
+            "rule prefix: UsrSib/FixData -> Usr via sql [declared] fix: rename to UsrFixData, or add an exception with its why",
+            "rule sql: UsrSib/FixData -> BackwardCompatibilityConfirmed via sql-backward-compatible [declared] fix: mark the script Backward compatible",
+            "rule sql: UsrSib/FixData -> 'GETDATE()' via mssql-only-sql [declared] fix: line 1: rewrite 'GETDATE()' for PostgreSQL",
+            "rule seed-once: UsrSib/UsrSeed -> InstallType 1 via binding [declared] fix: install it with the package (InstallType 0), or Update / InstallIfNotExists by intent",
+            "rule kinds: UsrSib/FixData -> level 4 via sql [declared] fix: a sql belongs to level 2: move it there",
+            "rule kinds: UsrSib/UsrFixMs -> level 4 via sql [declared] fix: a sql belongs to level 2: move it there",
+            "rule kinds: UsrSib/UsrRecalc -> level 4 via process-script [declared] fix: a process-script belongs to level 3 or 5: move it there",
+            "rule kinds: UsrSib/UsrSeed -> level 4 via data [declared] fix: a data belongs to level 2: move it there",
+        ]), "\n".join(rules)
+        # the scope and the database: a rule's `packages` narrows it; without PostgreSQL the SQL rule says nothing
+        narrow = dict(PACK, rules=[dict(PACK["rules"][1], packages=["UsrDomain"]), dict(PACK["rules"][2], database="MSSQL")])
+        text, _ = arch_check(ws, Config(narrow))
+        assert not [ln for ln in text.splitlines() if ln.startswith("rule prefix") or ln.startswith("rule sql")], text
+        project = Path(tmp) / "project.json"
+        project.write_text(json.dumps({"environment": {"database": "PostgreSQL"}}), encoding="utf-8")
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(dict(PACK, rules=[{"id": "sql", "kind": "sql-backward-compatible"}])), encoding="utf-8")
+        text, _ = arch_check(ws, config)
+        assert "rule sql: UsrSib/FixData -> BackwardCompatibilityConfirmed via sql-backward-compatible" in text, text
+        try:
+            arch_check(ws, Config(dict(PACK, prefix=None, rules=[{"id": "p", "kind": "prefix"}])))
+            raise AssertionError("a prefix rule without a prefix must be refused")
+        except ValueError as e:
+            assert "rule p: prefix needs 'prefix'" in str(e), e
+
+
+def test_prefix_checks_a_binding_only_when_its_object_carries_the_prefix():
+    from creatio_schemas import DataBinding
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        DataBinding.create(ws / "UsrSib", "ExtAccountSeed", "Account", ["Id"], [])  # a platform object: exempt
+        DataBinding.create(ws / "UsrSib", "ExtStatusSeed", "UsrOrderStatus", ["Id"], [])  # a Usr object: flagged
+        text, _ = arch_check(ws, Config(dict(PACK, rules=[PACK["rules"][1]])))
+        found = sorted(ln.split(" [")[0] for ln in text.splitlines() if ln.startswith("rule prefix") and "via binding" in ln)
+        assert found == ["rule prefix: UsrSib/ExtStatusSeed -> Usr via binding"], text
+
+
+def test_baseline_grandfathers_the_old_refuses_the_new_and_only_shrinks():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(PACK), encoding="utf-8")
+        text, code = arch_check(ws, config, baseline=True)
+        baseline = json.loads((Path(tmp) / "arch-baseline.json").read_text("utf-8"))["violations"]
+        total = len(baseline)
+        assert code == 0 and total == 15 and f"baseline arch-baseline.json: {total} violation(s)" in text, text  # 11 rules + 4 level-1
+        assert {"rule": "prefix", "source": "UsrSib/ExtThing", "target": "Usr"} in baseline
+        report = json.loads(arch_check(ws, config, as_json=True)[0])
+        assert report["status"] == "ok" and report["violations"] == [] and report["grandfathered"] == total, report
+        assert report["counts"]["prefix"] == 3 and report["counts"]["kinds"] == 4 and report["counts"]["level-1"] == 4, report["counts"]
+        # a new violation is refused while the old ones stay grandfathered
+        EntitySchema.create(ws / "UsrSib", "ExtNew", "New").save()
+        text, code = arch_check(ws, config)
+        assert code == 1 and "rule prefix: UsrSib/ExtNew -> Usr via schema" in text and "ExtThing" not in text, text
+        assert text.splitlines()[-1].endswith(f"; 1 rule violation(s); {total} grandfathered (arch-baseline.json)"), text
+        assert arch_problems(ws, config) == [ln for ln in (f"arch: {x}" for x in text.splitlines()) if ln.startswith(("arch: object ", "arch: columns ", "arch: rule "))]
+        # the ratchet: a fixed violation leaves the baseline, a new one never enters it
+        shutil.rmtree(ws / "UsrSib" / "SqlScripts" / "FixData")
+        text, code = arch_check(ws, config, baseline=True)
+        after = json.loads((Path(tmp) / "arch-baseline.json").read_text("utf-8"))["violations"]
+        assert len(after) == total - 4 and f"baseline arch-baseline.json: {total - 4} violation(s), 4 gone" in text, text
+        assert code == 1 and not any(v["source"] == "UsrSib/ExtNew" for v in after), after
+        result = subprocess.run([sys.executable, str(HERE.parent / "describe.py"), "arch-check", str(ws), "--config", str(config),
+                                 "--baseline", "write", "--json"], capture_output=True, text=True)
+        assert result.returncode == 1 and [v["source"] for v in json.loads(result.stdout)["violations"]] == ["UsrSib/ExtNew"] * 2, result
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ read both once, so that your briefs name what each role already knows.
 
 ## What you do, in order
 
+0. **Which path.** The task touches one schema of one package, adds no object and no right, and the AC table will have at most three rows: take the small-change path - write `plan.md` with the assumptions marked in it, skip `questions.md`, and spawn the dev and the tester in one round. Anything else is the full path below.
+
 **Python launcher.** The commands in these pages say `python`. On Windows write `py -3` instead; on Linux and macOS
 `python3`. Every command runs from the kit's `no-code/tools` folder unless the page says otherwise.
 
@@ -26,12 +28,12 @@ read both once, so that your briefs name what each role already knows.
    would make if unanswered. Say in chat that the questions are ready and stop. If there are none, write
    `No questions.` and go on. In an unattended run (the human said so, or the task's `rules` say "no human in the
    loop") answer each question yourself under it as `Assumed: ...` and go on.
-2. **Plan.** Copy the answers into `questions.md`. Write `plan.md` with its `## Preconditions` as commands (run
-   them), the approach, the artifacts table with a `How` column (the kit tool or toolkit command that builds each,
+2. **Plan.** Copy the answers into `questions.md`. When the project has `architecture.json`, use the package printed by `describe.py arch-place <config> <kind> <name>` for each new artifact. Write `plan.md` with its `## Preconditions` as commands (run
+   them), the approach, the artifacts table with a `Rights` cell for every new object (`inherits <Parent>` or `operations: <role>: read, add, edit, delete`; one `rights` AC row per new object: a user without the role cannot insert, a user with it can read) and a `How` column (the kit tool or toolkit command that builds each,
    or `by hand: <reason>` - the reason is decided here, where it still exists, and becomes a `report_gap` line when
    the dev reaches the step), the acceptance criteria table with tiers (`AC-nn`, the action, the expected result, the
-   tier: unit, integration, probe, backend, process, ui - the folder of the tester's test follows from it: unit, integration (backend and process too) and e2e (ui) under `<workspace>/tests/<Pkg>/`; every behaviour the task names has a criterion, every
-   criterion is provable by one tier), and `schemas.json`. Run `describe.py impact <workspace> <every schema of
+   tier: unit, integration, probe, backend, process, rights, ui - the folder of the tester's test follows from it: unit, integration (backend and process too) and e2e (ui) under `<workspace>/tests/<Pkg>/`; every behaviour the task names has a criterion, every
+   criterion is provable by one tier), and `schemas.json`. For an enterprise task write `GLOSSARY.md`, `ACTORS.md`, `REQUIREMENTS.md`, `NFR.md`, `DECISIONS/` and `ACCEPTANCE.md` (templates in the loop skill; `questions-enterprise.md` lists the questions to cover) and run `python no-code/tools/uitests/trace.py <task folder> --compile`: paste its rows into the AC table and resolve every `undecided` one. Fill the Tier column from the artifact class (the loop skill's table; raise, never lower). When the human approves the plan run `python no-code/tools/uitests/evidence.py freeze <task folder>`. Run `describe.py impact <workspace> <every schema of
    schemas.json> --tasks <paths.tasks> --current <this folder> --md` (MCP `schema_impact`): paste its `## Impact`
    table into `plan.md` and its `affects:` names into `schemas.json`. Exit 1 means another active task changes a schema
    of this plan - stop and ask the human. A plan for a Sonnet dev is written out in full: every file, command and
@@ -58,8 +60,10 @@ read both once, so that your briefs name what each role already knows.
    record a case inserts and its deletion at the end, `records("fixture")` for the insert lines, `analyse` of a page before
    a UI case, `check-process` for a process); the evidence files per criterion; `success-report.md` or
    `report-N.md`; the same hard rules; the report you want back (the criteria table, the cases and their result lines,
-   the gaps, what was done by hand, the rows left on the site, the wall time).
-6. **Review the tester.** `success-report.md`: every criterion `pass`, the `manifest: N criteria, N artifacts, site <id>` line under `## Coverage` and an `evidence/manifest.json` whose every `pass` has an artifact (otherwise it goes back as a `report-N.md` naming the row), a `## Traceability` table from `trace.py` with no orphan criterion (a criterion with no case or no evidence goes back; an orphan case is a note, a regression case of an earlier task is legitimate), its `## Coverage` section answers every schema of `schemas.json` (an unexplained `not covered` line goes back), no row left on the site, the cases' result
+   the gaps, what was done by hand, the rows left on the site, the wall time). Isolation: the brief carries `task.md`, `questions.md`,
+   the acceptance criteria table of `plan.md` and the names of its artifacts table - never the dev's `## Report`, the dev's answer,
+   the push log or what the dev found hard; the tester reads the installed state from the site and the package files.
+6. **Review the tester.** `success-report.md`: every criterion `pass`, the `manifest: N criteria, N artifacts, site <id>` line under `## Coverage` and an `evidence/manifest.json` whose every `pass` has an artifact (otherwise it goes back as a `report-N.md` naming the row), a `## Traceability` table from `trace.py`, `evidence.py check-package <task folder> --package <package folder>` exiting 0 (the manifest's `packageHash` must match the folder at acceptance) with no orphan criterion (a criterion with no case or no evidence goes back; an orphan case is a note, a regression case of an earlier task is legitimate), its `## Coverage` section answers every schema of `schemas.json` (an unexplained `not covered` line goes back), no row left on the site, the cases' result
    lines in the evidence - the task is done. `report-N.md`: read every row. A `fail` with evidence is a bug: list the
    rows for the dev and go back to 3 (the same dev subagent, resumed). A `fail` that reveals what the plan did not
    think of: a plan change is yours (`plan.md`, a new criterion, `schemas.json`), a behaviour change is the human's

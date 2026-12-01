@@ -229,6 +229,27 @@ def test_out_defaults_to_the_workspace_tests_folder_of_the_project():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_an_object_with_a_rights_binding_gets_the_rights_case():
+    from creatio_schemas.data.binding import DataBinding
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        pkg, out = package(tmp), tmp / "out"
+        report = cases_from_package(pkg, out)
+        assert not any("rights-" in l for l in report)  # no binding, no rights case
+        uid = EntitySchema(pkg, "UsrOrder").uid
+        DataBinding.create(pkg, "UsrOrderRights", "SysEntitySchemaOperationRight", ["Id"],
+                           [{"SysAdminUnit": "5d2a1c3e-0000-4000-8000-0000000000a1", "SubjectSchemaUId": uid, "CanRead": "true", "Position": "0"}])
+        report = cases_from_package(pkg, out)
+        assert "wrote UsrPkg/integration/rights-UsrOrder.act" in report and not any("rights-UsrOrderStatus" in l for l in report)
+        case = (out / "UsrPkg" / "integration" / "rights-UsrOrder.act").read_text(encoding="utf-8").splitlines()
+        assert case[0].startswith(HEADER_START) and case[1] == "# schema: UsrOrder" and "# writes" in case
+        refused = next(i for i, l in enumerate(case) if l.startswith("insert UsrOrder set ") and l.endswith('expect error "<the platform\'s denial text>"'))
+        assert case[refused - 1] == "use UsrTest_NoRole" and case[refused + 1] == "use UsrTest_Role" and case[refused + 2].startswith("insert UsrOrder as R set ")
+        assert case[refused + 3:] == ["check-record UsrOrder Id=$R exists", "delete UsrOrder $R"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

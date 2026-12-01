@@ -1,7 +1,7 @@
 <!-- Report size: at most 6,000 characters (about 1,500 tokens); anything longer goes to a file in the task folder (evidence/, details:) and the report names the path and the decisive line. -->
 # 012 Success report
 
-Tester, 2026-11-06 16:10. Plan read: `plan.md` as of 2026-11-06 12:05. Every criterion passed;
+Tester, <date> <time>. Plan read: `plan.md` as of <date> <time>. Every criterion passed;
 the task is done. Earlier rounds: `report-1.md`, `report-2.md`.
 
 | AC | Result | Evidence |

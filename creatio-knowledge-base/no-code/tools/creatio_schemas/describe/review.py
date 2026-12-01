@@ -100,7 +100,7 @@ MAX_STAGED = 5 * 1024 * 1024
 ARCHIVES = (".rar", ".zip", ".7z", ".gz", ".bak")
 BINARIES = (".dll", ".exe", ".pdb")
 # what a clio workspace keeps beside packages/ (the loop's files included); anything else at the root is refused
-KNOWN_ROOTS = (".gitignore", ".gitattributes", ".editorconfig", "README.md", "project.json", ".clio", ".vscode", "tasks", "docs")
+KNOWN_ROOTS = (".gitignore", ".gitattributes", ".editorconfig", "README.md", "project.json", "architecture.json", ".clio", ".vscode", "tasks", "docs")
 
 
 def _assembly_package(workspace: Path, name: str) -> bool:
@@ -205,6 +205,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     workspace. The optional project selects the target database for staged SQL lint."""
     from ..text import mask
     from . import lint
+    from .architecture import arch_problems
 
     workspace = Path(workspace).resolve()
     if not workspace.is_dir():
@@ -219,12 +220,23 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     out = []
     allowed = allowed_settings(workspace)
     database = None
-    if project:
-        project_path = workspace / project
+    config = None
+    project_path = workspace / (project or "project.json")
+    if project or project_path.is_file():
         try:
-            database = (json.loads(project_path.read_text(encoding="utf-8-sig")).get("environment") or {}).get("database")
+            data = json.loads(project_path.read_text(encoding="utf-8-sig"))
+            if project:
+                database = (data.get("environment") or {}).get("database")
+            config = (data.get("paths") or {}).get("architecture")
         except (OSError, ValueError, AttributeError) as e:
-            raise RuntimeError(f"could not read project: {e}") from e
+            if project:
+                raise RuntimeError(f"could not read project: {e}") from e
+    default_config = workspace / "architecture.json"
+    if config or default_config.is_file():
+        config_path = workspace / config if config else default_config
+        out.extend(arch_problems(workspace / "packages", config_path))
+    elif notes is not None:
+        notes.append("no architecture.json - the layer gate did not run")
     lookups = None
     checked_sql = set()
     for rel in staged:
@@ -239,7 +251,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
         elif low.endswith(BINARIES) and not (len(parts) > 4 and parts[0] == "packages" and parts[2:4] == ["Files", "Bin"]
                                             and _assembly_package(workspace, parts[1])):
             out.append(f"{rel}: a binary outside Files/Bin of an assembly package")
-        if parts[0] != "packages" and parts[0] not in KNOWN_ROOTS:
+        if parts[0] != "packages" and parts[0] not in KNOWN_ROOTS and (not config or workspace / rel != config_path.resolve()):
             out.append(f"{rel}: outside packages/ (known roots: {', '.join(KNOWN_ROOTS)})")
         if len(parts) < 5 or parts[0] != "packages":
             continue

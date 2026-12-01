@@ -22,6 +22,7 @@ FOLDER = Path(__file__).resolve().parent.parent / "reference" / "clio-contract"
 # The commands the toolkits call (a test greps the sources for a hyphenated command that is missing here).
 WRAPPED = (
     "get-info",  # S55-T01: env/fingerprint.py reads the site version through it
+    "manage-user", "pull-pkg",  # S57-T03: the transport adapters wrap them
     "add-package", "call-service", "compile-package", "create-workspace", "execute-sql-script", "get-page",
     "last-compilation-log", "new-test-project", "push-pkg", "restart-web-app", "save-state", "set-feature",
     "show-diff", "update-page",

@@ -1,0 +1,258 @@
+"""The boundary between the domain tools and a site (S57-T01): the `Transport` protocol, the clio and the direct adapters, and
+the `Mutation` a write answers with.
+
+    succeeded     the site said it was done
+    failed        the site (or clio) said it was not done
+    not_started   nothing reached the site: clio did not run, or an explicit refusal before any write (`safe_to_retry`)
+    unknown       the answer did not arrive (a timeout, a dropped connection): the write may have happened - reconcile, never retry
+
+The adapter comes from `--transport`, else project.json `environment.transport`, else `clio`. The direct adapter does over HTTP
+what `Environment` already does (services, processes) and hands the rest to clio until S57-T03 switches an operation.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+STATES = ("succeeded", "failed", "not_started", "unknown")
+KINDS = ("clio", "direct")
+# no answer: the request may have been carried out on the site
+LOST = re.compile(r"timed? ?out|timeout|task was cancell?ed|connection (?:was )?(?:reset|closed|aborted)|forcibly closed|did not answer", re.I)
+# an explicit refusal before any write: P-9.9's busy compiler, an option this clio does not know
+REFUSED = re.compile(r"another compilation is in progress|Option '[^']+' is unknown", re.I)
+
+
+@dataclass
+class Mutation:
+    """The outcome of one write on a site; `output` is clio's answer, or the whole failure text."""
+
+    operation: str
+    state: str = "succeeded"
+    output: str = ""
+    safe_to_retry: bool = False
+    ms: int = 0
+    operation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "succeeded"
+
+
+class Transport(Protocol):
+    """What the kit does on a site; a write answers a `Mutation`, a read its value (and raises on failure)."""
+
+    name: str
+
+    def info(self) -> dict: ...
+    def push_package(self, path: Path, name: str | None = None) -> Mutation: ...
+    def compile_package(self, name: str, wait: bool = True) -> Mutation: ...
+    def compilation_log(self) -> str: ...
+    def pull_package(self, name: str, into: Path) -> Mutation: ...
+    def sql(self, text: str, write: bool = False) -> list[dict] | Mutation: ...
+    def call(self, method: str, path: str, body: Any = None) -> Any: ...
+    def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict: ...
+    def restart(self) -> Mutation: ...
+    def manage_user(self, args: list[str]) -> Mutation: ...
+    def update_page(self, args: list[str]) -> Mutation: ...
+
+
+class ClioTransport:
+    """Every operation as the clio command the kit always ran; `log` gets one call-log line per call."""
+
+    name = "clio"
+
+    def __init__(self, clio, log=None):
+        self.clio, self.env, self.log = clio, getattr(clio, "env", None), log or (lambda line: None)
+
+    def _note(self, operation_id: str, operation: str, state: str, ms: int) -> None:
+        self.log(f"  transport {operation_id} {operation} {state} {ms} ms")
+
+    def _read(self, operation: str, call):
+        began, operation_id, state = time.monotonic(), str(uuid.uuid4()), "failed"
+        try:
+            result, state = call(), "succeeded"
+            return result
+        finally:
+            self._note(operation_id, operation, state, int((time.monotonic() - began) * 1000))
+
+    def _mutate(self, operation: str, call) -> Mutation:
+        began, m = time.monotonic(), Mutation(operation)
+        try:
+            m.output = call() or ""
+        except (RuntimeError, OSError) as exc:
+            m.output = text = str(exc)
+            if isinstance(exc, OSError) or text.startswith("could not run clio"):
+                m.state = "not_started"
+            elif REFUSED.search(text):
+                m.state, m.safe_to_retry = "not_started", True
+            else:
+                m.state = "unknown" if LOST.search(text) else "failed"
+        m.ms = int((time.monotonic() - began) * 1000)
+        self._note(m.operation_id, operation, m.state, m.ms)
+        return m
+
+    def info(self) -> dict:
+        return {"transport": self.name, "clio": self.clio.version()}
+
+    def push_package(self, path: Path, name: str | None = None) -> Mutation:
+        path = Path(path)
+        return self._mutate("push-pkg", lambda: self.clio.run(["push-pkg", name or path.name, "-e", self.env], cwd=path.parent))
+
+    def compile_package(self, name: str, wait: bool = True) -> Mutation:
+        return self._mutate("compile-package", lambda: self.clio.run(["compile-package", name, "-e", self.env, *(["--wait"] if wait else [])]))
+
+    def compilation_log(self) -> str:
+        return self._read("last-compilation-log", lambda: self.clio.run(["last-compilation-log", "-e", self.env]))
+
+    def pull_package(self, name: str, into: Path) -> Mutation:
+        return self._mutate("pull-pkg", lambda: self.clio.run(["pull-pkg", name, "-e", self.env, "--unzip", "true"], cwd=Path(into)))
+
+    def sql(self, text: str, write: bool = False) -> list[dict] | Mutation:
+        if write:
+            return self._mutate("sql", lambda: self.clio.execute_sql(text))
+        return self._read("sql", lambda: self.clio.execute_sql_rows(text))
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        if method.upper() != "POST":
+            raise NotImplementedError("clio call-service posts only: --transport direct for another method")
+        return self._read("call", lambda: self.clio.call_service(path, {} if body is None else body))
+
+    def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict:
+        raise NotImplementedError("processes run over HTTP: --transport direct (or Environment.run_process)")
+
+    def restart(self) -> Mutation:
+        return self._mutate("restart-web-app", lambda: self.clio.run(["restart-web-app", "-e", self.env]))
+
+    def manage_user(self, args: list[str]) -> Mutation:
+        return self._mutate("manage-user", lambda: self.clio.run(["manage-user", *args, "-e", self.env]))
+
+    def update_page(self, args: list[str]) -> Mutation:
+        return self._mutate("update-page", lambda: self.clio.run(["update-page", *args, "-e", self.env]))
+
+
+class DirectTransport:
+    """Platform HTTP operations with clio compatibility for the remaining operations."""
+
+    name = "direct"
+
+    def __init__(self, environment, fallback: ClioTransport):
+        self._environment, self.fallback = environment, fallback  # an Environment, or a callable that opens one when first used
+
+    @property
+    def environment(self):
+        if callable(self._environment):
+            self._environment = self._environment()
+        return self._environment
+
+    def __getattr__(self, attr: str):
+        return getattr(self.fallback, attr)  # shortcut: the operations T03 has not switched go through clio, one switch at a time
+
+    def info(self) -> dict:
+        return {**self.fallback.info(), "transport": self.name}
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        return self.fallback._read("call", lambda: self.environment.request(method.upper(), path, body))
+
+    def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict:
+        return self.fallback._read("run-process", lambda: self.environment.run_process(name, params, results))
+
+    def packages(self, where: str) -> list[dict]:
+        return self.fallback._read("SysPackage", lambda: self.environment.odata(
+            "SysPackage", ("Id", "Name", "UId", "Version", "ModifiedOn"), filter=where))
+
+    def schemas(self, package_uid: str, fields=("Name", "UId", "SysPackageId", "ModifiedOn"), where: str = "") -> list[dict]:
+        packages = self.packages(f"UId eq {uuid.UUID(str(package_uid))}")
+        if not packages:
+            return []
+        scope = " or ".join(f"SysPackage/Id eq {uuid.UUID(row['Id'])}" for row in packages)
+        return self.fallback._read("SysSchema", lambda: self.environment.odata(
+            "SysSchema", fields, filter=f"({scope}) and ({where})" if where else scope, orderby="Name,Id"))
+
+    def compilation_history(self, after: str | None = None, top: int | None = None) -> list[dict]:
+        rows = self.fallback._read("CompilationHistory", lambda: self.environment.odata(
+            "CompilationHistory", ("ProjectName", "CreatedOn", "Result"),
+            filter=f"CreatedOn gt {after}" if after else None, top=top,
+            orderby="CreatedOn" if after else "CreatedOn desc"))
+        return [{"project": row["ProjectName"], "at": row["CreatedOn"], "ok": row["Result"]} for row in rows]
+
+    def process_log(self, process_id: str, zone: str | None = None) -> dict | None:
+        from .runs import _run
+
+        rows = self.fallback._read("SysProcessLog", lambda: self.environment.odata(
+            "SysProcessLog", ("Id", "Name", "ErrorDescription", "StartDate", "CompleteDate", "OwnerId"),
+            filter=f"Id eq {uuid.UUID(process_id)}", top=1,
+            expand="Status($select=Name),SysSchema($select=Name)"))
+        if not rows:
+            return None
+        row = rows[0]
+        return _run({**row, "Status": (row.get("Status") or {}).get("Name"),
+                     "Process": (row.get("SysSchema") or {}).get("Name")}, zone)
+
+    def compilation_log(self) -> str:
+        def read():
+            env = self.environment
+            result = env._need(env.get("api/ConfigurationStatus/GetLastCompilationResult"), "compilation log").json()
+            if not isinstance(result, dict) or "buildResult" not in result:
+                raise RuntimeError("unexpected compilation result")
+            errors = result.get("errors") or []
+            succeeded = result["buildResult"] in (0, 2) and not errors
+            summary = f"Finished building project: Configuration Errors: {len(errors)} Succeeded: {succeeded}"
+            lines = [f"{e.get('fileName', '')}: error {e.get('code', '')}: {e.get('message', '')}"
+                     if isinstance(e, dict) else str(e) for e in errors]
+            return "\n".join([*lines, summary])
+
+        return self.fallback._read("last-compilation-log", read)
+
+    def restart(self, wait: int = 120, sleep=time.sleep, clock=time.monotonic, log=None) -> Mutation:
+        env = self.environment
+        original_timeout = env.timeout
+        start = clock()
+        method = "RestartApp" if env.net_core else "UnloadAppDomain"
+
+        def send():
+            env.login()
+            try:
+                env._need(env.post(f"ServiceModel/AppInstallerService.svc/{method}"), method)
+            except OSError as exc:
+                raise RuntimeError(f"{method}: connection closed ({exc})") from exc
+
+        mutation = self.fallback._mutate("restart-web-app", send)
+        if mutation.state not in ("succeeded", "unknown"):
+            return mutation
+        try:
+            env.timeout = min(original_timeout, 15)
+            up, message = env.wait_until_up(start, wait, sleep, clock, log or self.fallback.log, refresh_session=True)
+            if mutation.ok:
+                mutation.state = "succeeded" if up else "unknown"
+                mutation.output = message
+            else:
+                mutation.output = f"restart outcome unknown: {mutation.output}; {message}"
+            mutation.ms = int((clock() - start) * 1000)
+            return mutation
+        finally:
+            env.timeout = original_timeout
+
+
+def transport_kind(project: Path | str | None = None, given: str | None = None) -> str:
+    """`given`, else project.json `environment.transport`, else `clio`."""
+    kind = given or ((json.loads(Path(project).read_text(encoding="utf-8-sig")).get("environment") or {}).get("transport") if project else None) or "clio"
+    if kind not in KINDS:
+        raise ValueError(f"transport {kind!r}: one of {', '.join(KINDS)}")
+    return kind
+
+
+def open_transport(clio, kind: str | None = None, project: Path | str | None = None, log=None, environment=None):
+    """The adapter for a clio environment; `environment` (an Environment) is for tests, else it is opened when first needed."""
+    side = ClioTransport(clio, log)
+    if transport_kind(project, kind) == "clio":
+        return side
+    if environment is None:
+        from .environment import open_environment
+        return DirectTransport(lambda: open_environment(clio.env, str(project) if project else None), side)
+    return DirectTransport(environment, side)

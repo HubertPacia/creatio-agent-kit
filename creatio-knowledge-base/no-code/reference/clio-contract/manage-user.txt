@@ -1,0 +1,11 @@
+--action	- list | create | update | delete | lock-status | unlock | password Required.
+--active	- Explicit active state for update.
+--confirm	- Apply a mutation.
+--contact-id	- Existing contact GUID.
+--external	- Create an external user.
+--force-change-password	- Require a password change at next login. Default: true.
+--id	- Exact account GUID; a new GUID for create.
+--limit	- Page size from 1 to 200. Default: 100.
+--offset	- Read offset.
+--password-env	- Name of a populated CLIO_ADMIN_PASSWORD_<SUFFIX> process variable; suffix uses uppercase letters, digits or underscores. Never supply the password itself.
+--user-login	- Exact login filter or new login.

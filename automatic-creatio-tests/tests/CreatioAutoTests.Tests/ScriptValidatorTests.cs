@@ -46,6 +46,29 @@ public class ScriptValidatorTests
     }
 
     [Test]
+    public void A_performance_clause_keeps_the_underlying_command_shape()
+    {
+        var plan = Validate("use tester", "open TestPage within 500ms", "click SaveButton within 20ms",
+            "insert UsrOrder as Order set UsrName=Sample within 500ms",
+            "update UsrOrder $Order set UsrAmount=5 within 500ms");
+
+        Assert.That(plan.IsValid, Is.True, plan.DescribeIssues());
+        Assert.That(plan.Steps[2].Command.BudgetMilliseconds, Is.EqualTo(20));
+    }
+
+    [TestCase("use tester within 500ms", "not supported on 'use'")]
+    [TestCase("check-result UsrStatus exists within 500ms", "not supported on 'check-result'")]
+    [TestCase("open TestPage within -1ms", "whole number of milliseconds")]
+    public void Invalid_performance_clauses_are_refused_before_execution(string line, string error)
+    {
+        var plan = Validate("use tester", line);
+
+        Assert.That(plan.IsValid, Is.False);
+        Assert.That(plan.Issues.Any(issue => issue.Message.Contains(error, StringComparison.Ordinal)), Is.True,
+            plan.DescribeIssues());
+    }
+
+    [Test]
     public void Open_for_takes_a_guid_a_quoted_id_or_a_static_value_name()
     {
         foreach (var id in new[] { "0c48c818-08f0-4f70-9b58-be512227f3bf", "\"any text\"", "DefaultName" })
