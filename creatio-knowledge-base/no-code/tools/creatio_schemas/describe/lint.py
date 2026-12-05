@@ -7,9 +7,12 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import Callable
 
+from ..diff import SchemaDiff
 from ..entity.catalog import stock
-from ..files import load_json
+from ..entity.schema import COLUMNS
+from ..files import load_json, newline_of
 from ..process.catalog import short_type
 from ..text import mask
 
@@ -17,6 +20,80 @@ Finding = tuple[str, int, str, str]
 ESQ = r"(?:\b\w+\s*\.\s*)*\bEntitySchemaQuery"
 NEW_ESQ = rf"\bnew\s+{ESQ}\s*\("
 COLLECTION = r"\.\s*GetEntityCollection\s*\("
+PROCESS_SUFFIXES = ("_IntProcess", "_SignalProcess", "_ManualProcess", "_TimerProcess", "_SubProcess")
+TASK_KEY = re.compile(r"^\[[A-Z][A-Z0-9]+-\d+(, [A-Z][A-Z0-9]+-\d+)*\]")
+
+
+def schema_descriptor(text: str) -> dict:
+    """Read the descriptor of a staged or workspace schema."""
+    return load_json(text or "{}").get("Descriptor", {})
+
+
+def schema_is(descriptor: dict, kind: str) -> bool:
+    """Recognize the toolkit manager or the explicit descriptor schema type."""
+    return (descriptor.get("ManagerName") == f"{kind}SchemaManager"
+            or any(descriptor.get(key) in (f"{kind}Schema", f"{kind}SchemaManager")
+                   for key in ("Type", "SchemaType")))
+
+
+def object_columns(text: str) -> list[dict]:
+    """Read own columns from full or diff-form object metadata."""
+    if text.lstrip().startswith("{"):
+        return load_json(text).get("MetaData", {}).get("Schema", {}).get("D2", [])
+    return SchemaDiff(text, newline_of(text)).added_items(COLUMNS)
+
+
+def default_name(path: str, name: str, columns: list[dict], prefix: str) -> Iterator[Finding]:
+    """Flag designer-generated schema and column codes."""
+    pattern = re.compile(rf"{re.escape(prefix)}(?:NewColumn\d*|Column\d+|Schema[0-9a-f]{{4,}}"
+                         r"|Process_?[0-9a-f]{4,}|Lookup\d+|Detail\d+|Page\d+)|Process_[0-9a-f]{4,}")
+    for code in [name, *(c.get("A2") or c.get("Name", "") for c in columns)]:
+        if pattern.fullmatch(code):
+            yield path, 1, "default-name", f"{code}: a designer default name - the standard asks for a code that says what it is for"
+
+
+def process_suffix(path: str, name: str, descriptor: dict) -> Iterator[Finding]:
+    """Check a process code for a start-kind suffix."""
+    if schema_is(descriptor, "Process") and not name.endswith(PROCESS_SUFFIXES):
+        yield path, 1, "process-suffix", f"{name}: no start-kind suffix ({', '.join(PROCESS_SUFFIXES)})"
+
+
+def lookup_references(workspace: Path, staged_schemas: set[str],
+                      read: Callable[[str], str]) -> dict[str, list[tuple[str, str]]]:
+    """Collect lookup references by target name or UId in one pass over workspace objects."""
+    paths = {p.relative_to(workspace).as_posix()
+             for p in (workspace / "packages").glob("*/Schemas/*/descriptor.json")}
+    references: dict[str, list[tuple[str, str]]] = {}
+    for path in sorted(paths | staged_schemas):
+        try:
+            descriptor = schema_descriptor(read(path))
+        except ValueError:
+            continue
+        if not schema_is(descriptor, "Entity"):
+            continue
+        source = path.split("/")[-2]
+        for column in object_columns(read(path.removesuffix("descriptor.json") + "metadata.json")):
+            name = column.get("A2") or column.get("Name")
+            for target in (column.get("ReferenceSchemaName"), column.get("ReferenceSchemaUId") or column.get("S4")):
+                if target and name:
+                    references.setdefault(target.lower(), []).append((source, name))
+    return references
+
+
+def lookup_suffix(path: str, name: str, descriptor: dict,
+                  references: dict[str, list[tuple[str, str]]]) -> Iterator[Finding]:
+    """Check the name of an object referenced by another object."""
+    uid = (descriptor.get("UId") or "").lower()
+    for other, column in references.get(name.lower(), []) + references.get(uid, []):
+        if other != name:
+            yield path, 1, "lookup-suffix", f"{name}: used as a lookup by {other}.{column} - the standard names it {name}Lookup"
+            break
+
+
+def task_key(path: str, name: str, description: str) -> Iterator[Finding]:
+    """Check for task keys at the start of a schema description."""
+    if not TASK_KEY.match(description):
+        yield path, 1, "task-key", f"{name}: no task key in the description ([PROJ-1234] ...)"
 
 
 def _end(code: str, start: int, opening: str, closing: str) -> int:

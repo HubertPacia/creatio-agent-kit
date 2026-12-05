@@ -32,7 +32,7 @@ schema opens and answers its summary and queries - objects, processes, rules, Fr
 (designer and template body forms, trailing commas included), mobile pages (plain JSON
 bodies, read-only), DCM cases and user tasks; a package of 579 schemas lists in ~1.5 s from the
 index. C# - source code schemas and Files/cs - answers by signatures (see below). Classic UI
-client schemas and data bindings are listed with their files until their topics land.
+client schemas and data bindings have their own topics (see below).
 
 ## Commands
 
@@ -358,6 +358,14 @@ go to stderr and do not stop. As a hook, `.git/hooks/pre-commit`:
 python "<knowledge base>/no-code/tools/describe/describe.py" precommit "$(git rev-parse --show-toplevel)"
 ```
 
+Naming checks apply to staged schema descriptors whose schema name starts with `package.prefix` in `project.json`.
+The default prefix is `Usr`.
+
+- `default-name` blocks a commit when the schema code or an own object column code matches a designer default.
+- `process-suffix` reports a process code without a recognized start-kind suffix.
+- `lookup-suffix` reports an object used by another object's lookup column whose code lacks the `Lookup` suffix.
+- `task-key` reports a missing task key at the start of the English resource description or the descriptor description.
+
 ## UIds
 
 `describe.py uid <workspace> <text>` (MCP `resolve_uid`) names what a UId points at - a schema (own or
@@ -407,7 +415,7 @@ the columns an Add / Modify data element writes, and C# `AddColumn("a.b")` after
 `new EntitySchemaQuery(..., "Root")` (`Files/cs` and the other plain C# files). A lookup column `X` is the table column `XId`; a path
 `UsrOrder.UsrContact.Name` is followed through the foreign keys and left unchecked where the site has none. One line per miss,
 `<schema>: <where>: <Obj.Column> is missing on the site (path <Root>.<path>)`; exit 1 on a hit, 0 with `every column reference
-exists on the site`. Not read: Classic rules and `bindTo`.
+exists on the site`. Classic `bindTo` values and rule columns use the nearest lower layer that declares `entitySchemaName` when the current layer omits it. The check reports a note when it finds no declaration.
 
 `merge` / `merge-plan` read a layer's `SCHEMA_DEPS` as a JavaScript array literal (single or double quotes, a trailing comma);
 a section that is no such literal stops the merge naming the package and the schema: `UsrB UsrPage_FormPage: SCHEMA_DEPS is not an
@@ -492,11 +500,12 @@ UsrThing object: 2 layers, no common lowest package: UsrB, UsrC
   `.cs` or `.json` file of a package that does not depend on the target (the removed layers' own packages first) naming a
   column a removed layer adds (`<Column>` or `<Column>Id` as a whole word) - after the merge that column lives in the
   top, out of that file's reach. Page elements and Classic methods are not followed yet (a `shortcut:` in the code). Rule addons: the same own rule UId in two layers,
-  and a base rule removed in one layer and edited in another (several layers editing one base rule is not a conflict:
-  the diffs concatenate in fold order, as the platform folds them).
-- **Processes, DCM and rule addons** are counted (`+3 elements, +2 parameters`, `+6 stages`, `+1 rule, ~2 base rules
-  edited`); a process or a DCM carries `conflict process: not merged by this toolkit (T06)`, and `merge` refuses all
-  three kinds (`merge writes objects and pages only`, exit 1).
+  a base rule removed in one layer and edited in another, and two layers editing the same line of the same base rule
+  (edits of different lines of one base rule concatenate in fold order, and enabled/disabled takes the upper layer's state
+  with a plan line).
+- **Processes and DCM** are counted (`+3 elements, +2 parameters`, `+6 stages`) and carry `conflict process: not merged by
+  this toolkit (T06)`; `merge` refuses them (`merge writes objects, pages and rule add-ons only`, exit 1). Rule addons are
+  counted (`+1 rule, ~2 base rules edited, -1 removed`) and merged through `merge`.
 - **`depends:`** `up`: `unchanged`. `down`: the packages a removed layer's package depends on that the target does not
   reach yet, leaving out the layer packages and any package that depends on the target (that would be a cycle).
 - Exit code 1 when there is a conflict, 2 on an error.
@@ -538,7 +547,7 @@ to a layer a merge removes").
 
 ## Merge of a package
 
-`describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--apply]` (MCP `merge_package`, which prints only;
+`describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--decisions <file>] [--apply]` (MCP `merge_package`, which prints only;
 library `describe/package_merge.py`): one child package folded into its parent. One line per item of the child:
 
 ```
@@ -553,46 +562,122 @@ note    process UsrProbeMove_Process         2 runs logged: the schema row keeps
 note    dependencies: push-pkg keeps an installed package's own (S24-T05) - apply the depends lines on the site too
 ```
 
-- **Layer**: a schema the child replaces and the parent replaces too, merged through `merge` with only those two packages'
-  layers (a third package's layer that folds between them is a stop, one above both keeps its place), objects first, then
-  pages. A rule addon layer in both is a stop: its merge is not built (S24-T07 counted it).
+- **Merge**. Data bindings with the same schema UId and key columns combine under the parent's name. The plan lists row counts, and apply reports the values superseded by the child. See [Merge of two bindings](../data/README.md#merge-of-two-bindings).
+- **Layer**: a schema the child replaces and the parent defines or replaces, merged through `merge` with only those two packages'
+  layers (for a page, unmerged layers between them are checked at element level: disjoint ones become an order-independent
+  `note    order`, colliding ones stop with `order:<Schema>:<Layer>`; objects and other kinds keep the layer-level stop;
+  layers above both keep their place), objects first, then pages, then rules.
+  When the parent defines the schema in metadata diff format, the fold keeps the parent's schema identity and
+  base link and incorporates the child's column inserts, scalar changes and supported page changes.
+  Conflicting Classic methods and page element operations require a decision. If the engine cannot produce a
+  fold, the plan shows a stop with the available decision in place of a merge line.
 - **Move**: everything else - the child's own schemas, a replacing layer the parent does not have, SQL scripts, data
-  bindings, `Files/cs` (into an assembly parent only; a csproj that lists the files one by one is a stop) - with its resource
+  bindings, text assets under `Files/`, and `Files/cs` (into an assembly parent only; a csproj that lists the files one by one is a stop) - with its resource
   folders, the UId kept. A schema of the child's that a third package replaces is a `note` (its ParentUId keeps pointing at it).
-- **Stops** (exit 1, nothing written): a name clash (the parent has a schema of that name of its own, or with another UId), a
-  rule layer in both, a Custom layer on the site for a moved schema (`-e`), a stop of a layer merge, a file the parent already has.
+- **Stops** exit 1 before writing.
+  - Package or layer conflicts include a missing parent dependency, a schema or file name clash, unsupported layers,
+    a Custom layer on the site for a moved schema (`-e`), and stops from the layer or binding merge.
+  - Fold order between the target and moved layers: for a page, each unmerged layer folding between them is checked against
+    what the moved layers touch (`diff` `name`/`parentName`, `methods`, overridden string keys, `businessRules`/`rules`
+    element names; Freedom `viewConfigDiff`, `viewModelConfigDiff`/`modelConfigDiff` keys, `handlers`, `converters` and
+    `validators`). Disjoint layers print `note    order` and proceed; any collision stops with the colliding names
+    (`order:<Schema>:<Layer>`, `skip` only, never `accept`). Objects and other kinds keep the layer-level fold-order stop.
+  - C# stops on a duplicate qualified type or duplicate `DefaultBinding` target. Shared partial classes and imports
+    provided only by the child's dependencies appear as notes.
+  - A reference to `Files/<child>/` in a workspace file, including binding values and schema bodies, stops because the path changes.
+  - A client schema replaced in both packages stops when either body lacks a Freedom UI `viewConfigDiff` or Classic `diff`.
+  - SQL scripts run again on install after a move (T07). Make the script idempotent or delete it after the first install.
+    The plan includes any finding from the backward-compatibility lint.
+- Each stop has a stable ID. Save decisions beside the evidence as `merge-decisions.json` and
+  pass it with `--decisions`. The JSON array contains entries with string fields `id`, `choice`,
+  `by`, `on`, and `why`. Unknown IDs and choices outside the table stop planning.
+
+| Stop ID | Choices |
+|---|---|
+| `element:<Schema>:<Element>`, `method:<Schema>:<Method>` | `upper` or `lower` keeps the selected layer's conflicting operation or method. `skip` leaves that schema in the child. |
+| `client:<Schema>:unknown-body` | `upper` or `lower` keeps the selected wholesale JS body, with the parent's schema identity. `skip` retains the child copy. |
+| `order:<Schema>:<Layer>`, `<kind>:<Schema>:layer-merge`, `<kind>:<Schema>:name-clash`, `<kind>:<Schema>:unsupported-layer`, `data:<Data/Binding>:binding-merge` | `skip` leaves the schema or binding untouched in the child. |
+| `csharp:*:defined-in-both`, `csharp:*:duplicate-binding`, `files:*:child-path`, `sql:*:reruns-on-install`, `source:*:not-an-assembly`, `source:*:explicit-compile-items`, `<kind>:<Schema>:custom-layer` | `accept` proceeds with the planned move. |
+| `compare:<Schema>:differs` | `accept` records the snapshot difference in `merge-run` and proceeds with the tests. |
+| Other stops, including file path clashes with different bytes | Resolve by hand before applying. |
+
+A resolved package stop prints `decided <id>: <choice>`. A skip also prints
+`skipped <Name> (decision)`. The child and its application stay installed, and dependent packages keep
+their links to the child. The assembly child's own project file stays out of the parent. Files whose bytes match after substituting the parent's package name
+are reported as `same` and only the parent copy is required.
+
 - **`depends`**: every other package that depends on the child is redirected to the parent; the parent gains what the child
   depended on and it does not reach. `push-pkg` does not change an installed package's dependencies (S24-T05), so the site
   needs them applied on its own.
-- `--apply` writes the layers, moves the rest, rewrites the descriptors and leaves the child with its descriptor.json only.
+- `--apply` writes the layers, moves the rest, and rewrites the descriptors. The child keeps its descriptor and any skipped items.
   **Push the parent first**: installing the parent with a schema the child still holds moves that SysSchema row to the parent
   with its `Id` (verified on the test site: the table, its rows, a process's logged runs stay attached); pushing the child first
   deletes the schema and the parent's push creates a new row. Then push the child (now empty) and the redirected packages.
 
 ## The whole procedure: merge-run
 
-`describe.py merge-run <workspace> <child> --into <parent> -e <env> --evidence <folder> [--apply] [--continue] [--tests-root <folder>]`
+Use `--decisions <file>` to pass the package merge's JSON decision file to planning and apply.
+For the database dump, configure a PostgreSQL service named after the selected environment and set
+`PGSERVICE` to that name. Configure credentials in the PostgreSQL password file. The executable comes
+from the workspace project's `db.pgToolsPath` or PATH. A failed dump stops the run before the merge.
+An explicit `--no-db-backup` records the override in the run log and backup evidence.
+
+`describe.py merge-run <workspace> <child> --into <parent> -e <env> --evidence <folder> [--decisions <file>] [--no-db-backup] [--keep-app] [--apply] [--continue] [--tests-root <folder>]`
 (MCP `merge_run`, a rehearsal only; library `describe/merge_run.py`): steps 2-8 of the story's procedure, each leaving a file:
 
 | Step | Evidence |
 |---|---|
 | plan (`merge-package` printed; a stop ends the run) | `plan.txt` |
-| cases: `cases-from-package` of the child into `cases/` unless it holds `.act` files already (edit them freely: they are kept) | `cases.txt`, `cases/` |
-| tests before: every case under `cases/` on the site; a red case ends the run | `before/report.*`, `before/run.txt` |
+| apply: back up every affected package, then dump PostgreSQL in custom format | `backup/`, `backup-package.log`, `backup-database.log` |
+| cases: generate the child's cases and a smoke case from each folded page in the plan | `cases.txt`, `cases/` |
+| tests before: run integration, then e2e; a red case ends the run | `before/<tier>/report.*`, `before/<tier>/run.txt`, `before/passed.txt` |
+| fingerprint before: capture site metadata and bound-table counts | `before/fingerprint.json` |
 | snapshots before: every object and page of the plan, and `pages.py audit --all` of each page | `before/<Schema>.snapshot`, `before/audit.txt` (`after/audit.txt` after the push) |
 | without `--apply` the run ends here: `rehearsal: nothing written` | |
-| merge, then push of the parent and of the packages in the `depends` lines, lower first | `merge.txt`, `push.log` |
-| before the push: the merged `descriptor.json` `DependsOn` against the site's `SysPackageDependency` of the parent (`push-pkg` does not update it); a missing one stops with `parent <P> lacks the dependency <D> on the site: add it in the configuration, then --continue` (exit 1); after adding it, `--continue` pushes and pauses | `push-pending.txt` |
-| pause (exit 3): the child's application is removed on the site by hand, then rerun the same line with `--continue` | `paused.txt` |
+| merge, then push of the parent and of the packages in the `depends` lines, lower first; every push carries `--skip-drift` (the merge is the uncommitted change), `--push-flags "<flags>"` forwards the rest (a fresh package needs `--skip-stale-bin --skip-sql-dates --skip-foreign-files`) | `merge.txt`, `push.log` |
+| reconcile parent dependencies before the push and redirect workspace and site-only dependencies before removing the child | `dependencies.log`; a stop leaves `push-pending.txt` for `--continue` |
+| retry a failed parent compile after the other pushes with `--bump-date` for the folded schemas | `push.log` |
+| remove the application that contains only the child via `clio uninstall-app-remote`. If the child has no application, run `clio unlock-package` followed by `clio delete-pkg-remote`. Skip removal if items remain in the child. | `application.log` |
+| `--keep-app` and a refused package delete pause for manual removal (exit 3). Unlock and application removal failures stop (exit 1). Resume with `--continue`. | `paused.txt` or `application-pending.txt` |
 | snapshots after + compare (layer lines ignored: a merge changes them by design) | `after/<Schema>.snapshot`, `compare.txt` |
-| tests after: the same cases | `after/report.*` |
+| fingerprint after: capture and compare against the baseline and merged descriptors | `after/fingerprint.json`, `fingerprint.txt` |
+| tests after: rerun the same tiers and compare the passed counts, signal runs and timer starts | `after/<tier>/report.*`, `after/passed.txt`, `{before,after}/process.json`, `tests-compare.txt` |
 
-The last line is `merged <child> into <parent>: N layers, M moves, tests K/K before and after, compare same` or the first stop.
+The last line reports the layer and move counts, tests before and after, and either `compare same`
+or `compare accepted differences`. A failed step ends the run with its stop.
 Exit 0 done or rehearsed, 1 on a stop / red case / difference, 2 usage, 3 paused. `--tests-root` (default `CREATIO_TESTS_ROOT`, else
-`../automatic-creatio-tests`) is the UI test utility whose `Configuration` is copied into `cases/` for the run - **its instance must
-be the `-e` site**; the environment file holds a password, so it is copied for the run only and deleted after it. No case ran is a
+`../automatic-creatio-tests`) supplies the framework configuration for each temporary tier folder.
+A configuration host that differs from the `-e` site stops the run before the baseline. The runner deletes the temporary credential copy after each tier. No case ran is a
 stop (nothing would prove the merge); a schema the generator skips (`not generated:` in `cases.txt`) is the baseline's gap: read it.
-`before/passed.txt` keeps the case count `--continue` compares with.
+`before/passed.txt` records a passed count per tier for `--continue`. Unit tests are skipped.
+The runner keeps edited cases that omit the generated header and preserves hand-written smoke cases.
+Each record-added signal case gets a fresh masked fixture ID in each phase. The runner counts its
+process runs while the fixture exists and then deletes it. A missing rights user stops the run with
+the `clio manage-user` command.
+
+A failed comparison has a stop ID, such as `proof:tests:integration` or `proof:signal:UsrNotify_Process`.
+Use the printed ID with choice `accept` in the decision file to record a reviewed difference on `--continue`.
+Red cases still stop the run.
+
+The before/after proof helpers for package merges are available independently of the runner:
+
+- `env/fingerprint.py -e <env> --merge --bound-table <Table> --out before/fingerprint.json` records the site's
+  schemas, SQL script bookkeeping, setting value digests, bound-table row counts and package dependencies. Repeat
+  `--bound-table` for every bound table, using the same tables for the after capture.
+- `env/fingerprint.py compare --merge <before> <after> --dependencies <json>` prints the assertions and exits 1
+  for a difference. The JSON maps involved packages to their expected descriptor dependencies after the merge.
+  The baseline dependencies of other packages must stay the same. Pass `--moved-script <uid>` for each approved
+  idempotent script move whose execution bookkeeping can change.
+- `cases.smoke_case(page_file, env, entity)` generates the text for `e2e/<Page>-smoke.act` from the folded
+  framework page file. The case opens the first OData record or opens a new form when the table is empty,
+  visits the configured tabs and checks unconditional elements (no console check: a site's own console noise would
+  redden the baseline before any merge).
+- `cases.signal_case(env, entity, record_id)` generates the masked insert case. The runner uses
+  `cases.signal_runs(env, process_name, "Entity:Id")` while that fixture exists and then deletes the fixture.
+  `cases.compare_signal_runs(process_name, before, after)` reports the counts. Timer-started processes
+  use the existing `process("timers")` reader for their start trigger.
+- A rights binding generates an integration `rights-<Object>.act`. Generation with a site reports a missing
+  test user as a blocked stop and names `clio manage-user`.
 
 ## Find text
 
@@ -726,7 +811,8 @@ change by design in a merge: `compare --ignore-layers` leaves them out, and that
 
 **Merge.** The same run as for an object (the plan, the stops, `references`, the UId rule, `DependsOn`, resources by key, the
 other layers deleted); `metadata.json` is the layers' diffs concatenated with the source's identity lines (no drops: those are
-the entity manager's).
+the entity manager's). A scalar property (`=` or `+` with a non-container value on a path without `[...]`) set by several layers
+appears once with the top layer's value at its first occurrence, while array inserts and `-` lines stay.
 
 - Freedom: the `viewConfigDiff`, `viewModelConfigDiff` and `modelConfigDiff` arrays concatenated in fold order; the handlers
   one after another in the same array (proved: a handler per layer appending its letter after `next` gives the same `CBA`
@@ -741,10 +827,35 @@ the entity manager's).
   with its `this.callParent(arguments);` replaced by the lower body (which keeps its own callParent), so three layers fold in two
   steps. It stops (and says why) on different parameters, no or two callParent calls, a callParent in a callback or with its value
   used, an early `return` of the lower body above upper code after callParent, and a `let` / `const` both bodies declare.
+- **Fold order** (`-e`, S59-T17): when unmerged site layers fold between the target and the moved layers, the check
+  collects every element (`diff` / `viewConfigDiff` `name` and `parentName`), method, overridden string key, business-rule
+  element name, and (Freedom) `viewModelConfigDiff` / `modelConfigDiff` key, handler request, converter and validator each
+  touches. When every intermediate layer is disjoint from the moved layers, the stop becomes an order-independent
+  `note    order` and the merge proceeds; any collision stops with the colliding names (`order:<Schema>:<Layer>`).
 - The `.less` files of the layers, one after another.
 
 Proved on the test site (S24-T05): a Freedom page and a Classic page, each in three packages (two of them siblings), the case
 `usr-probe-page-merge` green before and after, `compare --ignore-layers` `same` for both.
+
+## Merge of a rules add-on
+
+`describe.py merge <workspace> <Target>BusinessRule [--target <pkg>] [--direction up|down] [-e <env>] [--apply]` (library
+`creatio_schemas/rules/merge.py` and `describe/merge.py::merge_rules`) collapses the replacing layers of a business-rule add-on
+(`AddonSchemaManager`) into one replacing add-on layer in the target package, in the same run as `merge_object` and
+`merge_page` (the plan, the stops, `references`, the UId rule, `DependsOn`, resources merged key by key so every rule keeps
+its `AddonConfig.Rules.<uid>.Caption`, the other layers deleted, `--apply` to write). `merge-package` calls it automatically
+when both child and parent carry a replacing layer of the add-on.
+
+- **Own rules**: unioned in fold order, preserving untouched rule JSON bytes. The same own rule UId in two layers stops with
+  `conflict rule <uid>: <pkgA> and <pkgB>`.
+- **Base-rule edits**: the diff lines of each layer concatenate in fold order (`DiffStorage`: no BOM, CRLF, no final newline;
+  `~ MetaData.Schema.AD4.BRS1` order lines combined when present; `B8` takes the highest version across the layers). A base
+  rule removed in one layer and edited in another stops with `conflict rule <uid> (removed in <pkgA>, edited in <pkgB>)`. Two
+  layers editing the same line of the same base rule stop with `conflict rule <uid> line <path>: <pkgA> and <pkgB>`.
+- **Enabled / disabled (`BR4`)**: the upper layer's state wins and is named in a plan line
+  (`rule <uid> enabled: <upper>'s state (<state>) wins over <lower> (<state>)`).
+- **Storage and proof**: the merged add-on round-trips byte for byte through `RuleSchema` and passes `rules.py validate`;
+  before and after a push, `rules.py probe` lists the same served rules and `rules.py to-case` stays green.
 
 ## Layers on an environment
 
@@ -839,7 +950,7 @@ precedence. Package, find and lookup lists accept `--limit` on the CLI and `limi
 | sql | `body`, `deps` |
 | dcm | `stages`, `stage <name|caption>` (steps, conditions, moves in and out), `steps [stage=]`, `step <name>`, `moves [from=] [to=]`, `filter [raw=true]` |
 | user-task | `params [direction=]`, `param <name>`, `methods`, `method <name>` (one method's C#), `source` |
-| classic (a 7.x client schema: `define()` module) | `diff [op=insert\|merge\|remove\|move] [parent=]`, `element <name>` (its operations with source), `methods`, `method <name>`, `messages`, `attributes`, `details`, `mixins`, `find <text>`, `method <name> [env=]` (S33-T07: with more than one copy in the workspace, or `env=`, the body in every layer first to last - the workspace's by DependsOn, the site's by `schema_layers` and `HierarchyLevel` with each body from `SysSchemaContent`, `(site only)` / `(not on the site)` marked - each with its line, size and `callParent` or `no callParent: the layers below do not run`; one copy: its body as before), `callers <method>` (`this.<m>(` and `<module>.<m>(` in the workspace's client schemas, comments and strings left out, `<package>/<Schema>.js:<line>  <text>`), `outline` (attributes, messages, methods with line numbers), `where <name> [culture=]` (S31-T08: the insert's caption - a `Resources.Strings` key, a literal, else its column's - the short `itemType` / `contentType`, `bindTo` -> the column with its caption, the `parentName` chain with captions (a `move` wins), the `layout` cell, the layer: added here / `merge in <pkg>, inherited from <parent>`; a detail adds its schema, object and filter column), `where` alone (an edit page: `opens from`; a detail schema: `shown on <Page> as <name>, of <Object> filtered by <Object>.<Column> = Id`; a section: its object and `pages`), `map [tab=<name>] [culture=]` (the inserts as a tree by `parentName`, a grid's cells by layout row and column, others by `index`; the roots are the parent page's containers; details with their schema and filter column) |
+| classic (a 7.x client schema: `define()` module) | `diff [op=insert\|merge\|remove\|move] [parent=]`, `element <name>` (its operations with source), `methods`, `method <name>`, `messages`, `attributes`, `details`, `mixins`, `find <text>`, `method <name> [env=]` (S33-T07: with more than one copy in the workspace, or `env=`, the body in every layer first to last - the workspace's by DependsOn, the site's by `schema_layers` and `HierarchyLevel` with each body from `SysSchemaContent`, `(site only)` / `(not on the site)` marked - each with its line, size and `callParent` or `no callParent: the layers below do not run`; one copy: its body as before), `callers <method>` (`this.<m>(` and `<module>.<m>(` in the workspace's client schemas, comments and strings left out, `<package>/<Schema>.js:<line>  <text>`), `rules` (Classic `businessRules` with conditions and layer history), `outline` (attributes, messages, methods, mixins and business rules with line numbers, plus the diff operation count), `where <name> [culture=]` (S31-T08: the insert's caption - a `Resources.Strings` key, a literal, else its column's - the short `itemType` / `contentType`, `bindTo` -> the column with its caption, the `parentName` chain with captions (a `move` wins), the `layout` cell, the layer: added here / `merge in <pkg>, inherited from <parent>`; a detail adds its schema, object and filter column), `where` alone (an edit page: `opens from`; a detail schema: `shown on <Page> as <name>, of <Object> filtered by <Object>.<Column> = Id`; a section: its object and `pages`), `map [tab=<name>] [culture=]` (the inserts as a tree by `parentName`, a grid's cells by layout row and column, others by `index`; the roots are the parent page's containers; details with their schema and filter column) |
 | data (a `Data/<Name>` binding; `--kind data` lists them) | `columns` (uid, key, type, localised), `rows [limit=] [culture=]`, `row <key>` (values with lookup display names) |
 | C# (source code schema, or `Files/cs/X.cs` by path, file name or stem) | `classes [role=] [kind=] [generated=true]` (types with bases, attributes, role, member count), `members [<Type>] [kind=] [visibility=]` (one-line signatures), `member <Type.Name>` (one body), `usings`, `regions`, `operations [kind=]` (ESQ, raw SQL, Entity save, SysSettings, process start, HTTP, ClassFactory ... by line), `find <text>` |
 | page (Freedom UI) | `sections` (names and sizes), `elements [type=crt.Input] [parent=SideAreaProfileContainer]`, `element <Name>`, `attributes [bound=true]`, `attribute <Name>`, `data-sources`, `handlers` (request -> size), `handler <request>` (one handler's code), `validators`, `converters`, `containers`, `find <text>`, `map [tab=<container>] [culture=] [limit= offset=]` (the page as an indented tree: name, caption, short type, a ComboBox's lookup object, a grid's object, a container's element count; the roots sit under the container of the parent page they fill), `about <name> [culture=] [format=json]` (`where`, then the lookup target with its values, the page and object rules that name the element, the handlers that read or write it with line numbers, its validators and converters, the framework's cases that hold its caption or name; `nothing touches X beyond the page`), `where <name> [culture=] [format=json]` (the element's caption, type, control, the attribute -> data source column with its caption, the parent chain with captions and the grid position, the layer: added here / inherited; a name that is not an element: `closest:` three names); `where` with no name: the page's `opens from` lines, below) |

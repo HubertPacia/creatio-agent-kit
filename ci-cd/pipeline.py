@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -295,6 +296,33 @@ def backup(names: list[str], env: str, out: Path) -> Path:
     return archive
 
 
+def backup_db(env: str, out: Path, project: Path | None = None) -> Path:
+    """Save a PostgreSQL custom archive inside a separate backup zip."""
+    config = read_json(project) if project else {}
+    if project and config.get("environment", {}).get("clioName") != env:
+        raise ValueError("database backup project does not match the selected environment")
+    tools = config.get("db", {}).get("pgToolsPath")
+    executable = shutil.which(str(Path(tools) / "pg_dump")) if tools else shutil.which("pg_dump")
+    if not executable:
+        raise ValueError("pg_dump is unavailable")
+    if os.environ.get("PGSERVICE") != env:
+        raise ValueError("PGSERVICE must name the selected environment's PostgreSQL service")
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    archive = out / f"Db-{stamp}.zip"
+    with tempfile.TemporaryDirectory(dir=out) as staging:
+        dump = Path(staging) / "database.dump"
+        run([executable, "--no-password", "--format=custom", "--file", str(dump)])
+        if not dump.is_file() or not dump.stat().st_size:
+            raise ValueError("pg_dump did not produce a database archive")
+        staged = Path(staging) / archive.name
+        with zipfile.ZipFile(staged, "w") as zip_file:
+            zip_file.write(dump, dump.name)
+        staged.replace(archive)
+    print(f"database backup {archive}")
+    return archive
+
+
 # --- deploy --------------------------------------------------------------------------------------------------------
 
 def clear_ischanged(env: str) -> None:
@@ -406,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--all", action="store_true", help="compile-configuration --all (full rebuild)")
         if name == "backup":
             s.add_argument("--out", default="Backup")
+            s.add_argument("--db", action="store_true", help="back up the PostgreSQL service named by the environment")
+            s.add_argument("--project", type=Path, help="project.json with db.pgToolsPath")
     s = sub.add_parser("register")
     s.add_argument("env"); s.add_argument("--url", required=True); s.add_argument("--login", required=True); s.add_argument("--password", required=True)
     s = sub.add_parser("unit")
@@ -418,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.stage in ("check", "build", "deploy", "backup", "verify") and a.packages:
         packages = package_dirs(Path(a.packages).resolve(), a.package)
         print("packages: " + ", ".join(x.name for x in packages))
-    elif a.stage in ("deploy", "backup") and not a.packages and not (a.stage == "deploy" and a.artifact) and not a.package:
+    elif a.stage in ("deploy", "backup") and not a.packages and not (a.stage == "deploy" and a.artifact) and not a.package and not (a.stage == "backup" and a.db):
         p.error(f"{a.stage}: give the packages folder" + (", --artifact" if a.stage == "deploy" else "") + " or --package A,B")
     if a.stage == "check":
         errors = check(packages, a.cyrillic) + (changed_without_date(packages, a.base) if a.base else [])
@@ -445,7 +475,15 @@ def main(argv: list[str] | None = None) -> int:
             deploy(packages, a.env, not a.no_restart, not a.no_redis, a.all)
         return 0
     if a.stage == "backup":
-        backup([x.name for x in packages] if a.packages else a.package.split(","), a.env, Path(a.out).resolve())
+        out = Path(a.out).resolve()
+        if a.packages or a.package:
+            backup([x.name for x in packages] if a.packages else a.package.split(","), a.env, out)
+        if a.db:
+            try:
+                backup_db(a.env, out, a.project)
+            except (OSError, ValueError) as exc:
+                print(f"database backup failed: {exc}", file=sys.stderr)
+                return 1
         return 0
     if a.stage == "verify":
         return verify(packages, a.env)

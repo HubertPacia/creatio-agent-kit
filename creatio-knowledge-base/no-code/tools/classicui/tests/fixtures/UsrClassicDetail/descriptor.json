@@ -1,0 +1,47 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000003",
+    "PackageVersion": "7.8.0",
+    "Name": "UsrClassicDetail",
+    "ModifiedOnUtc": "\/Date(1732030537000)\/",
+    "Maintainer": "Customer",
+    "DependsOn": [
+      {
+        "UId": "06d9ef10-51d8-122c-8933-9212e84236c9",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtBase"
+      },
+      {
+        "UId": "09869c10-1e01-f34c-e963-d3f5290feef6",
+        "PackageVersion": "7.8.0",
+        "Name": "FolderTree"
+      },
+      {
+        "UId": "5f6efbbc-f133-6106-e2e7-9ac0dd11af97",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtSecurity",
+        "Type": 1
+      },
+      {
+        "UId": "7aba540c-a7dc-465e-8a22-54ef78fcb5a5",
+        "PackageVersion": "7.8.0",
+        "Name": "SocialMessagePublisher"
+      },
+      {
+        "UId": "90cfe1be-635b-4ea1-8558-c0bb5ba4ee86",
+        "PackageVersion": "7.8.0",
+        "Name": "Calendar"
+      },
+      {
+        "UId": "a17d52e6-97ab-6f7f-17aa-f0e197e488ea",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtUIv2"
+      },
+      {
+        "UId": "ae8519c2-2aac-4a00-aa61-b0ffaac99ea3",
+        "PackageVersion": "7.8.0",
+        "Name": "ActionsDashboard"
+      }
+    ]
+  }
+}

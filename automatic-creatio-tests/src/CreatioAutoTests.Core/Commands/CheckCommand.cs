@@ -279,22 +279,38 @@ public sealed class CheckCommand : ICommand
             return;
         }
 
-        var actual = property switch
+        Func<Task<bool>> read = property switch
         {
-            "required" => await context.Target<IStateAware>()
-                .IsRequiredAsync(cancellationToken).ConfigureAwait(false),
-            "readonly" => await context.Target<IStateAware>()
-                .IsReadOnlyAsync(cancellationToken).ConfigureAwait(false),
-            "editable" => await context.Target<IEditableAware>()
-                .IsEditableAsync(cancellationToken).ConfigureAwait(false),
+            "required" => () => context.Target<IStateAware>().IsRequiredAsync(cancellationToken),
+            "readonly" => () => context.Target<IStateAware>().IsReadOnlyAsync(cancellationToken),
+            "editable" => () => context.Target<IEditableAware>().IsEditableAsync(cancellationToken),
             _ => throw new CommandFailedException("Unknown property '" + property + "'."),
         };
+
+        // Like 'shown', the state is polled: a page rule applies it a moment after the line before.
+        var actual = await PollStateAsync(read, expected, context.Session.Settings.ElementTimeoutMs, cancellationToken).ConfigureAwait(false);
 
         if (actual != expected)
         {
             throw new CommandFailedException(
                 "'" + element.Code + "' is " + (actual ? string.Empty : "not ") + property +
                 " but was expected to be " + (expected ? string.Empty : "not ") + property + ".");
+        }
+    }
+
+    /// <summary>Reads a state until it equals the expected one or the budget ends; returns the last value read.</summary>
+    internal static async Task<bool> PollStateAsync(Func<Task<bool>> read, bool expected, int timeoutMs, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (true)
+        {
+            var actual = await read().ConfigureAwait(false);
+            if (actual == expected || DateTime.UtcNow >= deadline)
+            {
+                return actual;
+            }
+
+            await Task.Delay(200, cancellationToken).ConfigureAwait(false);
         }
     }
 }

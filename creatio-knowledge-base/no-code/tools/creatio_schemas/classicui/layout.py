@@ -191,6 +191,9 @@ def _tree(c, a: int, b: int):
             else:
                 i += 1
         return items
+    source = c.body[a:b].strip()
+    if source in ("true", "false"):
+        return source == "true"
     return c._literal(a, b)
 
 
@@ -205,7 +208,10 @@ def _expr(e) -> str:
         return "?"
     if "attribute" in e:
         return e["attribute"] + (f".{e['attributePath']}" if e.get("attributePath") else "")
-    return repr(e["value"]) if "value" in e else "?"
+    value = e.get("value")
+    if isinstance(value, bool):
+        return str(value).lower()
+    return repr(value) if "value" in e else "?"
 
 
 def _condition(cond: dict) -> str:
@@ -216,7 +222,7 @@ def _condition(cond: dict) -> str:
 
 def _state(p: dict) -> str:
     """The same reading as `describe/layers.rule_state`, over props already parsed."""
-    return "removed" if p.get("removed") == "true" else "disabled" if p.get("enabled") == "false" else "enabled"
+    return "removed" if p.get("removed") in (True, "true") else "disabled" if p.get("enabled") in (False, "false") else "enabled"
 
 
 def rules_over(package, name: str, env=None) -> tuple[list, dict]:
@@ -238,8 +244,10 @@ def rules_over(package, name: str, env=None) -> tuple[list, dict]:
     return layers, rules
 
 
-def rule_lines(package, name: str, env=None, rule: str | None = None) -> list[str]:
+def rule_lines(package, name: str, env=None, rule: str | None = None, *, section: str | None = None) -> list[str]:
     layers, rules = rules_over(package, name, env)
+    if section:
+        rules = {k: v for k, v in rules.items() if k[0] == section}
     if rule:
         rules = {k: v for k, v in rules.items() if rule.lower() in (k[2].lower(), str(v["props"].get("uId", "")).lower())}
         if not rules:
@@ -259,7 +267,7 @@ def rule_lines(package, name: str, env=None, rule: str | None = None) -> list[st
         if kind == "FILTRATION":
             cmp = _name(p.get("comparisonType", "3"), COMPARISONS)
             line += (f"  filter {column}.{p.get('baseAttributePatch', '?')} {_SYMBOL.get(cmp, cmp)} {_expr(p)}"
-                     + "".join(f", {f}" for f in ("autoClean", "autocomplete") if p.get(f) == "true"))
+                     + "".join(f", {f}" for f in ("autoClean", "autocomplete") if p.get(f) in (True, "true")))
         defined = changed = r["layers"][0][0]
         before = None
         for pkg, st in r["layers"]:

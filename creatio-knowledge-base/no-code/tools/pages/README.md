@@ -122,7 +122,8 @@ python pages.py set-value <package> <Page> <Element> <Property|a.b.c> <Value> [-
 python pages.py remove    <package> <Page> <Element>
 python pages.py validate  <package> <Page>
 python pages.py audit     <package> <Page> [--all]
-python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Configuration/pages/UsrOrderForm.json] [--compare <page file>] [--culture en-US]
+python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Configuration/pages/UsrOrderForm.json] [--compare <page file>]
+                            [--culture en-US] [--env <env>] [--workspace <ws>] [--project <project.json>]
 ```
 
 | command | what it does |
@@ -194,17 +195,46 @@ and anything else outside the JSON sections are kept as text.
 ## The page file of the UI test utility
 
 `from-schema` writes `Configuration/pages/<name>.json` of `automatic-creatio-tests` from the page
-schema - no browser, no record, no environment. Describe a page from the package first; run
-`analyse` when the page is not in a package or its parent's elements matter. The labels are read in the package's primary culture (the index's,
-S31-T01) - the language the browser shows - or in `--culture <c>`; `# label unknown` stays only for an element the culture has no string for.
+schema - no browser, no record. Without `--env`, `--workspace` or `--project` it reads one package.
+With `--env <env>` (or `--project <project.json>`, which supplies both `--env` and `--workspace`), it
+folds every layer of the page in site order (`layers_in_order`): workspace layers from disk, site-only
+layers from `SysSchemaContent`, and `<Page>BusinessRule` rules (own rules and base edits) from every
+layer; with `--workspace <ws>` alone it folds every workspace layer in dependency order (`--workspace`
+defaults to the package's parent folder). The folded file records `"layers"` in order (and prints
+`# layers: ...`) and each element's `"parent"`. Because the parent's and site layers' elements are now
+in the fold, `analyse` is needed only for a page not on the site and not in a package. The labels are
+read in the package's primary culture (the index's, S31-T01) - the language the browser shows - or in
+`--culture <c>`; `# label unknown` stays only for an element the culture has no string for.
 
 ```bash
 python pages.py from-schema UsrPkg UsrOrder_FormPage --out <testFramework>/Configuration/pages/UsrOrderForm.json
-python pages.py from-schema UsrPkg UsrOrder_FormPage --compare <testFramework>/Configuration/pages/UsrOrderForm.json
+python pages.py from-schema UsrPkg UsrOrder_FormPage --env dev [--workspace <ws>] --out <testFramework>/Configuration/pages/UsrOrderForm.json
+python pages.py from-schema UsrPkg UsrOrder_FormPage --project project.json --compare <testFramework>/Configuration/pages/UsrOrderForm.json
 python pages.py from-schema UsrPkg UsrOrder_FormPage --culture en-US --out ...   # the browser's language is not the package's
 ```
 
-- `"conditional": true` marks an element a business rule of the page (`<Page>BusinessRule`) shows or hides with a
+A **Classic** page (`ClientUnitSchemaManager`, a body with `diff` and no view config) takes the Classic branch, with or without
+`--env`: the `diff` of every layer is folded - the parent pages' layers first (`BasePageV2` ... `BaseModulePageV2`, read from the
+site with `--env`), then the page's own - and the file is the framework's `"type": "ClassicUI"` one with its `schema` and the
+`#CardModuleV2/<Page>` address. A field (no `itemType`, or `MODEL_ITEM`) is coded by the column it binds (`bindTo`, else its name;
+a second control on the same column keeps its schema name) with `name` when the two differ; its type comes from `className`
+(`PhoneEdit` Phone ...), else the column's type (the site copies of the object with `--env`, the workspace's), `LONG_TEXT` /
+`RICH_TEXT` content making a text RichText; its label from the caption's page string over the layers (upper wins), else the
+column's caption. A tab (`propertyName: tabs` under `Tabs`) is a `Tab`, the `Tabs` panel a `TabPanel` with the captions in the order
+the page shows them (a tab's `order` places it once every insert is applied); a `BUTTON` a `Button` (`SaveButton` and
+`DiscardChangesButton` without a caption, as `analyse` writes them); a `DETAIL` a `Detail` coded by its detail schema with its
+`Caption` (the parent detail's when its own has none). `tab` names the tab an element lies on, `parent` its container;
+`"conditional": true` comes from an enabled `businessRules` `BINDPARAMETER VISIBLE` rule on the element or its column, or a
+`visible` bound to an attribute. Not known without a browser: a detail's grid `columns` (the user's profile) and a detail's own
+buttons; `--compare` lists them.
+
+```bash
+python pages.py from-schema <workspace>/packages/UsrClassic ContactPageV2 --env dev --name UsrContactForm --out <tests>/pages/UsrContactForm.json
+python pages.py from-schema <workspace>/packages/UsrClassic ContactPageV2 --env dev --compare <tests>/pages/UsrContactFormAnalysed.json
+```
+
+- `"conditional": true` marks an element a business rule of the page (`<Page>BusinessRule` - over every
+  layer, own rules and base edits, when folded) shows or hides with a
   `show` / `hide` action: Freedom UI drops a hidden control from the DOM, so a case asserts it with
   `check X is [not] shown`, and the validator warns on `exists` for it. An element the page itself hides
   (`visible: false`) is still written when a rule shows it. `analyse` keeps the key; `--compare` ignores it.
@@ -231,8 +261,8 @@ python pages.py from-schema UsrPkg UsrOrder_FormPage --culture en-US --out ...  
   business rule hides are written (they exist on some records).
 - The file is written as `analyse` writes it (two spaces, LF, elements by type then code): for
   both test pages the output is byte-identical to `analyse`'s file (`tests/fixtures/expected/`).
-  `--compare` lists elements only in the schema, only in the file, and type, label, column and tab
-  differences; exit code 1 when there are any.
+  `--compare` prints `same` or lists elements only in the schema, only in the file, and type, label,
+  parent, column, tab and panel differences; exit code 1 when there are any.
 
 Read from all 244 local Freedom UI pages without an error: 2451 elements written, 593 labels left
 empty for an object outside the workspace, 87 elements hidden by their page.

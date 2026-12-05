@@ -343,6 +343,22 @@ class ClassicSchema(ClassicWriter, Schema):
                 todo.append(anc.parent)
         return out
 
+    def _mixin_methods(self, name: str) -> set[str] | None:
+        """Read methods from the workspace module that declares the mixin."""
+        methods = None
+        for entry in self.workspace.find(name, "ClientUnitSchemaManager"):
+            path = entry["dir"] / f"{entry['name']}.js"
+            if not path.is_file():
+                continue
+            body = self.from_text(read_text(path)[0], entry["name"])
+            if methods is None:
+                methods = set()
+            methods.update(method["name"] for method in body.methods())
+            for decl in re.finditer(r"\bExt\.define\s*\(\s*[\"']\s*[\"']\s*,\s*(?=\{)", body.masked):
+                methods.update(key for key, _, start, end in body._members(decl.end())
+                               if re.match(r"(?:async\s+)?function\b", body.masked[start:end]))
+        return methods
+
     def validate(self) -> list[str]:
         """Warnings only: what this file alone cannot prove (most names come from the platform's parent schemas)."""
         ops = self.diff_operations()
@@ -353,8 +369,22 @@ class ClassicSchema(ClassicWriter, Schema):
         if outside:
             problems.append(f"{WARNING}parentName not declared here or in the workspace parents (expected from {self.parent}): {', '.join(outside)}")
         methods = {m["name"] for s in [self, *ancestors] for m in s.methods()}
-        missing = sorted({f"{k} -> {t}" for op in ops for k, t in op["handlers"].items() if t not in methods})
-        if missing:
+        handlers = {(key, target) for op in ops for key, target in op["handlers"].items()}
+        unknown_mixins = set()
+        if any(target not in methods for _, target in handlers):
+            mixins = {str(value).rsplit(".", 1)[-1]
+                      for schema in [self, *ancestors] for value in schema.mixins().values()}
+            for mixin in sorted(mixins):
+                resolved = self._mixin_methods(mixin)
+                if resolved is None:
+                    unknown_mixins.add(mixin)
+                else:
+                    methods.update(resolved)
+        missing = sorted(f"{key} -> {target}" for key, target in handlers if target not in methods)
+        if missing and unknown_mixins:
+            problems.append(f"{WARNING}cannot verify handlers against unknown mixins {', '.join(sorted(unknown_mixins))}: "
+                            + ", ".join(missing))
+        elif missing:
             problems.append(f"{WARNING}handlers bound to methods not defined here or in the workspace parents (expected from {self.parent}): "
                             + ", ".join(missing))
         return problems

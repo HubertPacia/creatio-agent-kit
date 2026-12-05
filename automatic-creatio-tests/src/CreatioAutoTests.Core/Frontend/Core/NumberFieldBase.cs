@@ -49,6 +49,7 @@ public abstract class NumberFieldBase : FieldElementBase
         if (string.IsNullOrWhiteSpace(value))
         {
             await ValueLocator.FillAsync(string.Empty).ConfigureAwait(false);
+            await CommitAsync(ValueLocator).ConfigureAwait(false);
             return;
         }
 
@@ -66,6 +67,7 @@ public abstract class NumberFieldBase : FieldElementBase
         }
 
         await ValueLocator.FillAsync(parsed.Value.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+        await CommitAsync(ValueLocator).ConfigureAwait(false);
     }
 
     /// <summary>Accepts the invariant form first, then the machine culture, then gives up.</summary>

@@ -14,7 +14,8 @@ sys.path.insert(0, str(HERE.parent))
 
 from creatio_schemas.data import DataBinding  # noqa: E402
 from creatio_schemas.data.binding import JsonFile, coerce  # noqa: E402
-from creatio_schemas.files import DVT_OF  # noqa: E402
+from creatio_schemas.data.merge import merge_bindings  # noqa: E402
+from creatio_schemas.files import DVT_OF, write_text  # noqa: E402
 from data import main  # noqa: E402
 
 FIXTURES = HERE / "fixtures" / "UsrPkg"
@@ -338,6 +339,73 @@ def test_new_dry_run_lists_every_file_without_writing():
         for path in ("descriptor.json", "data.json", "filter.json", "Localization/data.en-US.json"):
             assert "+++ b/Data/UsrStatus/" + path in out.getvalue().splitlines()
         assert list(pkg.iterdir()) == []
+
+
+def test_merge_bindings_keeps_parent_identity_and_combines_rows_columns_and_cultures():
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ("UsrParent", "UsrChild"):
+            shutil.copytree(FIXTURES.parent / name, root / name)
+        parent = DataBinding(root / "UsrParent", "UsrStatus")
+        child = DataBinding(root / "UsrChild", "UsrShipment")
+        identity = parent.descriptor.data
+        with patch("creatio_schemas.schema.wcf_now", return_value=r"\/Date(1700000000000)\/"):
+            summary, changes, note = merge_bindings(parent, child)
+        assert parent.descriptor.data["ModifiedOnUtc"] == "/Date(1700000001000)/"
+        assert summary == "(3 rows: 1 parent only, 1 child only, 1 both)"
+        assert changes == "child wins: 1 rows, columns Description, SysEntitySchemaUId" and not note
+        for path, (content, bom) in parent.files().items():
+            write_text(path, content, bom)
+        merged = DataBinding(root / "UsrParent", "UsrStatus")
+        assert {k: merged.descriptor.data[k] for k in ("UId", "Name")} == {k: identity[k] for k in ("UId", "Name")}
+        assert merged.descriptor.data["ModifiedOnUtc"] != identity["ModifiedOnUtc"]
+        assert {n: c["force_update"] for n, c in merged.columns.items()} == {
+            "Name": True, "Id": False, "Description": True, "SysEntitySchemaUId": False
+        }
+        first, shared, last = merged.rows()
+        assert first["Name"]["en-US"] == "Parent" and first["Description"]["de-DE"] is None
+        assert first["SysEntitySchemaUId"] == "5d2a1c3e-0000-4000-8000-000000000006"
+        assert shared["SysEntitySchemaUId"] == "5d2a1c3e-0000-4000-8000-000000000007"
+        assert shared["Name"]["en-US"] == "Shared" and shared["Description"] == {
+            "de-DE": "Child", "en-US": "Child", "fr-FR": "Parent"
+        }
+        assert last["Description"]["de-DE"] == "Child"
+        assert all(len(f.obj["PackageData"]) == 3 for f in merged.loc.values())
+        assert not merged.validate()
+        for path in merged.files():
+            raw = path.read_bytes()
+            assert raw.startswith(b"\xef\xbb\xbf{\r\n  ") and raw.endswith(b"\r\n}")
+            assert b"\n" not in raw.replace(b"\r\n", b"")
+
+
+def test_merge_bindings_rejects_mismatches_and_notes_a_shared_filter():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ("UsrParent", "UsrChild"):
+            shutil.copytree(FIXTURES.parent / name, root / name)
+        for reason in ("different schema or key columns", "different InstallType", "different filter.json"):
+            parent = DataBinding(root / "UsrParent", "UsrStatus")
+            child = DataBinding(root / "UsrChild", "UsrShipment")
+            if reason == "different schema or key columns":
+                columns = child.descriptor.data["Columns"]
+                columns[0]["IsKey"] = True
+                child.descriptor.set("Columns", columns)
+            elif reason == "different InstallType":
+                child.descriptor.set("InstallType", 3)
+            else:
+                write_text(child.dir / "filter.json", "{}", False)
+            try:
+                merge_bindings(parent, child)
+            except ValueError as e:
+                assert str(e) == f"UsrShipment -> UsrStatus: {reason}"
+            else:
+                raise AssertionError(reason)
+        write_text(parent.dir / "filter.json", "{}", False)
+        _, _, note = merge_bindings(parent, child)
+        assert note == ('UsrShipment: 2 child rows under a filter the merge did not evaluate'
+                        ' - check them with records("odata") after the push')
 
 
 if __name__ == "__main__":

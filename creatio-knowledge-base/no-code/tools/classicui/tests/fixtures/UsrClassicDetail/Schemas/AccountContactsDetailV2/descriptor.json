@@ -1,0 +1,15 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000004",
+    "Name": "AccountContactsDetailV2",
+    "ModifiedOnUtc": "\/Date(10800000)\/",
+    "Parent": {
+      "UId": "5b4db5fb-8c63-4429-acaf-815e00b859b8",
+      "Name": "AccountContactsDetailV2"
+    },
+    "ExtendParent": true,
+    "ManagerName": "ClientUnitSchemaManager",
+    "Caption": "Account contacts detail",
+    "DependsOn": []
+  }
+}

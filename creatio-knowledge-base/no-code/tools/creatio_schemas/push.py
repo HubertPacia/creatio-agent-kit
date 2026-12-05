@@ -303,11 +303,11 @@ def stale_bin(package: Path, name: str) -> str | None:
     """Why `Files/Bin/<name>.dll` is older than the sources it should hold, or None. `push-pkg` installs that dll as it is: a
     class edited or deleted in `Files/cs` after the last build keeps running on the site (S44-T06). A deletion shows in the
     folder's own time, so a removed source counts whether git knows it or not."""
-    sources = [p for root in ("Files/cs", "Files/src/cs") for p in (package / root).rglob("*.cs") if (package / root).is_dir()]
+    sources = [p for root in ("Files/cs", "Files/src/cs") for p in (package / root).rglob("*.cs") if p.is_file()]
+    if not sources:
+        return None
     folders = [d for root in ("Files/cs", "Files/src/cs") if (package / root).is_dir()
                for d in [package / root, *(x for x in (package / root).rglob("*") if x.is_dir())]]
-    if not sources and not folders:
-        return None
     dll = package / "Files" / "Bin" / f"{name}.dll"
     if not dll.is_file():
         return f"Files/Bin/{name}.dll is missing while Files/cs holds sources"

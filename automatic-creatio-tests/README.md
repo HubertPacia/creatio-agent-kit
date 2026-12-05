@@ -148,7 +148,7 @@ Classic controls are addressed by the ids Creatio builds from the page schema an
 name in the schema; typed values are read from the page's view model, so dates and numbers compare
 as ISO and invariant text whatever the user's culture shows. `analyse` describes a Classic page
 when given a `#CardModuleV2/<Schema>` address, walking its tabs and naming each field by the column
-it binds; `schemas --classic` lists the instance's Classic pages. See [docs/dsl.md](docs/dsl.md),
+it binds; a section's list (grid or tiles) is addressed by cells, by `first` / `row <n>` and by `count`, and its search box is `SectionSearch`; `schemas --classic` lists the instance's Classic pages, `schemas --entity <Object> [--classic]` the ones bound to one object. See [docs/dsl.md](docs/dsl.md),
 "Classic UI".
 
 ## Backend Tests

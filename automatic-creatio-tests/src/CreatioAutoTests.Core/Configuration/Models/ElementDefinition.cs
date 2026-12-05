@@ -45,6 +45,9 @@ public sealed class ElementDefinition
     /// </summary>
     public bool Conditional { get; set; }
 
+    /// <summary>Code of the element this one sits in (its container); written by <c>pages.py from-schema</c>, informational only.</summary>
+    public string? Parent { get; set; }
+
     /// <summary>Type-specific JSON members, validated and bound through the element registration's options class.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

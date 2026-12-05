@@ -1,0 +1,17 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000002",
+    "Name": "UsrFoldAlpha",
+    "Type": 1,
+    "ModifiedOnUtc": "/Date(1793370780000)/",
+    "Maintainer": "Customer",
+    "DependsOn": [
+      {
+        "UId": "5d2a1c3e-0000-4000-8000-000000000001",
+        "PackageVersion": "7.8.0",
+        "Name": "UsrFoldBase",
+        "Type": 1
+      }
+    ]
+  }
+}

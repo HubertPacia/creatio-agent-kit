@@ -1,0 +1,7 @@
+= MetaData.Schema.UId "4410ccfb-b26f-4c10-bbdf-b7832f0350f5"
+= MetaData.Schema.A5 "5d2a1c3e-0000-4000-8000-000000000003"
+= MetaData.Schema.B6 "5d2a1c3e-0000-4000-8000-000000000003"
++ MetaData.Schema.B7 true
+= MetaData.Schema.B8 "8.2.3.1351"
+= MetaData.Schema.AD5 "0fec1081-4e52-4b07-af93-84f726ea12fc"
++ MetaData.Schema.AD4.BRS1.["5d2a1c3e-0000-4000-8000-000000000201"].BR1.["5d2a1c3e-0000-4000-8000-000000000211"].BRC2 {"JI0": "Terrasoft.Core.BusinessRules.Models.Actions.BusinessRuleActionShowElement", "UId": "5d2a1c3e-0000-4000-8000-000000000222", "BRA4": "UsrExtraTab"}

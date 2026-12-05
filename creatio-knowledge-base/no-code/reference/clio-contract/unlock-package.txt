@@ -1,0 +1,8 @@
+--authappuri	- OAuth Authentication App URI (alternative authentication)
+--clientid	- OAuth Client ID (alternative authentication)
+--clientsecret	- OAuth Client Secret (alternative authentication)
+--environment	-e Environment name from configuration (recommended)
+--login	-l Username for authentication
+--maintainer	-m Maintainer value used to set Maintainer system setting and clear
+--password	-p Password for authentication
+--uri	-u Creatio application URI (alternative to environment)

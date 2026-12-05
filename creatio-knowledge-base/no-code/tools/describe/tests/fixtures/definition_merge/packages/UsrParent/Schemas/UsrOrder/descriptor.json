@@ -1,0 +1,12 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000003",
+    "Name": "UsrOrder",
+    "ManagerName": "EntitySchemaManager",
+    "ExtendParent": false,
+    "Parent": {
+      "UId": "5d2a1c3e-0000-4000-8000-000000000020",
+      "Name": "UsrBase"
+    }
+  }
+}

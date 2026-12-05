@@ -25,15 +25,15 @@ public sealed class AnalyseCommand : ICommand
     private readonly PageAnalyzer _analyzer;
     private readonly ClassicPageAnalyzer _classicAnalyzer;
     private readonly PageConfigWriter _writer;
-    private readonly ConfigurationPaths _paths;
+    private readonly FrameworkConfiguration _configuration;
 
     /// <summary>Initializes page analysis and configuration-writing services for the command.</summary>
-    public AnalyseCommand(PageAnalyzer analyzer, ClassicPageAnalyzer classicAnalyzer, PageConfigWriter writer, ConfigurationPaths paths)
+    public AnalyseCommand(PageAnalyzer analyzer, ClassicPageAnalyzer classicAnalyzer, PageConfigWriter writer, FrameworkConfiguration configuration)
     {
         _analyzer = analyzer ?? throw new ArgumentNullException(nameof(analyzer));
         _classicAnalyzer = classicAnalyzer ?? throw new ArgumentNullException(nameof(classicAnalyzer));
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
-        _paths = paths ?? throw new ArgumentNullException(nameof(paths));
+        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     }
 
     /// <summary>Analyzes the open or specified page and writes its elements into the page configuration directory.</summary>
@@ -81,7 +81,7 @@ public sealed class AnalyseCommand : ICommand
                 .AnalyzeAsync(session.RequirePage(), pageName, url, recordId, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
 
-        var result = _writer.Write(analysis, _paths.PagesDirectory, keepMissing: true);
+        var result = _writer.Write(analysis, _configuration.PagesDirectoryPath, keepMissing: true);
 
         Report(context, analysis, result);
     }

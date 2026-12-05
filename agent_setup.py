@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Sets up the kit for the AI agents on this machine: Claude Code, Codex CLI and GitHub Copilot CLI.
-For every agent found it registers the MCP servers at user scope and installs the four Creatio skills;
+For every agent found it registers the MCP servers at user scope and installs the Creatio skills of the profile;
 the servers' virtual environments are created once. Every step is idempotent: re-running updates or
 re-registers without duplicates.
   creatio-kb       MCP      the knowledge base, the toolkits, the describe and environment layers (29 tools; KB_TOOLS=flat: 65)
@@ -11,7 +11,7 @@ re-registers without duplicates.
   roslyn-codelens  MCP      Roslyn semantic analysis of C# solutions (needs the .NET 10 SDK)
   clio             MCP      clio's own server (`clio mcp-server`): rights, settings, DataService batches, bindings from the
                             site, the component catalogue, browser sessions; its telemetry is declined once (needs clio on PATH)
-  skills           files    creatio-kb, creatio-author, creatio-dev, creatio-tester, creatio-loop, creatio-merge
+  skills           files    creatio-kb, creatio-author, creatio-dev, creatio-tester, creatio-loop, creatio-merge, creatio-architecture, creatio-standards
   ponytail, graphify        Claude Code only: a plugin and a skill
     py -3 agent_setup.py                     # every agent found on PATH (python3 on macOS and Linux)
     py -3 agent_setup.py --agents codex      # one or more of claude, codex, copilot (comma-separated)
@@ -44,8 +44,8 @@ ARGS = sys.argv[1:]
 DRY_RUN = "--dry-run" in ARGS
 WIN = sys.platform == "win32"
 HOME = Path.home()
-PROFILES = {"lite": ("creatio-kb", "creatio-dev", "creatio-architecture"),
-            "team": ("creatio-kb", "creatio-author", "creatio-dev", "creatio-tester", "creatio-loop", "creatio-merge", "creatio-architecture")}
+PROFILES = {"lite": ("creatio-kb", "creatio-dev", "creatio-architecture", "creatio-standards"),
+            "team": ("creatio-kb", "creatio-author", "creatio-dev", "creatio-tester", "creatio-loop", "creatio-merge", "creatio-architecture", "creatio-standards")}
 PROFILE_FILE = HOME / ".claude" / "creatio-agent-kit.json"  # read by update.ps1 through --skills, so a pull keeps the profile
 SKILL_HOMES = {"claude": HOME / ".claude" / "skills", "codex": HOME / ".agents" / "skills", "copilot": HOME / ".agents" / "skills"}
 
@@ -170,7 +170,7 @@ def decline_clio_telemetry() -> None:
 
 
 def install_skills(agent: str) -> None:
-    """The four Creatio skills, copied into the agent's personal skills folder (re-running refreshes them)."""
+    """The Creatio skills of the profile, copied into the agent's personal skills folder (re-running refreshes them)."""
     home = SKILL_HOMES[agent]
     print(f"\n== {agent}: skills -> {home}")
     for skill in SKILLS:

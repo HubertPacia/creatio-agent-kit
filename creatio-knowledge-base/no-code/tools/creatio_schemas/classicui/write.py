@@ -122,6 +122,16 @@ def _parent_uid(package: Path, parent: str, parent_uid: str | None = None, env=N
     return rows[0]["uid"]
 
 
+def _parent_type(copies: list[dict], parent: str) -> str | None:
+    for copy in copies:
+        props = copy["dir"] / "properties.json"
+        if props.is_file():
+            schema_type = json.loads(read_text(props)[0]).get("Properties", {}).get("SchemaType")
+            if schema_type:
+                return schema_type
+    return next((kind for endings, kind in _TYPES if parent.endswith(endings)), None)
+
+
 def _insert_b2_line(diff: SchemaDiff, line: list) -> None:
     """Before the `~ B2` order line when there is one, else after the UId/A2/A5/B2 lines (the designer's place)."""
     at = next((i for i, ln in enumerate(diff.lines) if ln[0] == "~" and ln[1] == "MetaData.Schema.B2"), None)
@@ -389,6 +399,9 @@ class ClassicWriter:
         own = [s for s in ws.find(parent_name, MANAGER) if s["dir"].parent.parent != package]
         parent_uid = _parent_uid(package, parent_name, parent_uid, env)
         caption = caption or (own[0]["caption"] if own else parent_name)
+        parents = sorted((s for s in own if s["base"] == parent_uid.lower() or s["uid"] == parent_uid.lower()),
+                         key=lambda s: s["uid"] != parent_uid.lower())
+        schema_type = _parent_type(parents, parent_name) or "EditViewModelSchema"
         pkg, uid = Package(package), new_uid()
         meta = CRLF.join([f'= MetaData.Schema.UId "{uid}"', f'= MetaData.Schema.A5 "{pkg.created_in_uid()}"', f'= MetaData.Schema.B6 "{pkg.uid}"',
                           f'= MetaData.Schema.B8 "{version}"', "+ MetaData.Schema.B7 true", f'= MetaData.Schema.HD1 "{parent_uid}"'])
@@ -399,7 +412,7 @@ class ClassicWriter:
                                                          "Parent": {"UId": parent_uid, "Name": parent_name}, "ExtendParent": True,
                                                          "ManagerName": MANAGER, "Caption": caption, "DependsOn": []})
         write_text(desc.path, desc.text, True)
-        write_text(sdir / "properties.json", dump_json({"Properties": {"CreatedInVersion": version}}), True)
+        write_text(sdir / "properties.json", dump_json({"Properties": {"CreatedInVersion": version, "SchemaType": schema_type}}), True)
         return cls._with_caption(package, parent_name, caption, cultures)
 
     @classmethod
@@ -415,9 +428,7 @@ class ClassicWriter:
         if sdir.exists() or ws.find(name, MANAGER):
             raise FileExistsError(f"client schema {name} exists in the workspace")
         parent_uid = _parent_uid(package, parent, parent_uid, env)
-        props = next((s["dir"] / "properties.json" for s in ws.find(parent, MANAGER) if (s["dir"] / "properties.json").is_file()), None)
-        schema_type = (json.loads(read_text(props)[0]).get("Properties", {}).get("SchemaType") if props else None) or \
-            next((t for ends, t in _TYPES if parent.endswith(ends)), None)
+        schema_type = _parent_type(ws.find(parent, MANAGER), parent)
         pkg, uid = Package(package), new_uid()
         meta = CRLF.join([f'= MetaData.Schema.UId "{uid}"', f'= MetaData.Schema.A2 "{name}"', f'= MetaData.Schema.A5 "{pkg.created_in_uid()}"',
                           f'= MetaData.Schema.B6 "{pkg.uid}"', f'= MetaData.Schema.B8 "{version}"', "- MetaData.Schema.B7",

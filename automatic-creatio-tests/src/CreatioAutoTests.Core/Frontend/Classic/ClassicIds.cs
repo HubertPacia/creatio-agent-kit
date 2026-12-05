@@ -41,6 +41,9 @@ public static class ClassicIds
     /// <summary>Id of a detail's grid component, which holds the loaded row collection.</summary>
     public static string DetailGridComponent(string detailSchema) => detailSchema + "DataGridGrid";
 
+    /// <summary>Id of a section's quick filter module container, which holds its search box.</summary>
+    public static string QuickFilter(string schema) => schema + "QuickFilterModuleContainer";
+
     /// <summary>Id of the tab panel component, <c>Tabs</c> being the name every page gets from BasePageV2.</summary>
     public static string TabPanel(string schema, string panel) => schema + panel + "TabPanel";
 

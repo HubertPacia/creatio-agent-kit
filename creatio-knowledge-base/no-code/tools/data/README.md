@@ -81,6 +81,18 @@ Data/<Name>/Localization/data.<c>.json  the localisable columns per culture: [{S
 - The files differ in style: BOM or not, two spaces, four or tabs, a final newline or not; `/` is
   escaped only inside `\/Date(ms+zone)\/` literals.
 
+## Merge of two bindings
+
+`describe.py merge-package` pairs bindings by schema UId and the set of key columns.
+The merged binding keeps the parent's name and UId and gets a fresh modification date.
+It includes rows and columns from both packages. For a shared key, child cells take
+precedence in `data.json` and in each culture. Each culture includes every merged row.
+Child columns supply their force-update flags. Parent-only columns keep theirs.
+
+Different install types or filter bytes stop the merge before writing. Matching
+nonempty filters are preserved and reported without offline evaluation. The apply
+report lists the number of rows with overwritten values and the affected columns.
+
 ## What the tools write
 
 - An unchanged file is written back as it was read; a changed one is dumped in its own indent,

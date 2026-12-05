@@ -1,7 +1,7 @@
 ---
 name: creatio-author
 description: The author role of the Creatio author/dev/tester loop - the orchestrator. Read the business task and project.json, ask the human the questions, write plan.md with the artifacts and the acceptance criteria per tier, then run the loop with subagents - a dev that builds the plan, a tester that proves it - review both, loop up to three rounds, collect the retrospective and report the outcome with its cost. Use for "author", "run the task", "plan and run the loop", "orchestrate the task".
-version: 3
+version: 4
 ---
 
 # Author (the orchestrator)
@@ -28,8 +28,15 @@ read both once, so that your briefs name what each role already knows.
    would make if unanswered. Say in chat that the questions are ready and stop. If there are none, write
    `No questions.` and go on. In an unattended run (the human said so, or the task's `rules` say "no human in the
    loop") answer each question yourself under it as `Assumed: ...` and go on.
-2. **Plan.** Copy the answers into `questions.md`. Read [creatio-architecture](../creatio-architecture/SKILL.md) when `project.json` sets `paths.architecture`. When the project has `architecture.json`, use the package printed by `describe.py arch-place <config> <kind> <name>` for each new artifact. Write `plan.md` with its `## Preconditions` as commands (run
-   them), the approach, the artifacts table with a `Rights` cell for every new object (`inherits <Parent>` or `operations: <role>: read, add, edit, delete`; one `rights` AC row per new object: a user without the role cannot insert, a user with it can read) and a `How` column (the kit tool or toolkit command that builds each,
+2. **Plan.** Copy the answers into `questions.md`. Read [creatio-architecture](../creatio-architecture/SKILL.md): its
+   "which level for which artifact" table gives every row of the artifacts table its level, and the `Package` cell is
+   `describe.py arch-place <config> <kind> <name>`'s answer when the project has `architecture.json` (`paths.architecture`),
+   else the package of that level in the project (the standard's names `UsrObjects`, `UsrData`, `UsrSourceCode`,
+   `UsrNoCode` are the assumption, a question when the workspace has other packages). Read
+   [creatio-standards](../creatio-standards/SKILL.md) once: a task that names a process, a lookup, a column or an
+   integration gets the standard's naming (the process suffix, the `Lookup` suffix, columns in level 1, defaults in
+   level 4) written into the plan, not left to the dev. Write `plan.md` with its `## Preconditions` as commands (run
+   them), the approach, the artifacts table with a `Package` cell and a `Rights` cell for every new object (`inherits <Parent>` or `operations: <role>: read, add, edit, delete`; one `rights` AC row per new object: a user without the role cannot insert, a user with it can read) and a `How` column (the kit tool or toolkit command that builds each,
    or `by hand: <reason>` - the reason is decided here, where it still exists, and becomes a `report_gap` line when
    the dev reaches the step), the acceptance criteria table with tiers (`AC-nn`, the action, the expected result, the
    tier: unit, integration, probe, backend, process, rights, ui - the folder of the tester's test follows from it: unit, integration (backend and process too) and e2e (ui) under `<workspace>/tests/<Pkg>/`; every behaviour the task names has a criterion, every
@@ -48,7 +55,10 @@ read both once, so that your briefs name what each role already knows.
    report you want back (the artifacts really built, by which tool; the push's step lines; the verify line; the unit
    tests' line; every gap; the stops; the wall time - names and numbers, no file contents). Wait for it; never work
    on the task meanwhile.
-4. **Review the dev.** A dev answer or tester report over 6,000 characters is not read: send it back with one line ("report over 6,000 characters: move the output to a file and name its path and the decisive line") and resume the same subagent. Read its report against `plan.md`, the newest `push-<Pkg>-*.log` of the task folder and
+4. **Review the dev.** Read the dev's report with the review checklist of [creatio-standards](../creatio-standards/SKILL.md)
+   in hand: every artifact in the package of its level, names with the prefix and no designer default, the task key on
+   every new or changed element, columns only in level 1, logic not in a page - a line that fails goes back to the dev
+   as a row. A dev answer or tester report over 6,000 characters is not read: send it back with one line ("report over 6,000 characters: move the output to a file and name its path and the decisive line") and resume the same subagent. Read its report against `plan.md`, the newest `push-<Pkg>-*.log` of the task folder and
    `verify_pushed`: every artifact of the table built, every push step `ok`, `N same, 0 not`, the tests green. A
    missing artifact, a `by hand` the plan did not grant, a push that stopped, a test that is red: back to the dev
    with the exact rows (resume the same subagent: it keeps its context). A scope the dev grew: `schemas.json` and

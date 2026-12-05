@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from xml.etree import ElementTree
 
 BOM = b"\xef\xbb\xbf"
 
@@ -249,15 +250,27 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
             raise NotGitTree(f"not a git work tree: {workspace} - the git checks are skipped") from e
         raise
     staged = [p for p in _git(workspace, ["diff", "--cached", "--name-only", "-z", "--relative", "--diff-filter=ACMR"]).split("\0") if p]
+    staged_paths = set(staged)
+    schema_paths = {p for p in staged if Path(p).match("packages/*/Schemas/*/descriptor.json")
+                    and len(p.split("/")) == 5}
+
+    def read_schema_file(rel: str) -> str:
+        if rel in staged_paths:
+            return _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff")
+        path = workspace / rel
+        return path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+
     out = []
     allowed = allowed_settings(workspace)
     database = None
+    prefix = "Usr"
     config = None
     tasks = None
     project_path = workspace / (project or "project.json")
     if project or project_path.is_file():
         try:
             data = json.loads(project_path.read_text(encoding="utf-8-sig"))
+            prefix = (data.get("package") or {}).get("prefix") or prefix
             if project:
                 database = (data.get("environment") or {}).get("database")
             config = (data.get("paths") or {}).get("architecture")
@@ -273,6 +286,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     elif notes is not None:
         notes.append("no architecture.json - the layer gate did not run")
     lookups = None
+    references = None
     checked_sql = set()
     for rel in staged:
         parts, low = rel.split("/"), rel.lower()
@@ -303,6 +317,30 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
             findings.extend(lint.esq_in_loop(rel, code))
             findings.extend(lint.esq_without_limit(rel, text, code))
             findings.extend(lint.lookup_without_cache(rel, text, code, lookups))
+        elif rel in schema_paths and parts[3].startswith(prefix):
+            name = parts[3]
+            descriptor = lint.schema_descriptor(read_schema_file(rel))
+            columns = []
+            if lint.schema_is(descriptor, "Entity"):
+                columns = lint.object_columns(read_schema_file(rel.removesuffix("descriptor.json") + "metadata.json"))
+                if not name.endswith("Lookup"):
+                    if references is None:
+                        references = lint.lookup_references(workspace, schema_paths, read_schema_file)
+                    findings.extend(lint.lookup_suffix(rel, name, descriptor, references))
+            findings.extend(lint.default_name(rel, name, columns, prefix))
+            findings.extend(lint.process_suffix(rel, name, descriptor))
+            description = descriptor.get("Description") or ""
+            resources = workspace / "packages" / parts[1] / "Resources"
+            for resource in sorted(resources.glob(f"{name}.*/resource.en-US.xml")):
+                try:
+                    root = ElementTree.fromstring(read_schema_file(resource.relative_to(workspace).as_posix()))
+                except ElementTree.ParseError:
+                    continue
+                item = root.find(".//Item[@Name='Description']")
+                if item is not None and item.get("Value"):
+                    description = item.get("Value")
+                    break
+            findings.extend(lint.task_key(rel, name, description))
         elif len(parts) == 5 and parts[2] == "Schemas" and parts[4] == "metadata.json":
             text = _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff")
             findings.extend(lint.script_task_too_long(rel, text))
@@ -319,7 +357,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
                 findings.extend(lint.sql_backward_compatible(descriptor, data))
         for path, line, rule, message in findings:
             finding = f"{path}:{line}: {rule}: {message}"
-            if rule == "esq-in-loop" or (rule in {"mssql-only-sql", "sql-backward-compatible"} and database == "PostgreSQL"):
+            if rule in {"esq-in-loop", "default-name"} or (rule in {"mssql-only-sql", "sql-backward-compatible"} and database == "PostgreSQL"):
                 out.append(finding)
             elif notes is not None:
                 notes.append(finding)

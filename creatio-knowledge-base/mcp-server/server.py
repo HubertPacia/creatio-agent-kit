@@ -1504,7 +1504,7 @@ def sample_records(env: str, entity: str, filter: str = "", n: int = 3, columns:
 
 
 @mcp.tool()
-def make_fixture(env: str, entity: str, alias: str = "A", columns: str = "", workspace: str = "") -> str:
+def make_fixture(env: str, entity: str, alias: str = "A", columns: str = "", workspace: str = "", from_record: bool = False) -> str:
     """Record fixture: generate - produce a synthetic insert block for a backend case.
     A synthetic record of the object's shape as a DSL block for a backend case (`insert <Entity> as <alias> set ...`):
     the required columns (NOT NULL without a default, and with `workspace` - the clio workspace or package path, `package.workspace` of project.json - the ones the object's metadata marks required; name the others in `columns`), text `<Column> <alias>`, numbers 1,
@@ -1512,7 +1512,10 @@ def make_fixture(env: str, entity: str, alias: str = "A", columns: str = "", wor
     to another object gets its own `insert` above, bound as `$<Column>`, one level deep (deeper: a `# set by hand` line);
     then the `delete` lines for the case's end, newest first. Ends with `columns: K required (workspace|database), L lookups resolved, M references
     inserted`; a lookup with no rows is a `no rows - insert one first` line. A column the site requires beyond that (an insert failing with
-    "<column> field must be filled in") goes into `columns`. Writes nothing: paste the inserts at the top of the case, the deletes at its end. Read-only. `env`: a clio name or a project.json path."""
+    "<column> field must be filled in") goes into `columns`. Writes nothing: paste the inserts at the top of the case, the deletes at its end. With `from_record=True`, mask the latest OData record for the insert. Read-only. `env`: a clio name or a project.json path."""
+    if from_record:
+        from env.live_record import record_fixture
+        return _answer(env, lambda e: record_fixture(e, entity.strip(), alias.strip() or "A"), 0)
     from creatio_schemas.testdata import make_fixture as _fixture
     return _answer(env, lambda e: _fixture(e, entity.strip(), alias.strip() or "A", columns, workspace.strip() or None), 0)
 
@@ -1999,7 +2002,7 @@ def snapshot_compare(before: str, after: str, ignore_layers: bool = False) -> st
 
 @mcp.tool()
 def cases_from_package(package: str, out: str = "", env: str = "", user: str = "Supervisor", report: bool = False, project: str = "",
-                       detail: bool = False) -> str:
+                       detail: bool = False, from_site: bool = False) -> str:
     """Test cases: generate - write baseline cases; report - show schema coverage.
     The baseline test cases of a package, written from its schemas into the project's layout `<out>/<Package>/` (`out` = the tests folder,
     default `<package.workspace>/tests` of `project`): integration/<Object>.act for an own object (insert the required columns, read back,
@@ -2009,7 +2012,8 @@ def cases_from_package(package: str, out: str = "", env: str = "", user: str = "
     page does not show) and `not generated: ...`. `report=True` writes nothing and answers the coverage: per schema and `Files/cs` class
     `unit n | integration n | e2e n` (cases counted by their `# schema:` line or file name), `not covered: <Schema> (<kind>)` for every one
     with 0, `covered N of M` - the line the success report must answer for every schema. `env` lets a lookup take the first row of its
-    object. A long answer is cut at 6000 characters with `showing N of M lines; details: <file>`; `detail=true` lifts the cap. Writes files into `out` only."""
+    object. With `from_site=True`, use the masked latest record and update each writable workspace-layer column.
+    A long answer is cut at 6000 characters with `showing N of M lines; details: <file>`; `detail=true` lifts the cap. Writes files into `out` only."""
     _tools_path()
     from creatio_schemas.cases import cases_from_package as generate, coverage_report, tests_root
     try:
@@ -2022,7 +2026,8 @@ def cases_from_package(package: str, out: str = "", env: str = "", user: str = "
         root = out or (str(tests_root(project)) if project else "")
         if not root:
             return "error: give out or project"
-        lines = coverage_report(package, root) if report else generate(package, root, _site(env) if env else None, user)
+        lines = coverage_report(package, root) if report else generate(
+            package, root, _site(env or project) if env or (from_site and project) else None, user, from_site=from_site)
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
     text = "\n".join(lines) if report else "\n".join(lines) + f"\nexit code {1 if any(l.startswith('stop') for l in lines) else 0}" if lines else "(no schema to write cases for)"

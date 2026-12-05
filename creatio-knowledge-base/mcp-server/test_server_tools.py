@@ -394,6 +394,23 @@ def test_cases_from_package_writes_cases_and_reports_stops():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+def test_live_record_options_reach_the_fixture_and_case_generators():
+    from creatio_schemas import cases
+    from env import live_record
+
+    with tempfile.TemporaryDirectory() as folder:
+        pkg, out = Path(folder), Path(folder) / "out"
+        site = object()
+        with patch.object(server, "_site", return_value=site), patch.object(cases, "cases_from_package", return_value=["wrote UsrOrder.act"]) as generate:
+            assert server.cases_from_package(str(pkg), str(out), env="dev", from_site=True).endswith("exit code 0")
+            generate.assert_called_once_with(str(pkg), str(out), site, "Supervisor", from_site=True)
+        with patch.object(server, "_site", return_value=site), patch.object(live_record, "record_fixture", return_value="insert UsrOrder as A set UsrName=UsrTest_UsrOrder") as fixture:
+            records = server._family_tool("records", server.FAMILIES["records"])
+            assert records("fixture", env="dev", entity="UsrOrder", from_record=True) == "insert UsrOrder as A set UsrName=UsrTest_UsrOrder"
+            fixture.assert_called_once_with(site, "UsrOrder", "A")
+
+
 def test_cases_from_package_resolves_a_name_through_the_project_workspace():
     pages = TOOLS / "pages" / "tests" / "fixtures" / "UsrPkg"
     with tempfile.TemporaryDirectory() as folder:
@@ -657,7 +674,7 @@ def test_merge_run_is_a_registered_rehearsal_that_names_an_unknown_environment()
 
     assert server._call("merge_run").split("(")[0] in {t.name for t in server.mcp._tool_manager.list_tools()}  # merge_run, or the family merge
     out = server.merge_run(".", "UsrChild", "UsrBase", "nosuchenv", "evidence")
-    assert out.startswith("error:") and "nosuchenv" in out, out
+    assert out.startswith("stop: clio has no environment") and "nosuchenv" in out and out.endswith("exit code 1"), out  # S59-T09: every failure is a stop line in run.log
 
 
 def test_resolve_caption_answers_from_a_package_and_names_a_bad_kind():

@@ -1,0 +1,15 @@
+﻿{
+  "Descriptor": {
+    "UId": "4410ccfb-b26f-4c10-bbdf-b7832f0350f5",
+    "Name": "UsrFold_FormPageBusinessRule",
+    "ModifiedOnUtc": "\/Date(1796423736000)\/",
+    "Parent": {
+      "UId": "0fec1081-4e52-4b07-af93-84f726ea12fc",
+      "Name": "UsrFold_FormPageBusinessRule"
+    },
+    "ExtendParent": true,
+    "ManagerName": "AddonSchemaManager",
+    "Caption": "Fold form (Business rules)",
+    "DependsOn": []
+  }
+}

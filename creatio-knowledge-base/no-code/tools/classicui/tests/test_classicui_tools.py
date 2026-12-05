@@ -102,8 +102,7 @@ def test_validate_warns_and_reads_workspace_parents():
     problems = ClassicSchema(FIXTURES, "UsrOrderPage").validate()
     assert problems == ["warning: parentName not declared here or in the workspace parents (expected from BasePageV2): "
                         "Header, LeftContainer, ProfileContainer, Tabs",
-                        "warning: handlers bound to methods not defined here or in the workspace parents (expected from BasePageV2): "
-                        "click -> onCloseClick"]
+                        "warning: cannot verify handlers against unknown mixins UsrPrintMixin: click -> onCloseClick"]
     assert ClassicSchema(FIXTURES, "UsrOrderPage").errors() == []
     tmp = Path(tempfile.mkdtemp()) / "packages"
     shutil.copytree(FIXTURES, tmp / "UsrPkg")
@@ -762,6 +761,59 @@ def test_the_new_schema_is_stamped_with_the_projects_platform_version():
         assert stamps == ["8.2.3.1351", "8.3.2.0", "8.3.4.2753"], stamps
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_exported_classic_rules_and_mixin_validation():
+    with tempfile.TemporaryDirectory() as temp:
+        pkg = Path(temp) / "UsrClassicPage"
+        shutil.copytree(FIXTURES.parent / pkg.name, pkg)
+        name = next((pkg / "Schemas").iterdir()).name
+        page = ClassicSchema(pkg, name)
+        mixin, = page.mixins()
+        handler, = {target for op in page.diff_operations() for target in op["handlers"].values()}
+        assert any(f"unknown mixins {mixin}" in msg and handler in msg for msg in page.validate())
+        module = ClassicSchema.create_module(pkg, mixin, mixin=True)
+        source = module.body.replace(f"init{mixin}: function", f"{handler}: function")
+        write_text(module.body_path, source, module.body_bom)
+        assert all(handler not in msg for msg in ClassicSchema(pkg, name).validate())
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            assert main(["rules", str(pkg), name]) == 0
+        assert " = true" in output.getvalue() and " != true" in output.getvalue()
+        assert "'true'" not in output.getvalue()
+        from creatio_schemas.classicui.layout import _expr, _tree
+
+        literals = ClassicSchema.from_text(
+            'define("UsrOrderPage", [], function() { return { businessRules: {value: false, text: "false"} }; });',
+            "UsrOrderPage")
+        props = _tree(literals, *literals.sections["businessRules"])
+        assert _expr({"value": props["value"]}) == "false"
+        assert _expr({"value": props["text"]}) == "'false'"
+
+
+def test_replace_stamps_the_exported_classic_schema_types():
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        for fixture in ("UsrClassicPage", "UsrClassicDetail"):
+            source = FIXTURES.parent / fixture
+            pkg = root / "UsrPkg"
+            shutil.copytree(FIXTURES, pkg)
+            parent = root / fixture
+            shutil.copytree(source, parent)
+            name = next((parent / "Schemas").iterdir()).name
+            layer = ClassicSchema(parent, name)
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert main(["replace", str(pkg), name]) == 0
+            assert ClassicSchema(pkg, name).schema_type == layer.schema_type
+            shutil.rmtree(pkg)
+            shutil.rmtree(parent)
+
+        shutil.copytree(FIXTURES, pkg)
+        page = ClassicSchema.create_replacing(pkg, "UsrOrder", parent_uid="5d2a1c3e-0000-4000-8000-000000000009")
+        assert page.schema_type == "EditViewModelSchema"
+        detail = ClassicSchema.create_replacing(pkg, "UsrOrderDetail", parent_uid="5d2a1c3e-0000-4000-8000-000000000009")
+        assert detail.schema_type == "GridDetailViewModelSchema"
 
 
 if __name__ == "__main__":

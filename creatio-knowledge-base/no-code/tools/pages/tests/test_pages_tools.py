@@ -20,6 +20,7 @@ from creatio_schemas.page import PageSchema  # noqa: E402
 from pages import main  # noqa: E402
 
 FIXTURES = HERE / "fixtures" / "UsrPkg"
+FOLD = HERE / "fixtures" / "fold"
 PAGES = ("UsrTests_FormPage", "UsrOrder_FormPage")
 
 
@@ -815,6 +816,360 @@ def test_the_new_schema_is_stamped_with_the_projects_platform_version():
         assert stamps == ["8.2.3.1351", "8.3.2.0"], stamps
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# -- S59-T01: page file from the fold of every layer (workspace + site) ---------------------------------------------- #
+
+class ScriptedEnv:
+    """`Environment.sql` scripted by longest matching needle (like test_env_data.py)."""
+
+    def __init__(self, answers: dict):
+        self.answers, self.statements, self.clio_name, self.url = answers, [], "dev", "https://dev.example.com"
+
+    def sql(self, query: str) -> list[dict]:
+        self.statements.append(query)
+        for needle in sorted(self.answers, key=len, reverse=True):
+            if needle in query:
+                rows = self.answers[needle]
+                return rows(query) if callable(rows) else rows
+        raise RuntimeError(f"sql: nothing scripted for: {query[:120]}")
+
+
+def test_from_schema_folds_workspace_layers_and_rules():
+    import contextlib
+    import io
+    from creatio_schemas.page.fold import folded_page_file
+    from creatio_schemas.rules import RuleSchema
+
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        out_file = tmp / "UsrFoldForm.json"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["from-schema", str(FOLD / "UsrFoldBeta"), "UsrFold_FormPage", "--workspace", str(FOLD), "--out", str(out_file)]) == 0
+        text = buf.getvalue()
+        assert "# layers: UsrFoldBase > UsrFoldAlpha > UsrFoldBeta" in text
+        assert "# siblings ordered by name: UsrFoldAlpha, UsrFoldBeta" in text
+        data = json.loads(read(out_file))
+        assert data["name"] == "UsrFoldForm"
+        assert data["layers"] == ["UsrFoldBase", "UsrFoldAlpha", "UsrFoldBeta"]
+        got = {e["code"]: e for e in data["elements"]}
+        assert "UsrDropField" not in got  # removed in UsrFoldBeta
+        assert got["UsrAlphaField"] == {"code": "UsrAlphaField", "label": "Alpha merged", "type": "Text",
+                                        "parent": "SideAreaProfileContainer", "conditional": True}
+        assert got["UsrBetaField"] == {"code": "UsrBetaField", "label": "Beta flag", "type": "Boolean",
+                                       "parent": "UsrExtraTab", "conditional": True}
+        assert got["UsrExtraTab"] == {"code": "UsrExtraTab", "label": "Extra tab", "type": "Tab",
+                                      "parent": "Tabs", "conditional": True}
+        assert {"SaveButton", "CancelButton", "CloseButton", "GeneralInfoTab", "CardButtonToggleGroup"} <= set(got)
+        assert got["CardButtonToggleGroup"]["tabs"] == ["Feed", "Attachments"]
+        # disabling the base rule in the upper layer clears conditional on its targets while keeping UsrFoldAlpha's own rule
+        ws_copy = tmp / "ws"
+        shutil.copytree(FOLD, ws_copy)
+        r3 = RuleSchema(ws_copy / "UsrFoldBeta", "UsrFold_FormPageBusinessRule")
+        r3.set_enabled("5d2a1c3e-0000-4000-8000-000000000201", False)
+        r3.save()
+        got2 = {e["code"]: e for e in folded_page_file(ws_copy, "UsrFold_FormPage")[0]["elements"]}
+        assert "conditional" not in got2["UsrAlphaField"] and "conditional" not in got2["UsrExtraTab"]
+        assert got2["UsrBetaField"].get("conditional") is True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_from_schema_folds_a_site_only_fourth_layer_and_project():
+    import base64
+    import contextlib
+    import hashlib
+    import io
+    import pages as pages_mod
+    from creatio_schemas.page.fold import folded_page_file
+
+    site_ops = [
+        {"operation": "insert", "name": "UsrSiteField", "parentName": "UsrExtraTab", "propertyName": "items", "index": 1,
+         "values": {"type": "crt.Input", "label": "#ResourceString(UsrSiteLabel)#", "control": "$UsrSiteField"}},
+        {"operation": "insert", "name": "UsrSiteToggle", "parentName": "MainHeader", "propertyName": "items", "index": 0,
+         "values": {"type": "crt.ButtonToggleGroup", "tabs": ["One", "Two"], "panels": {"One": "UsrOnePanel"}}},
+    ]
+    site_body = ("define(\"UsrFold_FormPage\", [], function() { return { viewConfigDiff: /**SCHEMA_VIEW_CONFIG_DIFF*/"
+                 + json.dumps(site_ops) + "/**SCHEMA_VIEW_CONFIG_DIFF*/ }; });").encode("utf-8")
+    site_rule = "\r\n".join([
+        '= MetaData.Schema.UId "5d2a1c3e-0000-4000-8000-000000000301"',
+        '+ MetaData.Schema.AD4.BRS1 ' + json.dumps({
+            "UId": "5d2a1c3e-0000-4000-8000-000000000302",
+            "BR1": [{"UId": "5d2a1c3e-0000-4000-8000-000000000303", "BRC2": [
+                {"JI0": "Terrasoft.Core.BusinessRules.Models.Actions.BusinessRuleActionShowElement",
+                 "UId": "5d2a1c3e-0000-4000-8000-000000000304", "BRA4": "UsrSiteField"}]}],
+        }),
+    ]).encode("utf-8")
+
+    def layer_row(lid, pkg, replacing, hl, mgr="ClientUnitSchemaManager"):
+        return {"id": lid, "package": pkg, "extendParent": "true" if replacing else "false", "modifiedOn": "", "modifiedBy": "",
+                "isChanged": "false", "manager": mgr, "size": "1", "md5": "", "sl": "0", "pl": str(hl), "hl": str(hl)}
+
+    def chunks_for(raw: bytes):
+        return [{"i": "0", "b64": base64.b64encode(raw).decode(), "md5": hashlib.md5(raw).hexdigest()}]
+
+    site = ScriptedEnv({
+        "where s.\"Name\" = 'UsrFold_FormPage'": lambda q: (
+            [{"id": "site-layer-4", "package": "UsrFoldSite", "manager": "ClientUnitSchemaManager", "modifiedOn": "", "size": "1", "md5": ""}]
+            if "cross join lateral" in q else
+            [layer_row("l1", "UsrFoldBase", False, 0), layer_row("l2", "UsrFoldAlpha", True, 1),
+             layer_row("l3", "UsrFoldBeta", True, 2), layer_row("site-layer-4", "UsrFoldSite", True, 3)]
+        ),
+        "where s.\"Name\" = 'UsrFold_FormPageBusinessRule'": lambda q: (
+            [{"id": "site-rule-4", "package": "UsrFoldSite", "manager": "AddonSchemaManager", "modifiedOn": "", "size": "1", "md5": ""}]
+            if "cross join lateral" in q else
+            [layer_row("r1", "UsrFoldBase", False, 0, "AddonSchemaManager"),
+             layer_row("r2", "UsrFoldAlpha", True, 1, "AddonSchemaManager"),
+             layer_row("r3", "UsrFoldBeta", True, 2, "AddonSchemaManager"),
+             layer_row("site-rule-4", "UsrFoldSite", True, 3, "AddonSchemaManager")]
+        ),
+        'from "SysPackage" where "Name" in': [
+            {"package": "UsrFoldAlpha", "level": "1"}, {"package": "UsrFoldBeta", "level": "2"}, {"package": "UsrFoldSite", "level": "3"}],
+        "where s.\"Id\" = 'site-layer-4'": chunks_for(site_body),
+        "where s.\"Id\" = 'site-rule-4'": chunks_for(site_rule),
+        "LocalizableStrings.%.Value": [{"id": "site-layer-4", "key": "LocalizableStrings.UsrSiteLabel.Value", "value": "Site label"}],
+    })
+    data, notes = folded_page_file(FOLD, "UsrFold_FormPage", env=site)
+    assert data["layers"] == ["UsrFoldBase", "UsrFoldAlpha", "UsrFoldBeta", "UsrFoldSite"]
+    assert notes[0] == "layers: UsrFoldBase > UsrFoldAlpha > UsrFoldBeta > UsrFoldSite (site)"
+    got = {e["code"]: e for e in data["elements"]}
+    assert got["UsrSiteField"] == {"code": "UsrSiteField", "label": "Site label", "type": "Text",
+                                   "parent": "UsrExtraTab", "conditional": True}
+    assert got["UsrSiteToggle"] == {"code": "UsrSiteToggle", "label": "", "type": "ToggleTab", "parent": "MainHeader",
+                                    "tabs": ["One", "Two"], "panels": {"One": "UsrOnePanel"}}
+    assert "UsrDropField" not in got and got["UsrBetaField"]["parent"] == "UsrExtraTab"
+
+    # purely site-only page (no workspace copy at all): base parent from SysSchema.ParentId, entity caption from SysLocalizableValue,
+    # grid datasource with underscore in its name, and a toggle-group tab inserted into CardToggleTabPanel
+    only_body = (
+        'define("UsrSiteOnly_FormPage", [], function() { return { '
+        'viewConfigDiff: /**SCHEMA_VIEW_CONFIG_DIFF*/['
+        '{"operation":"insert","name":"UsrSiteName","parentName":"SideAreaProfileContainer",'
+        '"propertyName":"items","values":{"type":"crt.Input","label":"$Resources.Strings.PDS_Name_a1","control":"$PDS_Name_a1"}},'
+        '{"operation":"insert","name":"DataGrid_1","parentName":"GeneralInfoTab","propertyName":"items","values":{'
+        '"type":"crt.DataGrid","columns":[{"caption":"#ResourceString(DataGrid_1DS_Name)#"}]}},'
+        '{"operation":"insert","name":"UsrConnTab","parentName":"CardToggleTabPanel","propertyName":"items","index":0,'
+        '"values":{"type":"crt.TabContainer","caption":"Connections"}}'
+        ']/**SCHEMA_VIEW_CONFIG_DIFF*/, '
+        'viewModelConfigDiff: /**SCHEMA_VIEW_MODEL_CONFIG_DIFF*/[{"operation":"merge","path":["attributes"],'
+        '"values":{"PDS_Name_a1":{"modelConfig":{"path":"PDS.Name"}}}}]/**SCHEMA_VIEW_MODEL_CONFIG_DIFF*/, '
+        'modelConfigDiff: /**SCHEMA_MODEL_CONFIG_DIFF*/[{"operation":"merge","path":["dataSources"],'
+        '"values":{"PDS":{"type":"crt.EntityDataSource","scope":"page","config":{"entitySchemaName":"Account"}},'
+        '"DataGrid_1DS":{"type":"crt.EntityDataSource","scope":"viewElement","config":{"entitySchemaName":"Contact"}}}}]'
+        '/**SCHEMA_MODEL_CONFIG_DIFF*/ }; });'
+    ).encode("utf-8")
+    only_env = ScriptedEnv({
+        "where s.\"Name\" = 'UsrSiteOnly_FormPage' and not s.\"ExtendParent\"": [{"parent": "PageWithTabsFreedomTemplate"}],
+        "where s.\"Name\" = 'UsrSiteOnly_FormPage'": lambda q: (
+            [{"id": "only-1", "package": "UsrSitePkg", "manager": "ClientUnitSchemaManager", "modifiedOn": "", "size": "1", "md5": ""}]
+            if "cross join lateral" in q else
+            [layer_row("only-1", "UsrSitePkg", False, 0)]
+        ),
+        "'UsrSiteOnly_FormPageBusinessRule'": lambda q: [{"n": "0"}] if "count(*)" in q else [],
+        "where s.\"Id\" = 'only-1'": chunks_for(only_body),
+        "LocalizableStrings.%.Value": [],
+        "Columns.%.Caption": [
+            {"entity": "Account", "key": "Columns.Name.Caption", "value": "Account name"},
+            {"entity": "Contact", "key": "Columns.Name.Caption", "value": "Full name"},
+        ],
+    })
+    only_data, _ = folded_page_file(FOLD, "UsrSiteOnly_FormPage", env=only_env)
+    only_got = {e["code"]: e for e in only_data["elements"]}
+    assert only_data["layers"] == ["UsrSitePkg"] and only_got["UsrSiteName"]["label"] == "Account name"
+    assert only_got["DataGrid_1"]["columns"] == ["Full name"], only_got["DataGrid_1"]
+    assert "UsrConnTab" not in only_got and only_got["CardButtonToggleGroup"]["tabs"] == ["Connections", "Feed", "Attachments"]
+    assert "SaveButton" in only_got and "GeneralInfoTab" in only_got
+
+    # --project gives both env and workspace to the CLI
+    tmp = Path(tempfile.mkdtemp())
+    orig_open = pages_mod.open_environment
+    try:
+        proj = tmp / "project.json"
+        proj.write_text(json.dumps({"environment": {"clioName": "dev"}, "package": {"workspace": str(FOLD)}}), encoding="utf-8")
+        out_file = tmp / "from_proj.json"
+        pages_mod.open_environment = lambda env_name=None, project=None, **kw: site
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["from-schema", str(FOLD / "UsrFoldBase"), "UsrFold_FormPage", "--project", str(proj), "--out", str(out_file)]) == 0
+        assert "UsrSiteField" in {e["code"] for e in json.loads(read(out_file))["elements"]}
+    finally:
+        pages_mod.open_environment = orig_open
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_from_schema_compare_reports_same_and_parent_or_label_differences():
+    import contextlib
+    import io
+
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        expected_file = tmp / "expected.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["from-schema", str(FOLD / "UsrFoldBeta"), "UsrFold_FormPage", "--workspace", str(FOLD), "--out", str(expected_file)]) == 0
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["from-schema", str(FOLD / "UsrFoldBeta"), "UsrFold_FormPage", "--workspace", str(FOLD), "--compare", str(expected_file)]) == 0
+        assert "same" in buf.getvalue()
+        # an analyse-written page file has no `parent` keys: comparing against it must not report bogus parent diffs
+        no_parents = json.loads(read(expected_file))
+        for e in no_parents["elements"]:
+            e.pop("parent", None)
+        analyse_file = tmp / "analyse.json"
+        analyse_file.write_text(json.dumps(no_parents, indent=2) + "\n", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["from-schema", str(FOLD / "UsrFoldBeta"), "UsrFold_FormPage", "--workspace", str(FOLD), "--compare", str(analyse_file)]) == 0
+        assert "same" in buf.getvalue()
+        # differences in parent, label, type, missing and extra element -> exit 1 with one line per difference
+        changed = json.loads(read(expected_file))
+        for e in changed["elements"]:
+            if e["code"] == "UsrBetaField":
+                e["parent"] = "SideAreaProfileContainer"
+            elif e["code"] == "UsrAlphaField":
+                e["label"] = "Alpha base"
+            elif e["code"] == "UsrExtraTab":
+                e["type"] = "Text"
+        changed["elements"].append({"code": "UsrGhost", "label": "Ghost", "type": "Text", "parent": "Tabs"})
+        changed["elements"] = [e for e in changed["elements"] if e["code"] != "CloseButton"]
+        diff_file = tmp / "diff.json"
+        diff_file.write_text(json.dumps(changed, indent=2) + "\n", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["from-schema", str(FOLD / "UsrFoldBeta"), "UsrFold_FormPage", "--workspace", str(FOLD), "--compare", str(diff_file)]) == 1
+        out = buf.getvalue()
+        assert "parent of UsrBetaField: schema 'UsrExtraTab', file 'SideAreaProfileContainer'" in out
+        assert "label of UsrAlphaField: schema 'Alpha merged', file 'Alpha base'" in out
+        assert "type of UsrExtraTab: schema 'Tab', file 'Text'" in out
+        assert "only in the file: UsrGhost (Text)" in out
+        assert "only in the schema: CloseButton (Button)" in out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# -- S59-T02: the Classic page file from the fold of every layer ------------------------------------------------------- #
+
+CLASSIC = HERE.parent.parent / "classicui" / "tests" / "fixtures"
+
+
+def test_classic_from_schema_of_the_replacing_page_fixture():
+    import contextlib
+    import io
+
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        out_file = tmp / "UsrContactForm.json"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["from-schema", str(CLASSIC / "UsrClassicPage"), "ContactPageV2", "--name", "UsrContactForm", "--out", str(out_file)]) == 0
+        assert "# layers: UsrClassicPage" in buf.getvalue()
+        data = json.loads(read(out_file))
+        assert (data["type"], data["schema"], data["url"]) == ("ClassicUI", "ContactPageV2", "/0/Shell/#CardModuleV2/ContactPageV2")
+        # the merge of TabsContainer and the container insert write nothing; the tab carries its page string and its rule
+        assert data["elements"] == [
+            {"code": "RelationshipTabContainer", "label": "Connected to", "type": "Tab", "parent": "Tabs", "conditional": True},
+            {"code": "Tabs", "label": "", "type": "TabPanel", "tabs": ["Connected to"]},
+        ]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_classic_fold_of_site_layers_around_the_fixture_layer():
+    import base64
+    import hashlib
+    from creatio_schemas.files import DVT_OF
+    from creatio_schemas.page.fold import folded_page_file
+
+    base = """define("ContactPageV2", ["BusinessRuleModule"], function(BusinessRuleModule) {
+	return {
+		entitySchemaName: "Contact",
+		details: { Orders: { schemaName: "UsrOrderDetail" } },
+		businessRules: { UsrNote: { UsrNoteVisible: { ruleType: BusinessRuleModule.enums.RuleType.BINDPARAMETER,
+			property: BusinessRuleModule.enums.Property.VISIBLE } } },
+		diff: /**SCHEMA_DIFF*/[
+			{"operation": "insert", "name": "GeneralInfoTab", "parentName": "Tabs", "propertyName": "tabs", "index": 0,
+				"values": {"caption": {"bindTo": "Resources.Strings.GeneralInfoTabCaption"}, "items": []}},
+			{"operation": "insert", "name": "UsrBlock", "parentName": "GeneralInfoTab", "propertyName": "items",
+				"values": {"itemType": Terrasoft.ViewItemType.GRID_LAYOUT, "items": []}},
+			{"operation": "insert", "name": "UsrName", "parentName": "UsrBlock", "propertyName": "items", "values": {"layout": {"row": 0}}},
+			{"operation": "insert", "name": "UsrAmount", "parentName": "UsrBlock", "propertyName": "items", "values": {"caption": "Amount"}},
+			{"operation": "insert", "name": "UsrDrop", "parentName": "UsrBlock", "propertyName": "items", "values": {}},
+			{"operation": "insert", "name": "UsrNote", "parentName": "UsrBlock", "propertyName": "items",
+				"values": {"contentType": Terrasoft.ContentType.LONG_TEXT}},
+			{"operation": "insert", "name": "UsrHidden", "parentName": "UsrBlock", "propertyName": "items", "values": {"visible": false}},
+			{"operation": "insert", "name": "UsrNameCopy", "parentName": "ProfileContainer", "propertyName": "items", "values": {"bindTo": "UsrName"}},
+			{"operation": "insert", "name": "UsrPhone", "parentName": "ProfileContainer", "propertyName": "items",
+				"values": {"bindTo": "UsrName", "className": "Terrasoft.PhoneEdit"}},
+			{"operation": "insert", "name": "SaveButton", "parentName": "LeftContainer", "propertyName": "items",
+				"values": {"itemType": Terrasoft.ViewItemType.BUTTON, "caption": "Save"}},
+			{"operation": "insert", "name": "Orders", "parentName": "GeneralInfoTab", "propertyName": "items",
+				"values": {"itemType": this.Terrasoft.ViewItemType.DETAIL}}
+		]/**SCHEMA_DIFF*/
+	};
+});"""
+    top = """define("ContactPageV2", [], function() {
+	return {
+		diff: /**SCHEMA_DIFF*/[
+			{"operation": "remove", "name": "UsrDrop"},
+			{"operation": "move", "name": "UsrAmount", "parentName": "RelationshipTabContainer", "propertyName": "items"},
+			{"operation": "merge", "name": "UsrName", "values": {"caption": {"bindTo": "Resources.Strings.UsrNameCaption"}}},
+			{"operation": "insert", "name": "UsrLaterTab", "parentName": "Tabs", "propertyName": "tabs", "values": {"caption": "Later", "order": 0}}
+		]/**SCHEMA_DIFF*/
+	};
+});"""
+    entity = "\r\n".join(f'+ MetaData.Schema.D2 {json.dumps({"A2": n, "S2": DVT_OF[t]})}' for n, t in
+                         (("UsrName", "ShortText"), ("UsrAmount", "Money"), ("UsrDrop", "ShortText"), ("UsrNote", "MaxSizeText")))
+
+    def chunks(text):
+        raw = text.encode("utf-8")
+        return [{"i": "0", "b64": base64.b64encode(raw).decode(), "md5": hashlib.md5(raw).hexdigest()}]
+
+    def layer(lid, pkg, replacing, hl):
+        return {"id": lid, "package": pkg, "extendParent": "true" if replacing else "false", "modifiedOn": "", "modifiedBy": "",
+                "isChanged": "false", "manager": "ClientUnitSchemaManager", "size": "1", "md5": "", "sl": "0", "pl": str(hl), "hl": str(hl)}
+
+    def copy_row(lid, pkg, manager="ClientUnitSchemaManager"):
+        return {"id": lid, "package": pkg, "manager": manager, "modifiedOn": "", "size": "1", "md5": ""}
+
+    def strings(q):
+        if "'UsrOrderDetail'" in q:
+            return []  # the detail's own copy has no Caption: its parent's is read
+        if "'UsrBaseDetail'" in q:
+            return [{"schema": "UsrBaseDetail", "package": "UsrClassicBase", "key": "LocalizableStrings.Caption.Value", "value": "Orders"}]
+        return [{"schema": "ContactPageV2", "package": "UsrClassicBase", "key": "LocalizableStrings.GeneralInfoTabCaption.Value", "value": "General"},
+                {"schema": "ContactPageV2", "package": "UsrClassicTop", "key": "LocalizableStrings.UsrNameCaption.Value", "value": "Name (top)"}]
+
+    site = ScriptedEnv({
+        "where s.\"Name\" = 'ContactPageV2'": lambda q: (
+            [copy_row("c1", "UsrClassicBase"), copy_row("c2", "UsrClassicPage"), copy_row("c3", "UsrClassicTop")] if "cross join lateral" in q
+            else [layer("c1", "UsrClassicBase", False, 0), layer("c2", "UsrClassicPage", True, 1), layer("c3", "UsrClassicTop", True, 2)]),
+        "where s.\"Name\" = 'ContactPageV2' and not s.\"ExtendParent\"": [],  # no parent page: the chain is the page's own layers
+        "where s.\"Name\" = 'UsrOrderDetail' and not s.\"ExtendParent\"": [{"parent": "UsrBaseDetail"}],
+        'from "SysPackage" where "Name" in': [{"package": "UsrClassicPage", "level": "1"}, {"package": "UsrClassicTop", "level": "2"}],
+        "where s.\"Id\" = 'c1'": chunks(base),
+        "where s.\"Id\" = 'c3'": chunks(top),
+        "where s.\"Name\" = 'Contact'": [copy_row("e1", "UsrClassicBase", "EntitySchemaManager")],
+        "where s.\"Id\" = 'e1'": chunks(entity),
+        "LocalizableStrings.%.Value": strings,
+        "Columns.%.Caption": [{"entity": "Contact", "key": "Columns.UsrName.Caption", "value": "Name"},
+                              {"entity": "Contact", "key": "Columns.UsrNote.Caption", "value": "Note"}],
+    })
+    data, notes = folded_page_file(CLASSIC, "ContactPageV2", "UsrContactForm", "en-US", site)
+    assert data["layers"] == ["UsrClassicBase", "UsrClassicPage", "UsrClassicTop"] and data["type"] == "ClassicUI"
+    assert notes[0] == "layers: UsrClassicBase (site) > UsrClassicPage > UsrClassicTop (site)"
+    got = {e["code"]: e for e in data["elements"]}
+    assert "UsrDrop" not in got and "UsrHidden" not in got and "UsrBlock" not in got  # removed, visible: false, a container
+    assert got["UsrName"] == {"code": "UsrName", "label": "Name (top)", "type": "Text", "parent": "UsrBlock", "tab": "GeneralInfoTab"}
+    assert got["UsrAmount"] == {"code": "UsrAmount", "label": "Amount", "type": "Decimal", "parent": "RelationshipTabContainer",
+                                "tab": "RelationshipTabContainer"}  # moved by the top layer
+    assert got["UsrNote"] == {"code": "UsrNote", "label": "Note", "type": "RichText", "parent": "UsrBlock", "tab": "GeneralInfoTab",
+                              "conditional": True}
+    assert got["UsrNameCopy"] == {"code": "UsrNameCopy", "label": "Name", "type": "Text", "parent": "ProfileContainer"}  # the column is taken
+    assert got["UsrPhone"]["type"] == "Phone"
+    assert got["SaveButton"] == {"code": "SaveButton", "label": "", "type": "Button", "isSave": True, "parent": "LeftContainer"}
+    assert got["UsrOrderDetail"] == {"code": "UsrOrderDetail", "label": "Orders", "type": "Detail", "name": "Orders",
+                                     "parent": "GeneralInfoTab", "tab": "GeneralInfoTab"}
+    assert got["Tabs"]["tabs"] == ["Later", "Connected to", "General"]  # `order` places a tab once every insert is applied
+    assert got["RelationshipTabContainer"]["conditional"] is True and got["UsrLaterTab"]["label"] == "Later"
 
 
 if __name__ == "__main__":

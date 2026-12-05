@@ -31,7 +31,8 @@ public sealed class ClassicRegistrationTests
     }
 
     [TestCase("Text", ValueKind.Text, "TextEdit")]
-    [TestCase("RichText", ValueKind.Text, "MemoEdit")]
+    [TestCase("RichText", ValueKind.Text, "MemoEdit", "HtmlEdit")]
+    [TestCase("Phone", ValueKind.Text, "PhoneEdit", "TextEdit")]
     [TestCase("Integer", ValueKind.Number, "IntegerEdit")]
     [TestCase("Decimal", ValueKind.Number, "FloatEdit", "MoneyEdit")]
     [TestCase("Boolean", ValueKind.Boolean, "CheckBoxEdit")]

@@ -252,6 +252,40 @@ def test_check_architecture_option():
         assert pipeline.main(args) == 0
 
 
+def test_database_backup_requires_pg_dump_and_packages_the_custom_archive():
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        with patch.object(pipeline.shutil, "which", return_value=None):
+            assert pipeline.main(["backup", "-e", "dev", "--db", "--out", tmp]) == 1
+        project = out / "project.json"
+        project.write_text(json.dumps({"environment": {"clioName": "dev"}, "db": {"pgToolsPath": "tools"}}),
+                           encoding="utf-8")
+
+        def dump(args):
+            assert args[1:4] == ["--no-password", "--format=custom", "--file"]
+            Path(args[4]).write_bytes(b"PGDMP")
+            return 0
+
+        with (patch.object(pipeline.shutil, "which", return_value="pg_dump") as which,
+              patch.object(pipeline, "run", side_effect=dump), patch.dict(pipeline.os.environ, {"PGSERVICE": "dev"})):
+            archive = pipeline.backup_db("dev", out, project)
+            which.assert_called_once_with(str(Path("tools") / "pg_dump"))
+            with pipeline.zipfile.ZipFile(archive) as saved:
+                assert saved.read("database.dump") == b"PGDMP"
+            assert pipeline.main(["backup", "-e", "dev", "--db", "--out", tmp]) == 0
+            for env, source, message in (("UsrOther", project, "does not match"), ("UsrOther", None, "PGSERVICE")):
+                try:
+                    pipeline.backup_db(env, out, source)
+                except ValueError as exc:
+                    assert message in str(exc)
+                else:
+                    raise AssertionError("database backup accepted an unrelated service")
+            with patch.object(pipeline, "run", return_value=0):
+                assert pipeline.main(["backup", "-e", "dev", "--db", "--out", tmp]) == 1
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

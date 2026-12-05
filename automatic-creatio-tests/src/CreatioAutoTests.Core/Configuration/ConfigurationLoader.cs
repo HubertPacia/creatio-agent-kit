@@ -74,13 +74,14 @@ public sealed class ConfigurationLoader
     /// <param name="relativeDirectory">The folder, relative to the root or absolute.</param>
     /// <param name="optional">An extra pages folder (<c>PagesFolders</c>): missing or empty gives no pages, and each page
     /// keeps its full path as its source file, so a name declared twice names both files.</param>
-    public IReadOnlyList<PageDefinition> LoadPages(string relativeDirectory, bool optional = false)
+    /// <param name="allowEmpty">The commands that read no page file (<c>schemas</c>, <c>analyse</c>) run on a root whose pages folder is empty or absent.</param>
+    public IReadOnlyList<PageDefinition> LoadPages(string relativeDirectory, bool optional = false, bool allowEmpty = false)
     {
         var directory = Resolve(relativeDirectory);
 
         if (!Directory.Exists(directory))
         {
-            if (optional)
+            if (optional || allowEmpty)
             {
                 return Array.Empty<PageDefinition>();
             }
@@ -94,7 +95,7 @@ public sealed class ConfigurationLoader
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        if (files.Length == 0 && !optional)
+        if (files.Length == 0 && !optional && !allowEmpty)
         {
             throw new InvalidOperationException("No page files were found in " + directory + ".");
         }

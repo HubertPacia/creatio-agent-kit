@@ -1615,7 +1615,7 @@ def test_merge_plan_counts_processes_and_dcm_and_refuses_them():
         assert "stage" in lines[dcm + 1] and "  conflict dcm: not merged by this toolkit (T06)" in lines
         assert conflicts == 2 and lines[-1] == "2 schemas, 2 layers to remove, 2 conflicts"
         out, code = merge_object(root, "UsrDeleteOldLogs_Process", direction="down")
-        assert code == 1 and "merge writes objects and pages only" in out and "conflict process" in out
+        assert code == 1 and "merge writes objects, pages and rule add-ons only" in out and "conflict process" in out
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -1623,7 +1623,7 @@ def test_merge_plan_counts_processes_and_dcm_and_refuses_them():
 def test_merge_plan_counts_rule_layers_and_names_their_conflicts():
     import shutil
     import tempfile
-    from creatio_schemas.describe.merge import merge_object, merge_plan
+    from creatio_schemas.describe.merge import merge_object, merge_plan, merge_schema
     from creatio_schemas.rules import RuleSchema
 
     root = Path(tempfile.mkdtemp())
@@ -1652,7 +1652,9 @@ def test_merge_plan_counts_rule_layers_and_names_their_conflicts():
         assert f"  conflict rule {uid} (removed in UsrB, edited in UsrA): UsrB and UsrA" in text.splitlines(), text
         assert conflicts == 2 and text.splitlines()[-1] == "1 schemas, 1 layers to remove, 2 conflicts"
         out, code = merge_object(root, name, direction="down")
-        assert code == 1 and "merge writes objects and pages only" in out
+        assert code == 1 and "merge writes objects, pages and rule add-ons only" in out
+        out, code = merge_schema(root, name, direction="down")
+        assert code == 1 and "stopped: 2 conflicts - nothing written" in out, out
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -1919,6 +1921,23 @@ def test_merge_pages_fold_freedom_arrays_and_classic_methods():
         assert code == 1 and "conflict element BaseField (merge): UsrA and UsrB" in text and "stopped: 1 conflicts - nothing written" in text, text
         assert sorted(str(p) for p in root.rglob("*")) == snap
 
+        from creatio_schemas.describe.package_merge import merge_package
+        for choice in ("upper", "lower"):
+            copy = root / choice
+            shutil.copytree(pk, copy / "packages")
+            decisions = copy / "merge-decisions.json"
+            decisions.write_text(json.dumps([
+                {"id": key, "choice": choice, "by": "Supervisor", "on": "2026-12-05", "why": "Reviewed"}
+                for key in ("method:UsrPage:onEntityInitialized", "element:UsrPage_FormPage:BaseField")
+            ]), encoding="utf-8")
+            text, code = merge_package(copy, "UsrB", "UsrA", apply=True, decisions=decisions)
+            assert code == 0 and text.count("decided ") == 2, text
+            parent = copy / "packages" / "UsrA"
+            body = (parent / "Schemas/UsrPage/UsrPage.js").read_text(encoding="utf-8")
+            assert ("this.x(r)" in body) == (choice == "upper"), body
+            merged = PageSchema(parent, "UsrPage_FormPage")
+            assert [op["values"]["visible"] for op in merged.view_config_diff] == [choice == "upper"]
+
         class SiteEnv:  # the site's order: with it an element changed in two layers is folded in that order
             clio_name, url = "dev", ""
 
@@ -1944,6 +1963,79 @@ def _rm_tree(root: Path) -> None:
         os.chmod(path, stat.S_IWRITE)
         func(path)
     shutil.rmtree(root, onexc=writable) if Path(root).exists() else None
+
+
+def test_merge_package_pairs_bindings_and_preflights_stops():
+    import shutil
+    import tempfile
+    from creatio_schemas.data import DataBinding
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.files import write_text
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _layer_workspace(root, {"UsrParent": (["CrtBase"], {}), "UsrChild": (["UsrParent"], {})})
+        pk = root / "packages"
+        fixtures = TOOLS / "data" / "tests" / "fixtures"
+        for name in ("UsrParent", "UsrChild"):
+            shutil.copytree(fixtures / name / "Data", pk / name / "Data")
+        child = DataBinding(pk / "UsrChild", "UsrShipment")
+        original = child.descriptor.path.read_bytes()
+        def files():
+            return {p.relative_to(pk): p.read_bytes() for p in pk.rglob("*") if p.is_file()}
+
+        before = files()
+        text, code = merge_package(root, "UsrChild", "UsrParent")
+        line = "merge   data    Data/UsrShipment -> Data/UsrStatus (3 rows: 1 parent only, 1 child only, 1 both)"
+        assert code == 0 and line in text and "child wins" not in text, text
+        assert files() == before
+
+        child.descriptor.set("InstallType", 3)
+        write_text(child.descriptor.path, child.descriptor.text, True)
+        before = files()
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 1 and "UsrShipment -> UsrStatus: different InstallType" in text, text
+        assert files() == before
+        child.descriptor.path.write_bytes(original)
+
+        filter_path = child.dir / "filter.json"
+        write_text(filter_path, "{}", False)
+        before = files()
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 1 and "UsrShipment -> UsrStatus: different filter.json" in text, text
+        assert files() == before
+        write_text(pk / "UsrParent" / "Data" / "UsrStatus" / "filter.json", "{}", False)
+
+        columns = DataBinding(pk / "UsrChild", "UsrShipment").descriptor.data["Columns"]
+        columns[0]["IsKey"] = True
+        child = DataBinding(pk / "UsrChild", "UsrShipment")
+        child.descriptor.set("Columns", columns)
+        write_text(child.descriptor.path, child.descriptor.text, True)
+        text, code = merge_package(root, "UsrChild", "UsrParent")
+        assert code == 0 and "move    data    Data/UsrShipment" in text, text
+        clash = child.dir.with_name("UsrStatus")
+        child.dir.rename(clash)
+        before = files()
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 1 and "Data/UsrStatus too (name clash)" in text, text
+        assert files() == before
+        clash.rename(child.dir)
+        child.descriptor.path.write_bytes(original)
+
+        duplicate = pk / "UsrParent" / "Data" / "UsrOrder"
+        shutil.copytree(pk / "UsrParent" / "Data" / "UsrStatus", duplicate)
+        before = files()
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 1 and "multiple parent bindings: UsrOrder, UsrStatus" in text, text
+        assert files() == before
+        shutil.rmtree(duplicate)
+
+        text, code = merge_package(root, "UsrChild", "UsrParent", apply=True)
+        assert code == 0 and line + "   child wins: 1 rows, columns Description, SysEntitySchemaUId" in text, text
+        assert "note    filter  UsrShipment: 2 child rows" in text, text
+        assert not child.dir.exists()
+        merged = DataBinding(pk / "UsrParent", "UsrStatus")
+        assert len(merged.rows()) == 3 and merged.rows("en-US")[1]["Description"] == "Child"
 
 
 def test_merge_package_merges_layers_moves_the_rest_and_redirects_dependencies():
@@ -2042,21 +2134,40 @@ def test_merge_run_calls_the_steps_in_order_and_stops_on_red_or_difference():
 
         def __init__(self, red_before=False, drift=False, plan_code=0, merged=False):
             self.calls, self.red_before, self.drift, self.plan_code, self.merged = [], red_before, drift, plan_code, merged
+            self.backups, self.fail_database, self.compile_red = [], False, False
+            self.fail_remove = self.skip = False
+            self.tier_drift = self.fingerprint_drift = self.blocked = self.signal_drift = False
+
+        def validate_tests_root(self):
+            pass
+
+        def remove_application(self, name):
+            self.calls.append("uninstall:" + name)
+            if self.fail_remove:
+                raise RuntimeError("uninstall failed")
+            return "uninstalled"
+
+        def backup(self, packages, out, *, database):
+            self.backups.append((packages, database))
+            return int(database and self.fail_database), "backup result"
 
         def audit(self, page):
             self.calls.append("audit:" + page)
             return ["comboboxes 0"]
 
-        def descriptor_depends(self, package):
-            return ["UsrCore", "UsrExtra"] if package == "UsrBase" else []
+        def apply_dependencies(self, package, wanted=None):
+            if wanted is not None:
+                assert package == "Custom" and wanted == ["UsrBase", "UsrOther"]
+                self.redirected = True
+            self.calls.append("depends:" + package)
+            return int(package == "UsrBase" and "UsrExtra" not in Fake.site), "before and after rows"
 
-        def site_depends(self, package):
-            return list(Fake.site)
-
-        def merge_package(self, child, parent, apply):
+        def merge_package(self, child, parent, apply, *, decisions=None):
+            self.decisions = getattr(self, "decisions", []) + [decisions]
             self.calls.append("merge" if apply else "plan")
             self.merged = self.merged or apply
-            return (PLAN if not self.plan_code else "stop    object  UsrX  clash\nstopped: 1 stops - nothing written"), self.plan_code
+            plan = PLAN + ("\nskipped UsrInvoice (decision)" if self.skip else "")
+            return (plan if not self.plan_code else "stop    object  UsrX  clash\nstopped: 1 stops - nothing written"), self.plan_code
 
         def cases(self, child, out):
             self.calls.append("cases")
@@ -2064,74 +2175,286 @@ def test_merge_run_calls_the_steps_in_order_and_stops_on_red_or_difference():
             (out / "Cases" / "UsrChild" / "UsrOrder.act").write_text("# case", encoding="utf-8")
             return ["wrote Cases/UsrChild/UsrOrder.act", "not generated: Classic page X"]
 
-        def run_tests(self, root, dest):
-            self.calls.append("tests-after" if self.merged else "tests-before")
+        def prepare_proof(self, child, parent, plan, cases):
+            if self.blocked:
+                (cases / "Cases" / child / "rights-UsrOrder.act").write_text(
+                    "# stop: blocked: missing UsrTest_Role; use clio manage-user\n", encoding="utf-8")
+            return {"tables": ["UsrOrder"], "scripts": [], "packages": [parent, child], "signals": {}, "timers": []}
+
+        def fingerprint(self, tables):
+            assert tables == ["UsrOrder"]
+            dependencies = {}
+            if hasattr(self, "workspace"):
+                dependencies = {"Custom": ["UsrBase" if getattr(self, "redirected", False) else "UsrChild", "UsrOther"]}
+            return {"schemas": {}, "scripts": {}, "settings": {}, "dependencies": dependencies,
+                    "boundCounts": {"UsrOrder": 1 + int(self.merged and self.fingerprint_drift)}}
+
+        def expected_dependencies(self, child, proof, plan):
+            return {}
+
+        def process_proof(self, root, folder, proof):
+            return {"signals": {"UsrNotify_Process": 1 + int(self.merged and self.signal_drift)}, "timers": {}}, self.run_tests(
+                root, folder / "integration", "integration")
+
+        def run_tests(self, root, dest, tier):
+            self.calls.append(("tests-after" if self.merged else "tests-before") + ":" + tier)
             dest.mkdir(parents=True, exist_ok=True)
             (dest / "report.txt").write_text("Cases: 3", encoding="utf-8")
-            return (2, 1, "red") if self.red_before and not self.merged else (3, 0, "ok")
+            if tier == "integration":
+                if self.red_before and not self.merged:
+                    return 2, 1, "red"
+                return (1 if self.merged and self.tier_drift else 2), 0, "ok"
+            return (2 if self.merged and self.tier_drift else 1), 0, "ok"
 
         def snapshot(self, schema):
             self.calls.append("snap:" + schema)
             return [f"object {schema}", "layers:  UsrBase" if self.merged else "layers:  UsrChild", "column A"] + (["column B"] if self.drift and self.merged else [])
 
-        def push(self, package):
+        def push(self, package, *, bump_date=(), allow_removed=()):
             self.calls.append("push:" + package)
+            if package == "UsrChild":
+                assert allow_removed == ("UsrOrder",)
+            if bump_date:
+                assert bump_date == ("UsrOrder",)
+            elif self.compile_red and package == "UsrBase":
+                return 1, "push FAILED at compilation log"
             return 0, "pushed"
 
         def order(self, packages):
             return packages
 
-    def go(ev, apply=False, resume=False, **kw):
+    def go(ev, apply=False, resume=False, decisions=None, no_db_backup=False, fail_database=False, compile_red=False,
+           keep_app=True, fail_remove=False, skip=False, tier_drift=False, fingerprint_drift=False,
+           blocked=False, signal_drift=False, **kw):
         eng = Fake(**kw)
-        text, code = merge_run("ws", "UsrChild", "UsrBase", ev, "env", apply, resume, eng)
+        eng.fail_database = fail_database
+        eng.compile_red = compile_red
+        eng.fail_remove, eng.skip = fail_remove, skip
+        eng.tier_drift, eng.fingerprint_drift, eng.blocked, eng.signal_drift = tier_drift, fingerprint_drift, blocked, signal_drift
+        text, code = merge_run("ws", "UsrChild", "UsrBase", ev, "dev", apply, resume, eng,
+                               decisions=decisions, no_db_backup=no_db_backup, keep_app=keep_app)
         return eng, text, code
 
     root = Path(tempfile.mkdtemp())
     try:
+        _layer_workspace(root, {"UsrBase": ([], {}), "UsrChild": (["UsrBase"], {}),
+                                "UsrSibling": (["UsrChild"], {})})
+        redirect = Fake()
+        redirect.workspace = root
+        evidence = root / "redirect"
+        text, code = merge_run(root, "UsrChild", "UsrBase", evidence, "dev", apply=True, engines=redirect)
+        assert code == 0, text
+        assert redirect.calls.index("depends:Custom") < redirect.calls.index("uninstall:UsrChild")
+        assert "redirect Custom: exit 0" in (evidence / "dependencies.log").read_text(encoding="utf-8")
+
         # a rehearsal ends after the snapshots and writes nothing but the evidence
         eng, text, code = go(root / "a")
         assert code == 0 and text.endswith("rehearsal: nothing written"), text
-        assert eng.calls == ["plan", "cases", "tests-before", "snap:UsrOrder", "snap:UsrOrder_FormPage", "audit:UsrOrder_FormPage"], eng.calls
+        assert eng.calls == ["plan", "cases", "tests-before:integration", "tests-before:e2e", "snap:UsrOrder", "snap:UsrOrder_FormPage", "audit:UsrOrder_FormPage"], eng.calls
         assert (root / "a" / "before" / "audit.txt").read_text(encoding="utf-8") == "=== UsrOrder_FormPage\ncomboboxes 0\n"
-        assert (root / "a" / "plan.txt").is_file() and (root / "a" / "before" / "UsrOrder.snapshot").is_file() and (root / "a" / "before" / "report.txt").is_file()
+        assert (root / "a" / "plan.txt").is_file() and (root / "a" / "before" / "UsrOrder.snapshot").is_file() and (root / "a" / "before" / "integration" / "report.txt").is_file()
         assert not (root / "a" / "merge.txt").exists()
+        decisions = root / "merge-decisions.json"
+        decisions.write_text("[]", encoding="utf-8")
+        eng, text, code = go(root / "with-decisions", apply=True, decisions=decisions)
+        assert code == 3 and eng.decisions == [decisions, decisions], text
+        assert eng.backups == [(["UsrBase", "UsrChild", "UsrSibling"], False),
+                               (["UsrBase", "UsrChild", "UsrSibling"], True)]
+        eng, text, code = go(root / "db-failed", apply=True, fail_database=True)
+        assert code == 1 and "stop: database backup failed" in text and eng.calls == ["plan"]
+        eng, text, code = go(root / "db-skipped", apply=True, no_db_backup=True, fail_database=True)
+        assert code == 3 and "database backup skipped (--no-db-backup)" in text and len(eng.backups) == 1
         # a red case before stops before the merge
         eng, text, code = go(root / "b", apply=True, red_before=True)
-        assert code == 1 and "tests before: 1 red of 3" in text and "merge" not in eng.calls, text
+        assert code == 1 and "tests before integration: 1 red of 3" in text and "merge" not in eng.calls, text
+        assert "tests-before:e2e" not in eng.calls
+        eng, text, code = go(root / "blocked", apply=True, blocked=True)
+        assert code == 1 and "use clio manage-user" in text and "tests-before:integration" not in eng.calls, text
         # a stop in the plan ends before any test
         eng, text, code = go(root / "c", apply=True, plan_code=1)
         assert code == 1 and eng.calls == ["plan"] and "stop: plan" in text
         # the merged descriptor names a package the site does not hold for the parent: stop before the push, --continue pushes
         Fake.site = ["UsrCore"]
         eng, text, code = go(root / "g", apply=True)
-        assert code == 1 and text.endswith("stop: parent UsrBase lacks the dependency UsrExtra on the site: add it in the configuration, then --continue"), text
+        assert code == 1 and text.endswith("stop: before dependencies for UsrBase (dependencies.log)"), text
         assert not [c for c in eng.calls if c.startswith("push")] and (root / "g" / "push-pending.txt").is_file()
         Fake.site = ["UsrCore"]  # still missing: the same stop again
         assert go(root / "g", resume=True)[2] == 1
         Fake.site = ["UsrCore", "UsrExtra"]  # added in the configuration
         eng, text, code = go(root / "g", resume=True)
-        assert code == 3 and eng.calls == ["push:UsrBase", "push:UsrSibling"] and (root / "g" / "paused.txt").is_file(), (text, eng.calls)
+        assert code == 3 and eng.calls == ["depends:UsrBase", "push:UsrBase", "push:UsrSibling", "depends:UsrSibling"] and (root / "g" / "paused.txt").is_file(), (text, eng.calls)
         assert not (root / "g" / "push-pending.txt").exists()
         # the full run: merge, push the parent then the dependents, pause
         eng, text, code = go(root / "d", apply=True)
-        assert code == 3 and "paused: remove the application of UsrChild" in text and (root / "d" / "paused.txt").is_file(), text
-        assert eng.calls[-3:] == ["merge", "push:UsrBase", "push:UsrSibling"], eng.calls
+        assert code == 3 and "paused: remove UsrChild" in text and (root / "d" / "paused.txt").is_file(), text
+        assert eng.calls[-5:] == ["merge", "depends:UsrBase", "push:UsrBase", "push:UsrSibling", "depends:UsrSibling"], eng.calls
+        rows = (root / "d" / "dependencies.log").read_text(encoding="utf-8")
+        assert "before UsrBase" in rows and "after UsrSibling" in rows
+        eng, text, code = go(root / "third-push", apply=True, compile_red=True)
+        assert code == 3 and eng.calls[-4:] == ["push:UsrBase", "push:UsrSibling", "push:UsrBase", "depends:UsrSibling"]
+        assert "UsrBase (bump-date): exit 0" in (root / "third-push" / "push.log").read_text(encoding="utf-8")
+        eng, text, code = go(root / "uninstall", apply=True, keep_app=False)
+        assert code == 0 and eng.calls.index("uninstall:UsrChild") > eng.calls.index("depends:UsrSibling"), text
+        assert "uninstalled" in (root / "uninstall" / "application.log").read_text(encoding="utf-8")
+        eng, text, code = go(root / "uninstall-failed", apply=True, keep_app=False, fail_remove=True)
+        assert code == 1 and "application removal failed" in text and "tests-after:integration" not in eng.calls, text
+        eng, text, code = go(root / "uninstall-failed", resume=True, keep_app=False, merged=True)
+        assert code == 0 and eng.calls[0] == "uninstall:UsrChild" and not any(c.startswith("push:") for c in eng.calls), text
+        eng, text, code = go(root / "skipped", apply=True, keep_app=False, skip=True)
+        assert code == 0 and "application retained" in text and "uninstall:UsrChild" not in eng.calls, text
+        assert eng.calls.index("push:UsrChild") > eng.calls.index("push:UsrBase")
         # --continue: compare, tests after, the last line
         eng, text, code = go(root / "d", resume=True, merged=True)
         assert code == 0 and text.endswith("merged UsrChild into UsrBase: 1 layers, 2 moves, tests 3/3 before and after, compare same"), text
-        assert eng.calls == ["snap:UsrOrder", "snap:UsrOrder_FormPage", "audit:UsrOrder_FormPage", "tests-after"], eng.calls
+        assert eng.calls == ["snap:UsrOrder", "snap:UsrOrder_FormPage", "audit:UsrOrder_FormPage", "tests-after:integration", "tests-after:e2e"], eng.calls
+        assert (root / "d" / "before" / "passed.txt").read_bytes() == (root / "d" / "after" / "passed.txt").read_bytes()
         assert (root / "d" / "after" / "audit.txt").is_file()
         assert (root / "d" / "compare.txt").read_text(encoding="utf-8").count(": same") == 2 and not (root / "d" / "paused.txt").exists()
         # a difference after the push: exit 1, both snapshots on disk, no tests after
         go(root / "e", apply=True, drift=True)
         eng, text, code = go(root / "e", resume=True, drift=True, merged=True)
-        assert code == 1 and "stop: compare differs: UsrOrder, UsrOrder_FormPage" in text and "tests-after" not in eng.calls, text
+        assert code == 1 and "stop: compare differs: UsrOrder, UsrOrder_FormPage" in text and "tests-after:integration" not in eng.calls, text
         assert (root / "e" / "before" / "UsrOrder.snapshot").is_file() and (root / "e" / "after" / "UsrOrder.snapshot").is_file()
         assert "+ column B" in (root / "e" / "compare.txt").read_text(encoding="utf-8")
+        import json
+        decisions.write_text(json.dumps([
+            {"id": f"compare:{name}:differs", "choice": "accept", "by": "Supervisor",
+             "on": "2026-12-05", "why": "Reviewed"}
+            for name in ("UsrOrder", "UsrOrder_FormPage")
+        ]), encoding="utf-8")
+        eng, text, code = go(root / "e", resume=True, merged=True, drift=True, decisions=decisions)
+        assert code == 0 and "decided compare:UsrOrder:differs: accept" in text
+        assert text.endswith("compare accepted differences") and "tests-after:integration" in eng.calls, text
+        eng, text, code = go(root / "proof", apply=True, keep_app=False, fingerprint_drift=True,
+                             tier_drift=True, signal_drift=True)
+        assert code == 1 and "[proof:fingerprint:bound-table-UsrOrder-changed]" in text, text
+        assert "tests-after:integration" not in eng.calls
+        ids = ["proof:fingerprint:bound-table-UsrOrder-changed", "proof:tests:integration",
+               "proof:tests:e2e", "proof:signal:UsrNotify_Process"]
+        entries = [{"id": key, "choice": "accept", "by": "Supervisor", "on": "2026-12-05", "why": "Reviewed"}
+                   for key in ids]
+        decisions.write_text(json.dumps(entries[:1]), encoding="utf-8")
+        _, text, code = go(root / "proof", resume=True, merged=True, decisions=decisions,
+                          fingerprint_drift=True, tier_drift=True, signal_drift=True)
+        assert code == 1 and all(f"[{key}]" in text for key in ids[1:]), text
+        assert "signal UsrNotify_Process: 1 runs before, 2 after" in text
+        decisions.write_text(json.dumps(entries), encoding="utf-8")
+        _, text, code = go(root / "proof", resume=True, merged=True, decisions=decisions,
+                          fingerprint_drift=True, tier_drift=True, signal_drift=True)
+        assert code == 0 and all(f"decided {key}: accept" in text for key in ids), text
         # --continue without a pause is refused
         assert go(root / "f", resume=True)[2] == 1
     finally:
         _rm_tree(root)
+
+
+def test_merge_run_stages_only_the_requested_tier():
+    import tempfile
+    from creatio_schemas.describe.merge_run import Engines
+
+    class Fake(Engines):
+        def _run_staged(self, root, dest):
+            paths = sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+            return 1, 0, paths
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        cases = root / "cases"
+        paths = ("UsrPkg/integration/UsrOrder.act", "UsrPkg/integration/UsrOrder.json",
+                 "UsrPkg/e2e/UsrOrder-smoke.act", "UsrPkg/pages/UsrOrder.json", "UsrPkg/unit/UsrOrder.act")
+        for relative in paths:
+            path = cases / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        extra = root / "UsrOrder-signal.act"
+        extra.write_text("", encoding="utf-8")
+        engine = Fake(root, "dev")
+        config = ["Configuration/pages/UsrOrder.json", "Configuration/processes/UsrOrder.json"]
+        assert engine.run_tests(cases, root / "before", "integration", extras=[extra])[2] == config + [
+            "ProcessCases/UsrOrder-signal.act", "ProcessCases/UsrPkg/integration/UsrOrder.act"]
+        assert engine.run_tests(cases, root / "before", "e2e")[2] == [
+            "Cases/UsrPkg/e2e/UsrOrder-smoke.act", *config]
+        assert engine.run_tests(root / "empty", root / "before", "e2e")[:2] == (0, 0)
+
+
+def test_merge_run_resolves_the_application_by_child_package():
+    from unittest.mock import Mock, patch
+    from creatio_schemas.describe.merge_run import Engines
+
+    engines = Engines(Path("."), "dev")
+    engines._env = Mock()
+    association = {"application": "UsrPkg", "package": "UsrChild"}
+    with patch("creatio_schemas.clio.Clio") as clio:
+        engines.env.sql.side_effect = [[association], [{"Id": "5d2a1c3e-0000-4000-8000-000000000001"}]]
+        assert engines.remove_application("UsrChild") is clio.return_value.run.return_value
+        clio.return_value.run.assert_called_once_with(["uninstall-app-remote", "UsrPkg", "-e", "dev"])
+        clio.reset_mock()
+        for responses in ([[association, {"application": "UsrPkg", "package": "UsrParent"}]],
+                          [[association], [{}, {}]]):
+            engines.env.sql.side_effect = responses
+            try:
+                engines.remove_application("UsrChild")
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("unsafe application removal")
+        clio.assert_not_called()
+
+
+def test_merge_run_removes_a_pushed_child_without_an_application():
+    import json
+    from tempfile import TemporaryDirectory
+    from unittest.mock import Mock, call, patch
+    from creatio_schemas.describe.merge_run import APPLICATION_PENDING, PAUSED, Engines, merge_run
+
+    for responses, code in [
+        (["unlocked", "deleted"], 0),
+        (["unlocked", RuntimeError("delete refused")], 3),
+        (["unlocked", "[ERR] delete refused"], 3),
+        ([RuntimeError("unlock failed")], 1),
+        (["[ERR] unlock failed"], 1),
+    ]:
+        with TemporaryDirectory() as tmp, patch("creatio_schemas.clio.Clio") as clio:
+            evidence = Path(tmp)
+            before = evidence / "before"
+            before.mkdir()
+            (evidence / APPLICATION_PENDING).touch()
+            (evidence / "plan.txt").touch()
+            (before / "proof.json").write_text('{"tables": [], "scripts": []}', encoding="utf-8")
+            (before / "passed.txt").write_text("integration: 1\ne2e: 0", encoding="utf-8")
+            fingerprint = {"schemas": {}, "scripts": {}, "settings": {}, "dependencies": {}, "boundCounts": {}}
+            (before / "fingerprint.json").write_text(json.dumps(fingerprint), encoding="utf-8")
+            (before / "process.json").write_text('{"signals": {}, "timers": {}}', encoding="utf-8")
+            engines = Engines(evidence, "dev", evidence)
+            engines._env = Mock()
+            engines._env.url = "https://dev.example.com"
+            config = evidence / "Configuration" / "creatio.env.config.json"
+            config.parent.mkdir()
+            config.write_text('{"BaseUrl": "https://dev.example.com"}', encoding="utf-8")
+            engines.env.sql.return_value = []
+            engines.fingerprint = Mock(return_value=fingerprint)
+            engines.expected_dependencies = Mock(return_value={})
+            engines.process_proof = Mock(return_value=({"signals": {}, "timers": {}}, (1, 0, "")))
+            engines.run_tests = Mock(return_value=(0, 0, ""))
+            clio.return_value.run.side_effect = responses
+
+            text, result = merge_run(evidence, "UsrChild", "UsrBase", evidence, "dev", resume=True, engines=engines)
+            assert result == code, text
+            commands = [
+                call(["unlock-package", "UsrChild", "-e", "dev"]),
+                call(["delete-pkg-remote", "UsrChild", "-e", "dev"]),
+            ]
+            assert clio.return_value.run.call_args_list == commands[:len(responses)]
+            log = (evidence / "application.log").read_text(encoding="utf-8")
+            assert (evidence / PAUSED).is_file() == (code == 3)
+            assert (evidence / APPLICATION_PENDING).is_file() == (code == 1)
+            if code == 0:
+                assert "unlocked" in log and "deleted" in log and "compare same" in text, log
+            elif code == 3:
+                assert "unlocked" in log and "delete refused" in log and "paused:" in text, log
+                engines.fingerprint.assert_not_called()
+            else:
+                assert "unlock failed" in log, log
 
 
 def _res_xml(culture: str, items: dict) -> str:
@@ -2539,13 +2862,16 @@ def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
         ent.add_column("UsrArea", "ShortText", "Area")
         ent.add_column("UsrLegacyCode", "ShortText", "Code")
         ent.save()
-        EntitySchema.create(pkg, "UsrRegion", "Region").save()
+        region = EntitySchema.create(pkg, "UsrRegion", "Region")
+        region.resources.set("Description", "[PROJ-1234] Describe region")
+        region.save()
         subprocess.run(["git", "add", "packages"], cwd=root, check=True)
         notes = []
         assert precommit(root, notes) == [] and notes == [
-            "no architecture.json - the layer gate did not run", "no site pass yet - run index --env <name>",
-            "object UsrRegion: no operation rights bound",
-        ]
+            "no architecture.json - the layer gate did not run",
+            "packages/UsrPkg/Schemas/UsrOrder/descriptor.json:1: task-key: UsrOrder: no task key in the description ([PROJ-1234] ...)",
+            "no site pass yet - run index --env <name>", "object UsrRegion: no operation rights bound",
+        ]  # UsrOrder's fixture description has no task key: the S59-T13 note is right
         con = store.connect(index_path(pkg))
         con.executemany("insert into site_columns values (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
             ("dev", "2026-11-21T08:00:00Z", "UsrPkg", "UsrOrder", "UsrArea", "Lookup", "UsrOtherPkg", "Area", 0),
@@ -2561,7 +2887,7 @@ def test_precommit_stops_a_staged_column_or_object_the_site_already_has():
             "(add that package to the workspace or reference the column)",
             "packages/UsrPkg/Schemas/UsrRegion/metadata.json: UsrRegion exists on the site (dev, 2026-11-21) as object in package UsrOtherPkg: "
             "reuse it (add that package to the workspace)"], problems  # no --force offered
-        notes = [n for n in notes if not n.startswith(("no architecture.json", "object "))]  # S53-T02's gate note, S55-T10's rights note
+        notes = [n for n in notes if not n.startswith(("no architecture.json", "object ")) and ": task-key:" not in n]  # S53-T02's gate note, S55-T10's rights note, S59-T13's task-key note
         assert len(notes) == 1 and notes[0].startswith("warning: UsrLegacyCode exists on the site"), notes
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             assert main(["precommit", str(root)]) == 1
@@ -3571,6 +3897,63 @@ def test_columns_check_reads_classic_bindto_and_rule_columns():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_exported_classic_rules_topic_and_outline():
+    fixtures = TOOLS / "classicui" / "tests" / "fixtures"
+    for fixture, count in (("UsrClassicPage", 3), ("UsrClassicDetail", 0)):
+        pkg = fixtures / fixture
+        name = next((pkg / "Schemas").iterdir()).name
+        assert "rules" in describe_item(pkg, name, "topics").split(": ", 1)[1].split(", ")
+        outline = describe_item(pkg, name, "outline")
+        assert "mixins (1)" in outline and f"diff ({count} operations)" in outline
+        rules = describe_item(pkg, name, "rules")
+        if count:
+            assert "businessRules (2)" in outline
+            assert "2 rule(s)" in rules and " = true" in rules and "'true'" not in rules
+        else:
+            assert "0 rule(s)" in rules
+
+
+def test_columns_check_uses_the_nearest_lower_classic_entity():
+    import json
+    import tempfile
+    from creatio_schemas.classicui import ClassicSchema
+    from creatio_schemas.describe.columns_check import columns_check, references
+    from creatio_schemas.files import write_text
+
+    class Env:
+        def sql(self, query):
+            if "pg_attribute" in query and "pg_constraint" not in query:
+                return [{"column": "Id"}]
+            return []
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        pkg = root / "UsrClassicPage"
+        fixtures = TOOLS / "classicui" / "tests" / "fixtures"
+        shutil.copytree(fixtures / pkg.name, pkg)
+        name = next((pkg / "Schemas").iterdir()).name
+        descriptor = json.loads((pkg / "descriptor.json").read_text(encoding="utf-8-sig"))
+        descriptor["Descriptor"]["DependsOn"].append({"Name": "UsrLower"})
+        write_text(pkg / "descriptor.json", json.dumps(descriptor), True)
+        text, code = columns_check(pkg, Env(), name)
+        assert code == 0 and f"{name}: no entitySchemaName declared" in text
+        for fixture, entity in (("UsrBase", "Account"), ("UsrLower", "Contact"), ("UsrUpper", "Order")):
+            package = root / "base" / fixture if fixture == "UsrBase" else root / fixture
+            package.mkdir(parents=True)
+            write_text(package / "descriptor.json", json.dumps({"Descriptor": {
+                "Name": fixture, "UId": "5d2a1c3e-0000-4000-8000-000000000009",
+                "DependsOn": [{"Name": pkg.name}] if fixture == "UsrUpper" else []}}), False)
+            if fixture == "UsrBase":
+                ClassicSchema.create_new(package, name, "BasePageV2", entity)
+                package.rename(root / fixture)
+            else:
+                ClassicSchema.create_replacing(package, name, entity=entity)
+
+        assert {ref[2] for ref in references(pkg, name)} == {"Contact"}
+        text, code = columns_check(pkg, Env(), name)
+        assert code == 1 and "Contact." in text and "no entitySchemaName declared" not in text
+
+
 def test_descriptor_touch_keeps_the_date_form_the_file_has():
     from creatio_schemas.schema import Descriptor
     for old in ('\/Date(1)\/', "/Date(1)/"):
@@ -3717,6 +4100,96 @@ def _lint_precommit(root, files, database=None, project=None):
     return problems, [n for n in notes if not n.startswith("no architecture.json")]  # S53-T02's gate note is not a lint note
 
 
+def test_precommit_default_name():
+    import json
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ("UsrNewColumn", "UsrNewColumn1", "UsrColumn2", "UsrSchemaabcd", "UsrProcessabcd",
+                     "UsrProcess_abcd", "UsrLookup1", "UsrDetail1", "UsrPage1", "UsrOrder"):
+            rel = f"packages/UsrPkg/Schemas/{name}/descriptor.json"
+            descriptor = json.dumps({"Descriptor": {"Description": "[PROJ-1234] Review order"}})
+            problems, notes = _lint_precommit(root, {rel: descriptor})
+            assert notes == []
+            assert problems == ([] if name == "UsrOrder" else [
+                f"{rel}:1: default-name: {name}: a designer default name - the standard asks for a code that says what it is for"])
+
+        (root / "project.json").write_text('{"package":{"prefix":"UsrOrder"}}', encoding="utf-8")
+        rel = "packages/UsrPkg/Schemas/UsrOrder/descriptor.json"
+        descriptor = json.dumps({"Descriptor": {"SchemaType": "EntitySchema", "ExtendParent": True,
+                                                "Description": "[PROJ-1234] Review order"}})
+        metadata = rel.replace("descriptor.json", "metadata.json")
+        columns = [{"A2": name} for name in ("UsrOrderNewColumn1", "Process_abcd", "UsrNewColumn1")]
+        diff = "\n".join("+ MetaData.Schema.D2 " + json.dumps(column) for column in columns)
+        problems, notes = _lint_precommit(root, {rel: descriptor, metadata: diff})
+        assert notes == []
+        assert [line.split(": ")[2] for line in problems] == ["UsrOrderNewColumn1", "Process_abcd"]
+        assert _lint_precommit(root, {"packages/UsrPkg/Schemas/UsrPage1/descriptor.json": "{}"}) == ([], [])
+
+
+def test_precommit_process_suffix():
+    import json
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for field, kind in (("Type", "ProcessSchema"), ("SchemaType", "ProcessSchema"), ("ManagerName", "ProcessSchemaManager")):
+            descriptor = json.dumps({"Descriptor": {field: kind, "Description": "[PROJ-1234] Review order"}})
+            rel = "packages/UsrPkg/Schemas/UsrOrder/descriptor.json"
+            assert _lint_precommit(root, {rel: descriptor}) == ([], [
+                f"{rel}:1: process-suffix: UsrOrder: no start-kind suffix "
+                "(_IntProcess, _SignalProcess, _ManualProcess, _TimerProcess, _SubProcess)"])
+            for suffix in ("IntProcess", "SignalProcess", "ManualProcess", "TimerProcess", "SubProcess"):
+                rel = f"packages/UsrPkg/Schemas/UsrOrder_{suffix}/descriptor.json"
+                assert _lint_precommit(root, {rel: descriptor}) == ([], [])
+
+
+def test_precommit_lookup_suffix():
+    import json
+    from tempfile import TemporaryDirectory
+
+    uid = "5d2a1c3e-0000-4000-8000-00000000000a"
+    descriptor = json.dumps({"Descriptor": {"SchemaType": "EntitySchema", "ExtendParent": True,
+                                            "UId": uid, "Description": "[PROJ-1234] Review order"}})
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        target = "packages/UsrPkg/Schemas/UsrStatus/descriptor.json"
+        clean = target.replace("UsrStatus/", "UsrStatusLookup/")
+        other = "packages/UsrTests/Schemas/UsrOrder/descriptor.json"
+        metadata = other.replace("descriptor.json", "metadata.json")
+        other_descriptor = descriptor.replace(uid, "5d2a1c3e-0000-4000-8000-00000000000b")
+        note = (f"{target}:1: lookup-suffix: UsrStatus: used as a lookup by UsrOrder.UsrStatus"
+                " - the standard names it UsrStatusLookup")
+        self_metadata = target.replace("descriptor.json", "metadata.json")
+        self_column = '+ MetaData.Schema.D2 {"A2":"UsrStatus","ReferenceSchemaName":"UsrStatus"}'
+        assert _lint_precommit(root, {target: descriptor, self_metadata: self_column}) == ([], [])
+        named = json.dumps({"MetaData": {"Schema": {"D2": [{"A2": "UsrStatus", "ReferenceSchemaName": "UsrStatus"}]}}})
+        assert _lint_precommit(root, {target: descriptor, other: other_descriptor, metadata: named}) == ([], [note])
+        (root / other).write_text(other_descriptor, encoding="utf-8")
+        (root / metadata).write_text(f'+ MetaData.Schema.D2 {{"A2":"UsrStatus","S4":"{uid.upper()}"}}', encoding="utf-8")
+        assert _lint_precommit(root, {target: descriptor}) == ([], [note])
+        assert _lint_precommit(root, {clean: descriptor}) == ([], [])
+
+
+def test_precommit_task_key():
+    import json
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rel = "packages/UsrPkg/Schemas/UsrOrderPage/descriptor.json"
+        resource = "packages/UsrPkg/Resources/UsrOrderPage.ClientUnit/resource.en-US.xml"
+        note = f"{rel}:1: task-key: UsrOrderPage: no task key in the description ([PROJ-1234] ...)"
+        assert _lint_precommit(root, {rel: "{}"}) == ([], [note])
+        for description in ("Review [PROJ-1234]", "[PROJ-1234, proj-1235] Review order"):
+            assert _lint_precommit(root, {rel: json.dumps({"Descriptor": {"Description": description}})}) == ([], [note])
+        descriptor = json.dumps({"Descriptor": {"Description": "[PROJ-1234, PROJ-1235] Review order"}})
+        assert _lint_precommit(root, {rel: descriptor, resource: "<invalid"}) == ([], [])
+        xml = '<Resources><Item Name="Description" Value="[PROJ-1234] Review order" /></Resources>'
+        assert _lint_precommit(root, {rel: "{}", resource: xml}) == ([], [])
+
+
 def test_precommit_esq_in_loop():
     from tempfile import TemporaryDirectory
 
@@ -3837,7 +4310,8 @@ def test_precommit_rights_note():
     from creatio_schemas.data.binding import DataBinding
 
     def descriptor(name, **extra):
-        return json.dumps({"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-00000000000a", "Name": name, "ManagerName": "EntitySchemaManager", **extra}})
+        return json.dumps({"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-00000000000a", "Name": name,
+                                           "ManagerName": "EntitySchemaManager", "Description": "[PROJ-1234] Review order", **extra}})
 
     rel = "packages/UsrPkg/Schemas/UsrOrder/descriptor.json"
     note = "object UsrOrder: no operation rights bound"
@@ -3927,6 +4401,744 @@ def test_brief_is_one_read_of_a_package():
         with contextlib.redirect_stdout(out):
             assert main(["brief", str(pkg), "--project", str(project)]) == 0
         assert out.getvalue() == text + "\n"
+
+
+def test_merge_package_move_checks_and_decisions():
+    import contextlib
+    import io
+    import json
+    import shutil
+    import tempfile
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.files import write_text
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _layer_workspace(root, {"UsrParent": ([], {}), "UsrChild": (["UsrParent", "UsrPkg"], {}),
+                                "UsrPkg": ([], {})})
+        packages = root / "packages"
+        child, parent = packages / "UsrChild", packages / "UsrParent"
+
+        def write(path, body):
+            write_text(path, body, False)
+            return path
+
+        def schema(package, name, manager, suffix, body):
+            folder = package / "Schemas" / name
+            write(folder / "descriptor.json", json.dumps({"Descriptor": {
+                "Name": name, "ManagerName": manager, "ExtendParent": manager == "ClientUnitSchemaManager"
+            }}))
+            return write(folder / f"{name}.{suffix}", body)
+
+        write(parent / "descriptor.json", json.dumps({"Descriptor": {"Name": "UsrParent", "Type": 1}}))
+        write(parent / "Files/cs/UsrOrder.cs",
+              "namespace UsrPkg { class UsrOrder {} partial class UsrStatus {} "
+              "[DefaultBinding(typeof(UsrProduct))] public class UsrProduct {} }")
+        child_class = schema(child, "UsrOrder", "SourceCodeSchemaManager", "cs",
+                             "using UsrShipment; namespace UsrPkg; class UsrOrder {} partial class UsrStatus {} "
+                             "[DefaultBinding(typeof(UsrProduct))] class UsrInvoice {}")
+        write(packages / "UsrPkg/Files/cs/UsrShipment.cs", "namespace UsrShipment; record UsrShipment;")
+        schema(parent, "UsrOrderPage", "ClientUnitSchemaManager", "js", '{"UsrOrder": true}')
+        parent_page = parent / "Schemas/UsrOrderPage"
+        child_page = schema(child, "UsrOrderPage", "ClientUnitSchemaManager", "js",
+                            '{"UsrOrder": "/Files/UsrChild"}')
+        binding = write(packages / "UsrPkg/Data/UsrStatus/data.json", r'{"UsrStatus": "Files\/UsrChild\/UsrOrder"}')
+        asset = write(child / "Files/UsrOrder.txt", "\ufeffUsrOrder\r\n")
+        binary = child / "Files/UsrProduct.bin"
+        binary.write_bytes(b"\x00\x01")
+        script = child / "SqlScripts/UsrStatus"
+        write(script / "descriptor.json", '{"SqlScript": {"Name": "UsrStatus"}}')
+        write(script / "UsrStatus.sql", 'select 1')
+        decisions = root / "decisions.json"
+        stop_id = "csharp:UsrPkg.UsrOrder:defined-in-both"
+
+        def decide(*choices):
+            write(decisions, json.dumps([{"id": key, "choice": choice, "by": "Supervisor",
+                                          "on": "2026-12-05", "why": "Reviewed"} for key, choice in choices]))
+
+        def plan(**kwargs):
+            return merge_package(root, "UsrChild", "UsrParent", **kwargs)
+
+        for raw, expected in (
+            ("{}", "expected a JSON array"),
+            ('[{"id": "UsrOrder"}]', "expected string id, choice, by, on and why"),
+        ):
+            write(decisions, raw)
+            try:
+                plan(decisions=decisions)
+            except ValueError as exc:
+                assert expected in str(exc), exc
+            else:
+                raise AssertionError(expected)
+
+        decide((stop_id, "accept"), (stop_id, "accept"))
+        try:
+            plan(decisions=decisions)
+        except ValueError as exc:
+            assert f"duplicate id {stop_id}" in str(exc), exc
+        else:
+            raise AssertionError("duplicate ID accepted")
+
+        before = {p: p.read_bytes() for p in packages.rglob("*") if p.is_file()}
+        text, code = plan(apply=True)
+        assert code == 1 and {p: p.read_bytes() for p in before} == before, text
+        for expected in (
+            f"defined in both (Schemas/UsrOrder/UsrOrder.cs, Files/cs/UsrOrder.cs)  [{stop_id}]",
+            "DefaultBinding UsrProduct", "[csharp:UsrProduct:duplicate-binding]",
+            "partial UsrPkg.UsrStatus in both: review the members",
+            "using is provided only by the child's dependencies", "move    files   Files/UsrOrder.txt",
+            "[files:packages/UsrPkg/Data/UsrStatus/data.json:child-path]",
+            "[files:packages/UsrChild/Schemas/UsrOrderPage/UsrOrderPage.js:child-path]",
+            "body form unknown to the fold", "[client:UsrOrderPage:unknown-body]",
+            "moved scripts run again on install - make it idempotent or delete it after the first install (T07)",
+            "lint: mark the script Backward compatible", "[sql:UsrStatus:reruns-on-install]",
+        ):
+            assert expected in text, text
+        assert "UsrProduct.bin" not in text, text
+
+        collision = write(parent / "Files/UsrOrder.txt", "UsrInvoice")
+        text, code = plan(apply=True)
+        assert code == 1 and "[files:Files/UsrOrder.txt:path-clash]" in text, text
+        assert collision.read_bytes() == b"UsrInvoice"
+        collision.unlink()
+
+        decide((stop_id, "accept"), ("csharp:UsrInvoice:defined-in-both", "accept"),
+               ("sql:UsrStatus:reruns-on-install", "skip"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(["merge-package", str(root), "UsrChild", "--into", "UsrParent",
+                         "--decisions", str(decisions)]) == 1
+        text = out.getvalue()
+        assert f"decided {stop_id}: accept" in text and f"[{stop_id}]" not in text, text
+        assert "decisions: unknown id csharp:UsrInvoice:defined-in-both" in text, text
+        assert "decisions: choice skip not offered for sql:UsrStatus:reruns-on-install" in text, text
+
+        write(child_class, "namespace UsrShipment; class UsrInvoice {}")
+        write(child_page, '{"UsrOrder": "/Files/UsrParent"}')
+        write(binding, '{"UsrStatus": "Files/UsrParent/UsrOrder"}')
+        client_id = "client:UsrOrderPage:unknown-body"
+        sql_decision = ("sql:UsrStatus:reruns-on-install", "accept")
+        decide((client_id, "accept"), sql_decision)
+        text, code = plan(decisions=decisions, apply=True)
+        assert code == 1 and f"choice accept not offered for {client_id}" in text and asset.is_file(), text
+        for choice in ("upper", "lower", "skip"):
+            decide((client_id, choice), sql_decision)
+            text, code = plan(decisions=decisions)
+            assert code == 0 and f"decided {client_id}: {choice}" in text, text
+
+        decide((client_id, "skip"), sql_decision)
+        child_bytes = child_page.read_bytes()
+        write(child / "descriptor.json", json.dumps({"Descriptor": {"Name": "UsrChild", "Type": 1,
+                                                                     "DependsOn": [{"Name": "UsrParent"}]}}))
+        project = write(child / "Files/UsrChild.csproj", "<Project />")
+        targets = write(child / "Files/Directory.Build.targets", "<Project />")
+        write(parent / "Files/Directory.Build.targets", "<Project />")
+        text, code = plan(decisions=decisions, apply=True)
+        assert code == 0 and "skipped UsrOrderPage (decision)" in text and child_page.read_bytes() == child_bytes, text
+        assert "same    files   Files/Directory.Build.targets" in text and targets.is_file(), text
+        assert project.is_file() and not (parent / "Files/UsrChild.csproj").exists()
+        assert not asset.exists()
+
+        shutil.rmtree(parent_page)
+        decide(("sql:UsrStatus:reruns-on-install", "accept"))
+        expected = (parent / "Files/UsrOrder.txt").read_bytes()
+        text, code = plan(decisions=decisions, apply=True)
+        assert code == 1 and "unknown id sql:UsrStatus:reruns-on-install" in text, text
+        text, code = plan(apply=True)
+        assert code == 0, text
+        assert (parent / "Files/UsrOrder.txt").read_bytes() == expected
+        assert (parent / "SqlScripts/UsrStatus/UsrStatus.sql").is_file()
+        assert (parent / "Schemas/UsrOrderPage/UsrOrderPage.js").is_file()
+        assert sorted(p.name for p in child.iterdir()) == ["descriptor.json"]
+
+
+def test_merge_rules_collapses_three_layers_and_stops_on_conflicts():
+    import json
+    import tempfile
+    from creatio_schemas.describe.merge import layers_in_order, merge_plan, merge_schema
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.diff import SchemaDiff
+    from creatio_schemas.rules import RuleSchema
+
+    fixture = HERE / "fixtures" / "rule_merge"
+    schema = "UsrOrder_FormPageBusinessRule"
+    base_r1 = "5d2a1c3e-0000-4000-8000-000000000201"
+    base_r2 = "5d2a1c3e-0000-4000-8000-000000000202"
+    base_r3 = "5d2a1c3e-0000-4000-8000-000000000203"
+    case_r2 = "5d2a1c3e-0000-4000-8000-000000000210"
+
+    # Read-only merge-plan over the three-package fixture
+    plan_text, conflicts = merge_plan(fixture, limit=0)
+    plan_lines = plan_text.splitlines()
+    assert conflicts == 0, plan_text
+    assert plan_lines[0] == f"{schema} rules: 3 layers, target UsrRuleC", plan_lines
+    assert plan_lines[1:4] == [
+        "  layer UsrRuleA: +1 rule, ~2 base rules edited",
+        "  layer UsrRuleB: +1 rule, -1 removed",
+        "  layer UsrRuleC: +1 rule, ~2 base rules edited",
+    ], plan_lines
+    assert f"  rule {base_r1} enabled: UsrRuleC's state (enabled) wins over UsrRuleA (disabled)" in plan_lines, plan_lines
+    assert "  depends: unchanged" in plan_lines
+
+    base_schema = {
+        "AD4": {
+            "BRS1": [
+                {"UId": base_r1, "BR3": "BusinessRule_base1", "BR1": [], "BR2": []},
+                {"UId": base_r2, "BR3": "BusinessRule_base2", "BR1": [{"UId": case_r2, "BRC2": []}], "BR2": []},
+                {"UId": base_r3, "BR3": "BusinessRule_base3", "BR1": [], "BR2": []},
+            ]
+        }
+    }
+    expected_effective = base_schema
+    for layer in layers_in_order(fixture, schema):
+        expected_effective = SchemaDiff((layer.folder / "metadata.json").read_text(encoding="utf-8")).apply(expected_effective)
+
+    # Dry run and --apply upward into UsrRuleC (through CLI too)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        shutil.copytree(fixture, root)
+        before_files = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        out, code = merge_schema(root, schema)
+        assert code == 0 and out.endswith("3 layers -> 1 (dry run; --apply writes)"), out
+        assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before_files
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["merge", str(root), schema, "--apply"]) == 0
+        applied = buf.getvalue()
+        assert f"merged {schema} into UsrRuleC: 3 layers -> 1" in applied, applied
+        pk = root / "packages"
+        assert not (pk / "UsrRuleA" / "Schemas" / schema).exists()
+        assert not (pk / "UsrRuleB" / "Schemas" / schema).exists()
+        assert not (pk / "UsrRuleA" / "Resources" / f"{schema}.Addon").exists()
+        assert not (pk / "UsrRuleB" / "Resources" / f"{schema}.Addon").exists()
+
+        rs = RuleSchema(pk / "UsrRuleC", schema)
+        assert rs.diff() == "", rs.diff()  # byte-identical round-trip
+        assert rs.errors() == [], rs.errors()  # rules.py validate clean
+        assert [r["BR3"] for r in rs.rules] == ["BusinessRule_a000111", "BusinessRule_b000122", "BusinessRule_c000133"]
+        assert [rs.caption(r) for r in rs.rules] == ["Rule from A", "Rule from B", "Rule from C"]
+        merged_meta = (pk / "UsrRuleC" / "Schemas" / schema / "metadata.json").read_bytes()
+        assert not merged_meta.startswith(b"\xef\xbb\xbf") and not merged_meta.endswith(b"\n")
+        after_effective = SchemaDiff(merged_meta.decode("utf-8")).apply(base_schema)
+        assert after_effective["AD4"]["BRS1"] == expected_effective["AD4"]["BRS1"]
+
+    # Planted conflicts: removed+edited, same-line base edit, and duplicate own rule UId
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        shutil.copytree(fixture, root)
+        pk = root / "packages"
+        meta_b = pk / "UsrRuleB" / "Schemas" / schema / "metadata.json"
+        orig_b = meta_b.read_bytes()
+        # Plant removed in UsrRuleB while UsrRuleA and UsrRuleC edit base_r2
+        meta_b.write_bytes(orig_b + f'\r\n- MetaData.Schema.AD4.BRS1.["{base_r2}"]'.encode("utf-8"))
+        out, code = merge_schema(root, schema, apply=True)
+        assert code == 1 and f"conflict rule {base_r2} (removed in UsrRuleB, edited in UsrRuleA and UsrRuleC)" in out, out
+        assert (pk / "UsrRuleA" / "Schemas" / schema).is_dir()  # nothing written
+
+        # Plant same-line edit on base_r2 in UsrRuleA and UsrRuleC
+        meta_b.write_bytes(orig_b)
+        line_edit = f'= MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_r2}"].BRC1.BGC1 2'
+        for p in ("UsrRuleA", "UsrRuleC"):
+            mp = pk / p / "Schemas" / schema / "metadata.json"
+            mp.write_bytes(mp.read_bytes() + ("\r\n" + line_edit).encode("utf-8"))
+        out, code = merge_schema(root, schema, apply=True)
+        assert code == 1 and f'conflict rule {base_r2} line MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_r2}"].BRC1.BGC1: UsrRuleA and UsrRuleC' in out, out
+        assert (pk / "UsrRuleA" / "Schemas" / schema).is_dir()
+
+    # merge-package folds a rules add-on present in both child and parent without stopping
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        shutil.copytree(fixture, root)
+        pk = root / "packages"
+        text, code = merge_package(root, "UsrRuleB", "UsrRuleA")
+        assert code == 0 and f"layer   rules   {schema}" in text and "-> UsrRuleA   (2 layers: UsrRuleB, UsrRuleA)   merge" in text, text
+        text, code = merge_package(root, "UsrRuleB", "UsrRuleA", apply=True)
+        assert code == 0 and "UsrRuleB: empty" in text, text
+        assert sorted(p.name for p in (pk / "UsrRuleB").iterdir()) == ["descriptor.json"]
+        assert (pk / "UsrRuleC" / "Schemas" / schema).is_dir()  # upper layer untouched
+        rs_a = RuleSchema(pk / "UsrRuleA", schema)
+        assert rs_a.diff() == "" and rs_a.errors() == []
+        assert [r["BR3"] for r in rs_a.rules] == ["BusinessRule_a000111", "BusinessRule_b000122"]
+        assert any(base_r3 in e for e in rs_a.base_edits())
+        c_deps = json.loads((pk / "UsrRuleC" / "descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"]["DependsOn"]
+        assert [d["Name"] for d in c_deps] == ["UsrRuleA"]
+
+        # merge-package stops when the two rule layers conflict
+        meta_c = pk / "UsrRuleC" / "Schemas" / schema / "metadata.json"
+        meta_c.write_bytes(meta_c.read_bytes() + f'\r\n- MetaData.Schema.AD4.BRS1.["{base_r2}"]'.encode("utf-8"))
+        text, code = merge_package(root, "UsrRuleC", "UsrRuleA", apply=True)
+        assert code == 1 and f"stop    rules   {schema}" in text and f"[rules:{schema}:layer-merge]" in text, text
+
+
+def test_merge_order_stop_checked_at_element_level():
+    import base64
+    import hashlib
+    import json
+    import re
+    import shutil
+    import tempfile
+    from creatio_schemas.classicui.schema import ClassicSchema
+    from creatio_schemas.describe.merge import merge_plan, merge_schema
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.files import write_text
+    from creatio_schemas.page.fold import element_lines, fold
+    from creatio_schemas.page.schema import PageSchema
+    from creatio_schemas.resources import Resources
+
+    class ScriptedSiteEnv:
+        clio_name, url = "dev", ""
+
+        def __init__(self, order_pkgs, bodies, strings=None):
+            self.order_pkgs = order_pkgs  # [(pkg, ext), ...]
+            self.bodies = bodies  # {pkg: js text}
+            self.strings = strings or {}  # {pkg: [key, ...]}
+
+        def sql(self, text):
+            if text.startswith('select "Name"::text "package"'):
+                return [{"package": p, "level": str(i)} for i, (p, _) in enumerate(self.order_pkgs)]
+            if "tsp_GetSysSchemaParents" in text:
+                out = []
+                for i, (p, ext) in enumerate(self.order_pkgs):
+                    row = _row(p, "1" if not ext else "0", str(len(self.order_pkgs) - i), ext="true" if ext else "false")
+                    row["manager"] = "ClientUnitSchemaManager"
+                    row["hl"] = str(i)
+                    out.append(row)
+                return out
+            if "SysSchemaContent" in text and "generate_series" in text:
+                m = re.search(r'where s\."Id" = \'([^\']+)\'', text)
+                pkg = m.group(1).removeprefix("id-") if m else ""
+                raw = self.bodies.get(pkg, "").encode("utf-8")
+                if not raw:
+                    return []
+                return [{"i": "0", "b64": base64.b64encode(raw).decode("ascii"), "md5": hashlib.md5(raw).hexdigest()}]
+            if "SysSchemaContent" in text and 'order by p."Name"' in text:
+                return [{"id": f"id-{p}", "package": p, "manager": "ClientUnitSchemaManager", "modifiedOn": "",
+                         "size": str(len(self.bodies.get(p, "").encode("utf-8"))), "md5": ""}
+                        for p, _ in self.order_pkgs]
+            if '"SysLocalizableValue"' in text:
+                rows = []
+                for pkg, keys in self.strings.items():
+                    if f"'id-{pkg}'" in text:
+                        for k in keys:
+                            rows.append({"id": f"id-{pkg}", "key": f"LocalizableStrings.{k}.Value"})
+                return rows
+            if "information_schema" in text:
+                return []
+            return []
+
+    def classic_ops_of(text):
+        cs = ClassicSchema.from_text(text, "UsrPage")
+        return [{"operation": op["operation"], "name": op["name"], "parentName": op["parentName"],
+                 "propertyName": op["propertyName"], "index": op["index"],
+                 "values": {k: True for k in op["values"]}} for op in cs.diff_operations()]
+
+    lower_body = CLASSIC_BODY.format(
+        deps="", args="", attributes="", methods="",
+        diff='{"operation": "insert", "name": "Dear", "parentName": "UsrMainBlock", "values": {"bindTo": "Dear"}}',
+    )
+    upper_body = CLASSIC_BODY.format(
+        deps="", args="", attributes="",
+        methods='\n\t\t\tonUsrUpperClick: function() {\n\t\t\t\tthis.set("Dear", "UsrUpper");\n\t\t\t}',
+        diff='{"operation": "insert", "name": "UsrUpperButton", "parentName": "UsrMainBlock", "values": {"click": {"bindTo": "onUsrUpperClick"}}}',
+    )
+    stock_a_disjoint = CLASSIC_BODY.format(
+        deps="", args="", attributes="",
+        methods='\n\t\t\tonStockAClick: function() {\n\t\t\t\treturn true;\n\t\t\t}',
+        diff='{"operation": "insert", "name": "StockAField", "parentName": "StockABlock", "values": {"bindTo": "StockAField"}}',
+    )
+    stock_b_disjoint = CLASSIC_BODY.format(
+        deps="", args="", attributes="", methods="",
+        diff='{"operation": "insert", "name": "StockBField", "parentName": "StockBBlock", "values": {"bindTo": "StockBField"}}',
+    )
+    top_body = CLASSIC_BODY.format(
+        deps="", args="", attributes="", methods="",
+        diff='{"operation": "merge", "name": "UsrMainBlock", "values": {"visible": true}}',
+    )
+    site_order = [("CrtBase", False), ("UsrLower", True), ("CrtStockA", True), ("CrtStockB", True), ("UsrUpper", True), ("CrtTop", True)]
+
+    def make_classic_ws(root):
+        _layer_workspace(root, {"UsrLower": (["CrtBase"], {}), "UsrUpper": (["UsrLower"], {})})
+        pk = root / "packages"
+        _client_layer(pk / "UsrLower", "UsrPage", lower_body)
+        _client_layer(pk / "UsrUpper", "UsrPage", upper_body)
+        res = Resources.empty(pk / "UsrUpper" / "Resources" / "UsrPage.ClientUnit", ["en-US"])
+        res.set("LocalizableStrings.UsrUpperCaption.Value", "Upper", ["en-US"])
+        for path, (content, bom) in res.files().items():
+            write_text(path, content, bom)
+        return pk
+
+    # 1. Disjoint stock layers between UsrLower and UsrUpper (plus CrtTop above UsrUpper): note, merge goes through, folded body matches site order
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        pk = make_classic_ws(root)
+        env = ScriptedSiteEnv(site_order, {"CrtStockA": stock_a_disjoint, "CrtStockB": stock_b_disjoint, "CrtTop": top_body},
+                              {"CrtStockA": ["StockACaption"]})
+        plan_text, conflicts = merge_plan(root, ["UsrPage"], env=env, direction="down")
+        expected_note = "note    order   UsrPage: CrtStockA, CrtStockB fold between the target and the moved layers and touch nothing the moved layers touch - order-independent"
+        assert conflicts == 0 and expected_note in plan_text, plan_text
+
+        before_ops = (classic_ops_of(lower_body) + classic_ops_of(stock_a_disjoint) + classic_ops_of(stock_b_disjoint)
+                      + classic_ops_of(upper_body) + classic_ops_of(top_body))
+        before_methods = sorted(set(m["name"] for b in (lower_body, stock_a_disjoint, stock_b_disjoint, upper_body, top_body)
+                                    for m in ClassicSchema.from_text(b, "UsrPage").methods()))
+
+        text, code = merge_schema(root, "UsrPage", env=env, direction="down", apply=True)
+        assert code == 0 and expected_note in text and text.endswith("merged UsrPage into UsrLower: 2 layers -> 1"), text
+        merged_body = (pk / "UsrLower" / "Schemas" / "UsrPage" / "UsrPage.js").read_text(encoding="utf-8")
+        after_ops = (classic_ops_of(merged_body) + classic_ops_of(stock_a_disjoint)
+                     + classic_ops_of(stock_b_disjoint) + classic_ops_of(top_body))
+        after_methods = sorted(set(m["name"] for b in (merged_body, stock_a_disjoint, stock_b_disjoint, top_body)
+                                   for m in ClassicSchema.from_text(b, "UsrPage").methods()))
+        assert fold(after_ops) == fold(before_ops)
+        assert sorted(element_lines(fold(after_ops), "itemType", keys_only=True)) == sorted(element_lines(fold(before_ops), "itemType", keys_only=True))
+        assert after_methods == before_methods
+
+        # merge-package with disjoint stock layers prints the same note and applies cleanly
+        pkg_root = Path(tmp) / "pkg"
+        make_classic_ws(pkg_root)
+        text, code = merge_package(pkg_root, "UsrUpper", "UsrLower", env=env, apply=True)
+        assert code == 0 and expected_note in text and "UsrUpper: empty" in text, text
+
+    # 2. Colliding on an element name, a method name, a string key, a business rule, and an unparseable layer
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        pk = make_classic_ws(root)
+        snap = sorted(str(p) for p in root.rglob("*"))
+
+        # Element collision: CrtStockA inserts into UsrMainBlock (parentName of UsrUpperButton)
+        stock_a_elem = CLASSIC_BODY.format(
+            deps="", args="", attributes="", methods="",
+            diff='{"operation": "insert", "name": "StockAField", "parentName": "UsrMainBlock", "values": {"bindTo": "StockAField"}}',
+        )
+        env_elem = ScriptedSiteEnv(site_order, {"CrtStockA": stock_a_elem, "CrtStockB": stock_b_disjoint, "CrtTop": top_body})
+        plan_text, conflicts = merge_plan(root, ["UsrPage"], env=env_elem, direction="down")
+        elem_stop = "stop    order   UsrPage: CrtStockA touches UsrMainBlock the moved layer touches - the fold order would change the result"
+        assert conflicts == 1 and elem_stop in plan_text, plan_text
+        text, code = merge_schema(root, "UsrPage", env=env_elem, direction="down", apply=True)
+        assert code == 1 and elem_stop in text and text.endswith("- nothing written"), text
+        assert sorted(str(p) for p in root.rglob("*")) == snap
+
+        # merge-package prints the same stop with [order:UsrPage:CrtStockA], refuses accept, allows skip
+        text, code = merge_package(root, "UsrUpper", "UsrLower", env=env_elem, apply=True)
+        assert code == 1 and f"{elem_stop}  [order:UsrPage:CrtStockA]" in text and "layer-merge" not in text, text
+        decisions = Path(tmp) / "decisions.json"
+        decisions.write_text(json.dumps([{"id": "order:UsrPage:CrtStockA", "choice": "accept",
+                                          "by": "Supervisor", "on": "2026-12-05", "why": "Test"}]), encoding="utf-8")
+        text, code = merge_package(root, "UsrUpper", "UsrLower", env=env_elem, decisions=decisions, apply=True)
+        assert code == 1 and "choice accept not offered for order:UsrPage:CrtStockA" in text, text
+        assert sorted(str(p) for p in root.rglob("*")) == snap
+
+        skip_root = Path(tmp) / "skip"
+        make_classic_ws(skip_root)
+        decisions.write_text(json.dumps([{"id": "order:UsrPage:CrtStockA", "choice": "skip",
+                                          "by": "Supervisor", "on": "2026-12-05", "why": "Keep in child"}]), encoding="utf-8")
+        text, code = merge_package(skip_root, "UsrUpper", "UsrLower", env=env_elem, decisions=decisions, apply=True)
+        assert code == 0 and "decided order:UsrPage:CrtStockA: skip" in text and "skipped UsrPage (decision)" in text, text
+        assert (skip_root / "packages" / "UsrUpper" / "Schemas" / "UsrPage" / "UsrPage.js").is_file()
+
+        # Method collision: CrtStockB defines onUsrUpperClick
+        stock_b_method = CLASSIC_BODY.format(
+            deps="", args="", attributes="",
+            methods='\n\t\t\tonUsrUpperClick: function() {\n\t\t\t\tthis.callParent(arguments);\n\t\t\t}',
+            diff="",
+        )
+        env_method = ScriptedSiteEnv(site_order, {"CrtStockA": stock_a_disjoint, "CrtStockB": stock_b_method, "CrtTop": top_body})
+        method_stop = "stop    order   UsrPage: CrtStockB touches onUsrUpperClick the moved layer touches - the fold order would change the result"
+        text, code = merge_schema(root, "UsrPage", env=env_method, direction="down", apply=True)
+        assert code == 1 and method_stop in text, text
+        text, code = merge_package(root, "UsrUpper", "UsrLower", env=env_method)
+        assert code == 1 and f"{method_stop}  [order:UsrPage:CrtStockB]" in text, text
+
+        # String override + businessRules collision
+        stock_b_rule = """define("UsrPage", [], function() {
+\treturn {
+\t\tbusinessRules: /**SCHEMA_BUSINESS_RULES*/{"UsrUpperButton": {"r1": {"enabled": false}}}/**SCHEMA_BUSINESS_RULES*/,
+\t\tdiff: /**SCHEMA_DIFF*/[]/**SCHEMA_DIFF*/
+\t};
+});
+"""
+        env_str_rule = ScriptedSiteEnv(site_order, {"CrtStockA": stock_a_disjoint, "CrtStockB": stock_b_rule},
+                                       {"CrtStockA": ["UsrUpperCaption"]})
+        text, code = merge_schema(root, "UsrPage", env=env_str_rule, direction="down")
+        assert code == 1 and "stop    order   UsrPage: CrtStockA touches UsrUpperCaption" in text, text
+        assert "stop    order   UsrPage: CrtStockB touches UsrUpperButton" in text, text
+
+        # Unparseable site layer keeps the safe fallback stop (never claims order-independent)
+        env_bad = ScriptedSiteEnv(site_order, {"CrtStockA": 'define("UsrPage", [], function() { return Ext.apply({}, {}); });',
+                                               "CrtStockB": stock_b_disjoint})
+        text, code = merge_schema(root, "UsrPage", env=env_bad, direction="down")
+        assert code == 1 and "note    order" not in text and "a layer on the site only folds after the target: CrtStockA" in text, text
+
+    # 3. Freedom page: disjoint stock layers pass with note; viewModelConfigDiff / handler collision stops
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        _layer_workspace(root, {"UsrLower": (["CrtBase"], {}), "UsrUpper": (["UsrLower"], {})})
+        pk = root / "packages"
+        f_lower = FREEDOM_BODY.format(
+            deps="[]", args="",
+            view=json.dumps([{"operation": "insert", "name": "UsrLowField", "parentName": "Main", "values": {"type": "crt.Input"}}]),
+            vm="[]", handlers="", converters="",
+        )
+        f_upper = FREEDOM_BODY.format(
+            deps="[]", args="",
+            view=json.dumps([{"operation": "insert", "name": "UsrUpField", "parentName": "UsrUpBox", "values": {"type": "crt.Input"}}]),
+            vm=json.dumps([{"operation": "merge", "path": ["attributes"], "values": {"PDS_UsrUp": {"modelConfig": {"path": "PDS.UsrUp"}}}}]),
+            handlers='{ request: "usr.UpperRequest", handler: async (request, next) => next?.handle(request) }',
+            converters="",
+        )
+        f_stock_ok = FREEDOM_BODY.format(
+            deps="[]", args="",
+            view=json.dumps([{"operation": "insert", "name": "StockField", "parentName": "StockBox", "values": {"type": "crt.Input"}}]),
+            vm=json.dumps([{"operation": "merge", "path": ["attributes"], "values": {"PDS_Stock": {"modelConfig": {"path": "PDS.Stock"}}}}]),
+            handlers='{ request: "crt.StockRequest", handler: async (request, next) => next?.handle(request) }',
+            converters="",
+        )
+        f_stock_hit = FREEDOM_BODY.format(
+            deps="[]", args="",
+            view="[]",
+            vm=json.dumps([{"operation": "merge", "path": ["attributes", "PDS_UsrUp"], "values": {"value": "x"}}]),
+            handlers='{ request: "usr.UpperRequest", handler: async (request, next) => next?.handle(request) }',
+            converters="",
+        )
+        _client_layer(pk / "UsrLower", "UsrPage_FormPage", f_lower)
+        _client_layer(pk / "UsrUpper", "UsrPage_FormPage", f_upper)
+        f_order = [("CrtBase", False), ("UsrLower", True), ("CrtStockA", True), ("UsrUpper", True)]
+
+        env_hit = ScriptedSiteEnv(f_order, {"CrtStockA": f_stock_hit})
+        text, code = merge_schema(root, "UsrPage_FormPage", env=env_hit, direction="down")
+        assert code == 1 and "stop    order   UsrPage_FormPage: CrtStockA touches PDS_UsrUp, usr.UpperRequest the moved layer touches - the fold order would change the result" in text, text
+
+        env_ok = ScriptedSiteEnv(f_order, {"CrtStockA": f_stock_ok})
+        text, code = merge_schema(root, "UsrPage_FormPage", env=env_ok, direction="down", apply=True)
+        assert code == 0 and "note    order   UsrPage_FormPage: CrtStockA fold between the target and the moved layers and touch nothing the moved layers touch - order-independent" in text, text
+        merged = PageSchema(pk / "UsrLower", "UsrPage_FormPage")
+        assert sorted(op["name"] for op in merged.view_config_diff) == ["UsrLowField", "UsrUpField"]
+
+
+def test_merged_diff_keeps_scalar_lines_once_and_all_array_inserts():
+    import json
+    import tempfile
+    from creatio_schemas.describe.merge import layers_in_order, merge_schema, merged_diff
+    from creatio_schemas.workspace import parse_diff
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "ws"
+        _layer_workspace(root, {"UsrLower": (["CrtBase"], {}), "UsrUpper": (["UsrLower"], {})})
+        pk = root / "packages"
+        body_a = FREEDOM_BODY.format(
+            deps="[]", args="",
+            view=json.dumps([{"operation": "insert", "name": "UsrLowField", "parentName": "Main", "values": {"type": "crt.Input"}}]),
+            vm="[]", handlers="", converters="",
+        )
+        body_b = FREEDOM_BODY.format(
+            deps="[]", args="",
+            view=json.dumps([{"operation": "insert", "name": "UsrUpField", "parentName": "Main", "values": {"type": "crt.Input"}}]),
+            vm="[]", handlers="", converters="",
+        )
+        _client_layer(pk / "UsrLower", "UsrPage_FormPage", body_a)
+        _client_layer(pk / "UsrUpper", "UsrPage_FormPage", body_b)
+        uid_a = json.loads((pk / "UsrLower" / "Schemas" / "UsrPage_FormPage" / "descriptor.json").read_text(encoding="utf-8"))["Descriptor"]["UId"]
+        uid_b = json.loads((pk / "UsrUpper" / "Schemas" / "UsrPage_FormPage" / "descriptor.json").read_text(encoding="utf-8"))["Descriptor"]["UId"]
+        b2_a = json.dumps({"UId": "5d2a1c3e-0000-4000-8000-000000000011", "A2": "UsrLowStr", "A3": uid_a, "A4": uid_a, "A5": "pkg-UsrLower"}, indent=2).replace("\n", "\r\n")
+        b2_b = json.dumps({"UId": "5d2a1c3e-0000-4000-8000-000000000012", "A2": "UsrUpStr", "A3": uid_b, "A4": uid_b, "A5": "pkg-UsrUpper"}, indent=2).replace("\n", "\r\n")
+        (pk / "UsrLower" / "Schemas" / "UsrPage_FormPage" / "metadata.json").write_bytes((
+            f'= MetaData.Schema.UId "{uid_a}"\r\n'
+            f'= MetaData.Schema.B6 "pkg-UsrLower"\r\n'
+            '+ MetaData.Schema.B7 true\r\n'
+            '= MetaData.Schema.HD1 "5d2a1c3e-0000-4000-8000-000000000001"\r\n'
+            '+ MetaData.Schema.HD15 1\r\n'
+            f'+ MetaData.Schema.B2 {b2_a}\r\n'
+            '+ MetaData.Schema.D4.["5d2a1c3e-0000-4000-8000-000000000021"] "a"\r\n'
+            '- MetaData.Schema.HD12\r\n'
+        ).encode("utf-8"))
+        (pk / "UsrUpper" / "Schemas" / "UsrPage_FormPage" / "metadata.json").write_bytes((
+            f'= MetaData.Schema.UId "{uid_b}"\r\n'
+            f'= MetaData.Schema.B6 "pkg-UsrUpper"\r\n'
+            f'+ MetaData.Schema.B2 {b2_b}\r\n'
+            '+ MetaData.Schema.B7 true\r\n'
+            '= MetaData.Schema.HD1 "5d2a1c3e-0000-4000-8000-000000000002"\r\n'
+            '- MetaData.Schema.HD15\r\n'
+            '+ MetaData.Schema.HD15 2\r\n'
+            '+ MetaData.Schema.D4.["5d2a1c3e-0000-4000-8000-000000000022"] "b"\r\n'
+            '- MetaData.Schema.HD12\r\n'
+        ).encode("utf-8"))
+
+        layers = [x for x in layers_in_order(root, "UsrPage_FormPage") if x.replacing]
+        merged = merged_diff(layers, layers[0], "pkg-UsrLower", drops=None)
+        ops = parse_diff(merged)
+        assert [(op, v) for op, p, v in ops if p == "MetaData.Schema.B7"] == [("+", "true")], ops
+        assert [(op, v) for op, p, v in ops if p == "MetaData.Schema.HD1"] == [("=", '"5d2a1c3e-0000-4000-8000-000000000002"')], ops
+        # first occurrence position kept: B7 and HD1 remain before B2 inserts
+        paths = [p for _, p, _ in ops]
+        assert paths.index("MetaData.Schema.B7") < paths.index("MetaData.Schema.HD1") < paths.index("MetaData.Schema.B2"), paths
+        # array inserts (both object-valued `+ path {...}` and bracketed `+ path.[...]`) stay
+        assert [json.loads(v)["A2"] for op, p, v in ops if op == "+" and p == "MetaData.Schema.B2"] == ["UsrLowStr", "UsrUpStr"], ops
+        assert [v for op, p, v in ops if p.startswith("MetaData.Schema.D4.[")] == ['"a"', '"b"'], ops
+        # `-` lines stay and reset a scalar so a later set remains after the `-`
+        assert [(op, v) for op, p, v in ops if p == "MetaData.Schema.HD15"] == [("+", "1"), ("-", ""), ("+", "2")], ops
+        assert [op for op, p, _ in ops if p == "MetaData.Schema.HD12"] == ["-", "-"], ops
+
+        text, code = merge_schema(root, "UsrPage_FormPage", direction="down", apply=True)
+        assert code == 0, text
+        written = (pk / "UsrLower" / "Schemas" / "UsrPage_FormPage" / "metadata.json").read_text(encoding="utf-8")
+        written_ops = parse_diff(written)
+        assert [v for op, p, v in written_ops if p == "MetaData.Schema.B7"] == ["true"], written
+        assert [v for op, p, v in written_ops if p == "MetaData.Schema.HD1"] == ['"5d2a1c3e-0000-4000-8000-000000000002"'], written
+        assert '"UsrLowStr"' in written and '"UsrUpStr"' in written, written
+
+
+def test_merge_package_folds_a_replacement_into_the_parent_definition():
+    import json
+    import shutil
+    import tempfile
+    from creatio_schemas.classicui.schema import ClassicSchema
+    from creatio_schemas.describe.package_merge import merge_package
+    from creatio_schemas.entity.schema import EntitySchema
+    from creatio_schemas.files import read_text
+    from creatio_schemas.page.schema import PageSchema
+    from creatio_schemas.workspace import parse_diff
+
+    with tempfile.TemporaryDirectory() as folder:
+        fixture = Path(__file__).parent / "fixtures" / "definition_merge"
+        decisions = Path(folder) / "decisions.json"
+        method = "method:UsrOrderPage:onProbeAction"
+        element = "element:UsrOrder_FormPage:SideAreaProfileContainer"
+        unsupported = "object:UsrOrder:layer-merge"
+
+        def choose(**choices):
+            decisions.write_text(json.dumps([{"id": key, "choice": choice, "by": "Supervisor",
+                                               "on": "2026-12-05", "why": "Test"}
+                                              for key, choice in choices.items()]), encoding="utf-8")
+
+        def merge(root, apply=False):
+            return merge_package(root, "UsrChild", "UsrParent", apply=apply,
+                                 decisions=decisions if decisions.exists() else None)
+
+        def contents(root):
+            return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+        for method_choice, element_choice in (("upper", "lower"), ("lower", "upper")):
+            root = Path(folder) / method_choice
+            shutil.copytree(fixture, root)
+            decisions.unlink(missing_ok=True)
+            before = contents(root)
+            text, code = merge(root)
+            assert code == 1 and f"[{method}]" in text and f"[{element}]" in text, text
+            assert sum(line.startswith("layer ") for line in text.splitlines()) == 1, text
+            assert merge(root, apply=True) == (text, code) and contents(root) == before
+            choose(**{method: "accept", element: "accept"})
+            text, code = merge(root, apply=True)
+            assert code == 1 and all(f"choice accept not offered for {key}" in text for key in (method, element)), text
+            assert contents(root) == before
+
+            choose(**{method: method_choice, element: element_choice})
+            text, code = merge(root)
+            assert code == 0 and sum(line.startswith("layer ") for line in text.splitlines()) == 3, text
+            assert contents(root) == before
+            text, code = merge(root, apply=True)
+            assert code == 0, text
+            parent = root / "packages" / "UsrParent"
+            obj = EntitySchema(parent, "UsrOrder")
+            assert not obj.replacing and [col["A2"] for col in obj.own_columns()] == ["UsrName", "UsrStatus"]
+            assert obj.own_columns()[1]["A3"] == obj.uid
+            for name, link in (("UsrOrder", "D8"), ("UsrOrderPage", "HD1"), ("UsrOrder_FormPage", "HD1")):
+                path = Path("packages/UsrParent/Schemas") / name / "metadata.json"
+                old = {key: value for _, key, value in parse_diff(before[path].decode("utf-8-sig"))}
+                new = {key: value for _, key, value in parse_diff(read_text(root / path)[0])}
+                for field in ("UId", "A5", "B6", "B7", link):
+                    key = f"MetaData.Schema.{field}"
+                    assert new[key] == old[key], (name, key, new)
+                if name == "UsrOrder":
+                    assert new["MetaData.Schema.D5"] == "true", new
+            classic = ClassicSchema(parent, "UsrOrderPage")
+            method_owner = "UsrChild" if method_choice == "upper" else "UsrParent"
+            assert f'return "{method_owner}"' in classic.method("onProbeAction")
+            page = PageSchema(parent, "UsrOrder_FormPage")
+            assert [op["values"]["visible"] for op in page.view_config_diff] == [element_choice == "lower"]
+            assert [path.name for path in (root / "packages" / "UsrChild").iterdir()] == ["descriptor.json"]
+
+        root = Path(folder) / "skip"
+        shutil.copytree(fixture, root)
+        parent_meta = root / "packages/UsrParent/Schemas/UsrOrder/metadata.json"
+        parent_meta.write_bytes(b'{"MetaData":{"Schema":{"D2":[]}}}')
+        before = contents(root)
+        choose(**{method: "skip", element: "skip", unsupported: "accept"})
+        text, code = merge(root, apply=True)
+        assert code == 1 and f"[{unsupported}]" in text and f"choice accept not offered for {unsupported}" in text, text
+        assert not any(line.startswith("layer ") for line in text.splitlines()) and contents(root) == before
+        choose(**{method: "skip", element: "skip", unsupported: "skip"})
+        text, code = merge(root, apply=True)
+        assert code == 0 and text.count("(decision)") == 3 and contents(root) == before, text
+
+        classic_body = root / "packages/UsrChild/Schemas/UsrOrderPage/UsrOrderPage.js"
+        classic_body.write_bytes(b'define("UsrOrderPage", [], function() { return {}; });')
+        before = contents(root)
+        classic_stop = "classic:UsrOrderPage:layer-merge"
+        choose(**{element: "skip", unsupported: "skip"})
+        text, code = merge(root, apply=True)
+        assert code == 1 and f"[{classic_stop}]" in text and contents(root) == before, text
+        choose(**{classic_stop: "skip", element: "skip", unsupported: "skip"})
+        text, code = merge(root, apply=True)
+        assert code == 0 and text.count("(decision)") == 3 and contents(root) == before, text
+
+
+def test_merge_package_recognizes_package_named_scaffold_files():
+    import re
+    import tempfile
+    from creatio_schemas.describe.package_merge import merge_package
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        _layer_workspace(root, {"UsrBase": ([], {}), "UsrChild": (["UsrBase"], {})})
+        for package in ("UsrBase", "UsrChild"):
+            files = root / "packages" / package / "Files"
+            files.mkdir()
+            (files / "Directory.Build.targets").write_bytes(f"<Project>{package}</Project>".encode())
+        text, code = merge_package(root, "UsrChild", "UsrBase")
+        assert code == 0 and re.search(r"^same\s+files\s+Files/Directory.Build.targets", text, re.M), text
+        (files / "Directory.Build.targets").write_bytes(b"<Project>UsrChildOther</Project>")
+        text, code = merge_package(root, "UsrChild", "UsrBase")
+        assert code == 1 and "path-clash" in text, text
+
+
+def test_merge_run_push_suppresses_drift_and_forwards_flags():
+    import tempfile
+    from unittest.mock import Mock, patch
+    from creatio_schemas.describe.merge_run import Engines, merge_run
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        _layer_workspace(root, {"UsrBase": ([], {}), "UsrChild": (["UsrBase"], {})})
+        engines = Engines(root, "dev")
+        engines.merge_package = Mock(return_value=("stop: plan", 1))
+        merge_run(root, "UsrChild", "UsrBase", root / "evidence", "dev", engines=engines,
+                  push_flags='--skip-stale-bin --allow-removed "UsrOrder,UsrInvoice"')
+        result = Mock(returncode=0, stdout="", stderr="")
+        with patch("creatio_schemas.describe.merge_run.subprocess.run", return_value=result) as run:
+            assert engines.push("UsrBase")[0] == 0
+        assert run.call_args.args[0][-4:] == ["--skip-drift", "--skip-stale-bin", "--allow-removed", "UsrOrder,UsrInvoice"]
+
+
+def test_merge_run_stops_before_cases_when_the_tests_root_points_at_another_host():
+    import tempfile
+    from unittest.mock import Mock
+    from creatio_schemas.describe.merge_run import Engines, merge_run
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        config = root / "Configuration" / "creatio.env.config.json"
+        config.parent.mkdir()
+        config.write_text('{"BaseUrl": "https://example.invalid"}', encoding="utf-8")
+        engines = Engines(root, "dev", root)
+        engines._env = Mock(url="https://dev.example.com")
+        engines.merge_package = Mock(return_value=("", 0))
+        engines.cases = Mock()
+        engines.run_tests = Mock()
+        text, code = merge_run(root, "UsrChild", "UsrBase", root / "evidence", "dev", engines=engines)
+        assert code == 1 and text.endswith("stop: tests root points at example.invalid, not at the site"), text
+        engines.cases.assert_not_called()
+        engines.run_tests.assert_not_called()
 
 
 if __name__ == "__main__":

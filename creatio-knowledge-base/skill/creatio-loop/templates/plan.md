@@ -12,13 +12,13 @@ share it. The read-only rule is a page business rule on `UsrShipment_FormPage`. 
 
 ## Artifacts
 
-| Kind | Name | Change | How | Rights |
-|---|---|---|---|---|
-| object | `UsrShipment` | new column `UsrLabel` (Text 250) | `objects/objects.py column add` | inherits `UsrShipment` (existing object) |
-| C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `recipe("get", "HowToUseEntityEventListener")`, `push/push.py` compile |
-| unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | `code_style("get", "architecture")` 3.8 |
-| process | `UsrShipmentLabel_Process` | new | `process/proc.py` (`script set`, parameters) |
-| page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | by hand: no toolkit writes Freedom UI business rules yet (`report_gap missing` when the step runs) |
+| Kind | Name | Change | Package (level) | How | Rights |
+|---|---|---|---|---|---|
+| object | `UsrShipment` | new column `UsrLabel` (Text 250) | `UsrObjects` (1) | `objects/objects.py column add` | inherits `UsrShipment` (existing object) |
+| C# | `Files/cs/ShipmentLabel.cs`, `Files/cs/UsrShipmentEventListener.cs` | new | `UsrSourceCode` (3) | `recipe("get", "HowToUseEntityEventListener")`, `push/push.py` compile |
+| unit tests | `tests/UsrPkg/ShipmentLabelTests.cs` | new | - | `code_style("get", "architecture")` 3.8 |
+| process | `UsrShipmentLabel_SubProcess` | new | `UsrSourceCode` (3): it has a script task | `process/proc.py` (`script set`, parameters) |
+| page | `UsrShipment_FormPage` | rule: `UsrLabel` read-only when status is Shipped | `UsrNoCode` (4) | by hand: no toolkit writes Freedom UI business rules yet (`report_gap missing` when the step runs) |
 
 `Rights` is filled for every new object: `inherits <Parent>` or `operations: <role>: read, add, edit, delete` (what the dev binds as
 `SysEntitySchemaOperationRight` data or the designer's default); each new object gets a `rights` row in the AC table.

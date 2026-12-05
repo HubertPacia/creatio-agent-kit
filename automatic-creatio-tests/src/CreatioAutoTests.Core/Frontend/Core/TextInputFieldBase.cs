@@ -48,6 +48,7 @@ public abstract class TextInputFieldBase : FieldElementBase
         if (visible)
         {
             await input.FillAsync(text).ConfigureAwait(false);
+            await CommitAsync(input).ConfigureAwait(false);
             return;
         }
 

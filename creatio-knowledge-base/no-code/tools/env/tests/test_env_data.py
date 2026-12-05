@@ -232,6 +232,94 @@ def test_data_cli():
         assert needle in out.getvalue(), out.getvalue()
 
 
+
+class LiveRecordEnv:
+    """Script OData row reads and the entity's OData metadata."""
+
+    def __init__(self, empty=False):
+        self.calls, self.empty = [], empty
+
+    def odata(self, entity, select=None, **query):
+        self.calls.append((entity, select, query))
+        if entity == "UsrOrderStatus":
+            return [{"Id": DONE if query.get("filter") == f"Id ne {DRAFT}" else DRAFT, "Name": "UsrTest_Status"}]
+        assert entity == "UsrOrder"
+        return [] if self.empty else [{"Id": ORDER1, "CreatedById": PERSON, "UsrName": "UsrTest_Source",
+                                      "UsrNotes": "UsrTest_Source", "UsrAmount": 4.25, "UsrDone": True,
+                                      "UsrDue": "2026-11-20", "UsrAt": "2026-11-20T11:00:00Z",
+                                      "UsrStatusId": DRAFT, "UsrComputed": 8, "UsrReadOnly": 9}]
+
+    def fetch(self, path, accept="*/*"):
+        from creatio_schemas.environment import Response
+
+        assert path == "odata/$metadata" and accept == "application/xml"  # a JSON accept gets 500 from a .NET Framework site
+        return Response(200, """<Schema xmlns="http://docs.oasis-open.org/odata/ns/edm">
+          <EntityType Name="UsrOrder" BaseType="Usr.BaseEntity">
+            <Property Name="UsrName" Type="Edm.String"/>
+            <Property Name="UsrNotes" Type="Edm.String"/>
+            <Property Name="UsrAmount" Type="Edm.Decimal"/>
+            <Property Name="UsrDone" Type="Edm.Boolean"/>
+            <Property Name="UsrDue" Type="Edm.Date"/>
+            <Property Name="UsrAt" Type="Edm.DateTimeOffset"/>
+            <Property Name="UsrStatusId" Type="Edm.Guid"/>
+            <Property Name="UsrComputed" Type="Edm.Int32"><Annotation Term="Core.Computed"/></Property>
+            <Property Name="UsrReadOnly" Type="Edm.Int32"><Annotation Term="Core.Immutable" Bool="true"/></Property>
+            <NavigationProperty Name="UsrStatus" Type="Usr.UsrOrderStatus">
+              <ReferentialConstraint Property="UsrStatusId" ReferencedProperty="Id"/>
+            </NavigationProperty>
+          </EntityType>
+          <EntityType Name="BaseEntity">
+            <Property Name="Id" Type="Edm.Guid"/>
+            <Property Name="CreatedById" Type="Edm.Guid"/>
+          </EntityType>
+        </Schema>""")
+
+
+def test_fixture_from_record_masks_values_and_can_select_an_id():
+    from env.live_record import record_fixture
+
+    env = LiveRecordEnv()
+    text = record_fixture(env, "UsrOrder")
+    assert env.calls[0] == ("UsrOrder", None, {"top": 1, "filter": None, "orderby": "CreatedOn desc"})
+    assert "# UsrStatus: UsrTest_Status" in text and "# skipped UsrComputed: computed" in text
+    assert "# skipped UsrReadOnly: read-only" in text
+    today = date.today().isoformat()
+    assert text.splitlines()[-1] == (
+        f"insert UsrOrder as A set UsrStatus={DRAFT};UsrName=UsrTest_UsrOrder;UsrNotes=UsrTest_UsrNotes;"
+        f"UsrAmount=4.25;UsrDone=true;UsrDue={today};UsrAt={today}T11:00:00Z")
+    assert record_fixture(env, "UsrOrder", "R", ORDER1).splitlines()[-1].startswith("insert UsrOrder as R set ")
+    assert env.calls[2] == ("UsrOrder", None, {"top": 1, "filter": f"Id eq {ORDER1}", "orderby": None})
+
+
+def test_fixture_from_record_cli_exits_two_when_no_record_exists():
+    spec = importlib.util.spec_from_file_location("data_cli", HERE.parent / "data.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    args = ["fixture", "-e", "dev", "UsrOrder", "--from-record"]
+    cli.open_environment = lambda *a, **kw: LiveRecordEnv(empty=True)
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert cli.main(args) == 2
+    assert err.getvalue() == "error: no record of UsrOrder on the site: fixture without --from-record\n"
+    cli.open_environment = lambda *a, **kw: LiveRecordEnv()
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        assert cli.main([*args, "--id", ORDER1]) == 0
+    assert "insert UsrOrder as A set " in out.getvalue()
+
+
+def test_fixture_from_record_reports_metadata_errors():
+    from creatio_schemas.environment import Response
+    from env.live_record import record_fixture
+
+    env = LiveRecordEnv()
+    for response, kind, message in (
+        (Response(403, ""), RuntimeError, "OData metadata: 403"),
+        (Response(200, "UsrTest_Metadata"), ValueError, "invalid OData metadata"),
+        (Response(200, "<Schema />"), ValueError, "no OData metadata for UsrOrder"),
+    ):
+        env.fetch = lambda path, accept="*/*": response
+        raises(lambda: record_fixture(env, "UsrOrder"), kind, message)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

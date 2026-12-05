@@ -16,13 +16,14 @@ Push a package to an environment: clear IsChanged, push-pkg, check compilation, 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas import Clio  # noqa: E402
 from creatio_schemas.cli import resolve_package  # noqa: E402
-from creatio_schemas.push import details_path, fill_dependencies, push, resolve_task  # noqa: E402
+from creatio_schemas.push import _touch_dates, details_path, fill_dependencies, push, resolve_task  # noqa: E402
 from creatio_schemas.transport import open_transport  # noqa: E402
 
 
@@ -154,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--baseline", type=Path, help="file of accepted compilation error lines")
     p.add_argument("--skip-drift", action="store_true", help="skip the environment drift check")
     p.add_argument("--skip-foreign-files", action="store_true", help="skip the task ownership check")
+    p.add_argument("--bump-date", action="append", metavar="SCHEMA", default=[],
+                   help="advance a schema descriptor date before pushing (repeat for each schema)")
     p.add_argument("--skip-sql-dates", action="store_true", help="do not stamp changed SQL descriptors")
     p.add_argument("--skip-compile-package", action="store_true", help="skip the assembly package build")
     p.add_argument("--skip-stale-bin", action="store_true",
@@ -171,6 +174,13 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         package, task = resolve_package(args.package, args.project), resolve_task(args.task, args.tasks, args.project)
+        if args.bump_date:
+            if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in args.bump_date):
+                raise ValueError("--bump-date requires schema names")
+            if not args.dry_run:
+                descriptors = {name: package / "Schemas" / name / "descriptor.json" for name in args.bump_date}
+                _touch_dates(descriptors, "Descriptor", "schema")
+            print(f"bump-date{' (dry run)' if args.dry_run else ''}: {', '.join(args.bump_date)}")
         # the whole log (a cut clio failure in full) goes to a file; the screen keeps the summary and `details: <file>`
         details = {} if args.dry_run else {"details": details_path(package, task)}
         return push(package, args.env, Clio(args.env), args.probe, args.dry_run, **details,

@@ -1043,13 +1043,15 @@ class PageSchema(Schema):
 
 
 def compare_page_files(expected: dict, actual: dict) -> list[str]:
-    """What differs between two page files: elements only in one, and type, label or column differences of the shared ones."""
+    """What differs between two page files: elements only in one, and type, label, parent, column, tab or panel differences of the shared ones."""
     a = {e["code"]: e for e in actual.get("elements", [])}
     b = {e["code"]: e for e in expected.get("elements", [])}
     lines = [f"only in the schema: {code} ({a[code]['type']})" for code in sorted(set(a) - set(b))]
     lines += [f"only in the file: {code} ({b[code]['type']})" for code in sorted(set(b) - set(a))]
+    both_parents = any("parent" in e for e in a.values()) and any("parent" in e for e in b.values())
+    keys = ("type", "label", "parent", "columns", "tabs", "panels") if both_parents else ("type", "label", "columns", "tabs", "panels")
     for code in sorted(set(a) & set(b)):
-        for key in ("type", "label", "columns", "tabs"):
+        for key in keys:
             if a[code].get(key) != b[code].get(key) and (key in a[code] or key in b[code]):
                 lines.append(f"{key} of {code}: schema {a[code].get(key)!r}, file {b[code].get(key)!r}")
     return lines

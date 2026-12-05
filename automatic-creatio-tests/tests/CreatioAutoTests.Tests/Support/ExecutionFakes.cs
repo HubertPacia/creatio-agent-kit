@@ -63,7 +63,8 @@ public sealed class FakeExecutionSession : IExecutionSession
         TabCalls.Add("switch " + numberOrName);
         return Task.CompletedTask;
     }
-    public IPage RequirePage() => throw new InvalidOperationException("No browser is available in unit tests.");
+    public IPage? Page { get; init; }
+    public IPage RequirePage() => Page ?? throw new InvalidOperationException("No browser is available in unit tests.");
     public IUiElement Materialize(ResolvedTarget target)
     {
         MaterializedCount++;

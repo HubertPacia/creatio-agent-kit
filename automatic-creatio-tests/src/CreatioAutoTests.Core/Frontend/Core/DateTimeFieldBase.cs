@@ -68,6 +68,7 @@ public abstract class DateTimeFieldBase : FieldElementBase
 
         var formatted = Normalize(parsed).ToString(UiFormat, CultureInfo.InvariantCulture);
         await ValueLocator.FillAsync(formatted).ConfigureAwait(false);
+        await CommitAsync(ValueLocator).ConfigureAwait(false);
     }
 
     /// <summary>Reads the rendered value, preferring the exact UI patterns over a loose parse.</summary>

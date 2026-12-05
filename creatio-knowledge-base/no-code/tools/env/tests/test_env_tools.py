@@ -752,6 +752,62 @@ def test_direct_restart_selects_service_and_reauthenticates_while_waiting():
         assert [r["path"] for r in opener.requests].count(path) == 1
 
 
+def test_apply_dependencies_reconciles_and_reads_back_site_rows():
+    from types import SimpleNamespace
+
+    with tempfile.TemporaryDirectory() as tmp:
+        descriptor = Path(tmp) / "descriptor.json"
+        descriptor.write_text(json.dumps({"Descriptor": {"Name": "UsrPkg", "DependsOn": [{"Name": "UsrParent"}]}}),
+                              encoding="utf-8")
+        calls = []
+        site = load("site")
+        rows = iter([[{"Name": "UsrChild"}], [{"Name": "UsrParent"}], [{"Name": "UsrParent"}], []])
+        env = SimpleNamespace(clio_name="dev", sql=lambda query: next(rows))
+        ok, output = site.apply_dependencies(env, "UsrPkg", descriptor, calls.append)
+        assert ok and json.loads(output) == {"package": "UsrPkg", "before": ["UsrChild"], "after": ["UsrParent"]}
+        assert calls == [
+            ["add-package-dependency", "--package-name", "UsrPkg", "--dependencies", "UsrParent", "-e", "dev"],
+            ["remove-package-dependency", "--package-name", "UsrPkg", "--dependencies", "UsrChild", "-e", "dev"],
+        ]
+        assert site.apply_dependencies(env, "UsrPkg", descriptor, calls.append)[0] and len(calls) == 2
+        for name in ("UsrPkg", "UsrChild"):
+            try:
+                site.apply_dependencies(env, name, descriptor, calls.append)
+            except ValueError as exc:
+                assert "absent" in str(exc) if name == "UsrPkg" else "does not belong" in str(exc)
+            else:
+                raise AssertionError("invalid dependency request was accepted")
+
+
+def test_apply_dependencies_uses_sql_only_for_the_archive_refusal():
+    from unittest.mock import Mock
+
+    with tempfile.TemporaryDirectory() as folder:
+        descriptor = Path(folder) / "descriptor.json"
+        descriptor.write_text('{"Descriptor": {"Name": "UsrPkg", "DependsOn": [{"Name": "UsrParent"}]}}',
+                              encoding="utf-8")
+        site = load("site")
+        for before, operation in (([], "insert into"), (["UsrParent", "UsrChild"], "delete from")):
+            env = Mock(clio_name="dev")
+            env.sql.side_effect = [[{"Name": name} for name in before] or [{"Name": None}], [{"Name": "UsrParent"}]]
+            refusal = "Unable to change package created by third-party publisher or installed from the file archive"
+            run = Mock(side_effect=RuntimeError(refusal)) if before else Mock(return_value=refusal)
+            ok, output = site.apply_dependencies(env, "UsrPkg", descriptor, run)
+            assert ok and "sql fallback" in output, output
+            env.sql_exec.assert_called_once()
+            assert env.sql_exec.call_args.args[0].startswith(operation + ' "SysPackageDependency"')
+        env.sql.side_effect = None
+        env.sql.return_value = [{"Name": None}]
+        env.sql_exec.reset_mock()
+        try:
+            site.apply_dependencies(env, "UsrPkg", descriptor, Mock(side_effect=RuntimeError("other refusal")))
+        except RuntimeError as exc:
+            assert str(exc) == "other refusal"
+        else:
+            raise AssertionError("unexpected SQL fallback")
+        env.sql_exec.assert_not_called()
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

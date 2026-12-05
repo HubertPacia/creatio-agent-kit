@@ -75,7 +75,8 @@ def _cli(args: list[str], timeout: int = RUN_TIMEOUT) -> str:
         env["PYTHONIOENCODING"] = "utf-8"
         run = subprocess.run(_exe() + args + ["--no-color"], cwd=ROOT, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace", env=env)
     except subprocess.TimeoutExpired:
-        return f"timed out after {timeout} s: creatio-tests {' '.join(args)}"
+        return (f"timed out after {timeout} s: creatio-tests {' '.join(args)}\n"
+                "The site answered too slowly (or not at all); check that it is up, then retry - narrow the search with text or --entity.")
     out = (run.stdout or "") + (("\n" + run.stderr) if run.stderr.strip() else "")
     return note + out.strip() + f"\n\nexit code {run.returncode}"
 
@@ -235,9 +236,10 @@ def analyse(page_path: str, name: str, include_hidden: bool = False, dry_run: bo
 
 
 @mcp.tool()
-def schemas(text: str = "", list_pages: bool = False) -> str:
-    """Finds the Freedom UI page schemas of the instance whose name contains text, with the address that opens each."""
-    return _cli(["schemas"] + ([text] if text else []) + (["--list-pages"] if list_pages else []), timeout=120)
+def schemas(text: str = "", list_pages: bool = False, entity: str = "", classic: bool = False) -> str:
+    """Finds the page schemas of the instance whose name contains text, with the address that opens each; entity=<Object> lists the ones bound to that object (classic=True: its Classic section, cards and details)."""
+    return _cli(["schemas"] + ([text] if text else []) + (["--list-pages"] if list_pages else [])
+                + (["--entity", entity] if entity else []) + (["--classic"] if classic else []), timeout=120)
 
 
 @mcp.tool()

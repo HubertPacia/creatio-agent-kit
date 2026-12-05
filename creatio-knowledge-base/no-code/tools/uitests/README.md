@@ -14,7 +14,7 @@ page is enough to write, validate and run both; the full language is the framewo
 
 <!-- commands:start -->
 ```
-python uitests.py cases-from-package <package> (--out <tests folder> | --project <project.json>) [--env <env>] [--user Supervisor] [--report]
+python uitests.py cases-from-package <package> (--out <tests folder> | --project <project.json>) [--env <env>] [--user Supervisor] [--from-site] [--report]
 ```
 
 | command | what it does |
@@ -34,6 +34,7 @@ $t = "src/CreatioAutoTests.Cli/bin/Debug/net8.0/creatio-tests.exe"   # or: dotne
 & $t --validate-only --filter 012                              # parse and check, no browser, no instance
 & $t --filter 012                                              # run against the instance; the report goes to Reports/
 & $t schemas Shipment                                          # find a page's schema name and the address that opens it
+& $t schemas --entity UsrShipment --classic                    # an object's Classic section, cards and details (without --classic: its form and list pages)
 & $t analyse "/0/Shell/#Card/UsrShipment_FormPage/edit/<id>" --name UsrShipmentForm --list   # describe a live page
 ```
 
@@ -169,7 +170,7 @@ The record id is the shipment the backend criteria (AC-03) left behind.
 
 ## Cases from a package
 
-`python creatio.py uitests cases-from-package <package> (--out <tests folder> | --project <project.json>) [-e <env>] [--user Supervisor] [--report]`
+`python creatio.py uitests cases-from-package <package> (--out <tests folder> | --project <project.json>) [-e <env>] [--user Supervisor] [--from-site] [--report]`
 (MCP `cases_from_package`; library `creatio_schemas/cases.py`) writes the baseline cases of a package from its schemas into the
 project's layout `<tests folder>/<Package>/` (S51; the tests folder is `<package.workspace>/tests` of `--project` unless `--out` is
 given), so a package has a green run before and after a change (the merge campaign, S27):
@@ -180,6 +181,11 @@ given), so a package has a green run before and after a change (the merge campai
 | process without a user task | `integration/<Process>.act`, `integration/<Process>.json` (the process configuration) | `start <Process> [with <simple In parameters>]`, `check-result <Out> exists` per output (the process returned a value) |
 | Freedom UI form page of an own object | `pages/<Page>.json` (with a pinned `SaveButton`), `e2e/<Page>.act` | `open <Page>`, `set` the required columns the page shows, `click SaveButton`, `check-record ... exists`, `delete-record` |
 | everything else | - | a `not generated: ...` line (a replacing object, a process with a user task, a list page, a Classic page) |
+
+Use `--from-site` with `-e` or a project that names an environment (library and MCP `from_site=True`) to start the object case from the latest masked
+OData record. The case fills in writable own columns from every local layer, updates and checks
+each one separately, and deletes its test record. Read-only and computed columns get
+`# skipped` comments.
 
 Every generated case has a `# schema: <Name>` line under its header. `--report` (MCP `report=True`) writes nothing: one line per schema
 of the package (object, process, page) and per `Files/cs` class, `<Schema> (<kind>): unit <n> | integration <n> | e2e <n>`, then

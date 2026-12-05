@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The baseline test cases of a package, written from its schemas (library: ../creatio_schemas/cases.py).
 
-    python uitests.py cases-from-package <package> (--out <tests folder> | --project <project.json>) [--env <env>] [--user Supervisor] [--report]
+    python uitests.py cases-from-package <package> (--out <tests folder> | --project <project.json>) [--env <env>] [--user Supervisor] [--from-site] [--report]
 
 Writes into <tests folder> (default <package.workspace>/tests of the project): <Package>/integration/<Object>.act (insert, read, update,
 delete over OData) for an own object, <Package>/integration/<Process>.act + .json for a process without a user task,
@@ -29,6 +29,7 @@ def main(argv=None) -> int:
     c.add_argument("--out", help="the tests folder (default: <package.workspace>/tests of --project)")
     c.add_argument("--report", action="store_true", help="write nothing: per schema the cases in unit/integration/e2e, then `not covered` lines")
     c.add_argument("-e", "--env", help="clio environment name: lookups take the first row of their object")
+    c.add_argument("--from-site", action="store_true", help="base object cases on the latest masked OData record")
     c.add_argument("--project", help="project.json holding the environment")
     c.add_argument("--user", default="Supervisor", help="the user the cases `use` (default Supervisor)")
     args = p.parse_args(argv)
@@ -42,7 +43,7 @@ def main(argv=None) -> int:
             print("\n".join(coverage_report(args.package, out)))
             return 0
         env = open_environment(args.env, args.project) if args.env or args.project else None
-        report = cases_from_package(args.package, out, env, args.user)
+        report = cases_from_package(args.package, out, env, args.user, from_site=args.from_site)
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2

@@ -111,7 +111,7 @@ public sealed class PageAnalysisService
 
         var written = dryRun
             ? new PageConfigWriteResult("(dry run)", analysis.Elements.Count, Array.Empty<ElementDefinition>(), false, Array.Empty<ElementDefinition>())
-            : _writer.Write(analysis, _paths.PagesDirectory, keepMissing);
+            : _writer.Write(analysis, _configuration.PagesDirectoryPath, keepMissing);
 
         return (analysis, written);
     }

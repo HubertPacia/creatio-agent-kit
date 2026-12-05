@@ -8,17 +8,37 @@ namespace CreatioAutoTests.Commands;
 /// Asserts that a row with the given cell values is, or is not, among the rows an element renders.
 ///   check-row Products Product=Pump;Quantity=2 exists
 ///   check-row Products Product=Pump not exists
-/// Cells are named by the column captions, never by position.
+///   check-row Products count gt 0
+/// Cells are named by the column captions; a list that is only counted takes a row count comparison.
 /// </summary>
 [Command("check-row",
     Validator = typeof(RowCheckValidator),
     SupportedTargets = new[] { typeof(IRowed) },
-    Usage = "check-row <code> Column=Value;Column=Value [not] exists")]
+    Usage = "check-row <code> Column=Value;Column=Value [not] exists | count eq|ne|gt|ge|lt|le <n>")]
 public sealed class CheckRowCommand : ICommand
 {
-    /// <summary>Compares the presence of the described row with the expectation the line ends in.</summary>
+    /// <summary>Compares the presence of the described row, or the row count, with the expectation the line ends in.</summary>
     public async Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default)
     {
+        var rest = context.Command.Arguments.Skip(1).ToArray();
+        if (RowPositions.IsCount(rest))
+        {
+            if (!RowPositions.TryParseCount(rest, out var op, out var count, out var countError))
+            {
+                throw new CommandFailedException("'" + context.Command.RawText + "' passed validation but cannot be read: " + countError + ".");
+            }
+
+            var counted = context.Target<IRowPositioned>();
+            var rows = await counted.CountRowsAsync(cancellationToken).ConfigureAwait(false);
+            if (!ValueComparer.Satisfies(ValueKind.Number, rows.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    count.ToString(System.Globalization.CultureInfo.InvariantCulture), op))
+            {
+                throw new CommandFailedException("'" + counted.Code + "' has " + rows + " row(s), which is not " + op + " " + count + ".");
+            }
+
+            return;
+        }
+
         var expected = RecordCheckValidator.Expectation(context.Command, out var tokens)
                        ?? throw new CommandFailedException("'" + context.Command.RawText + "' must end in 'exists' or 'not exists'.");
 
@@ -35,28 +55,38 @@ public sealed class CheckRowCommand : ICommand
     }
 }
 
-/// <summary>Selects the row with the given cell values: <c>select-row Products Product=Pump</c>.</summary>
+/// <summary>Selects the row with the given cell values or place: <c>select-row Products Product=Pump</c>, <c>select-row Products first</c>, <c>select-row Products row 3</c>.</summary>
 [Command("select-row",
     Validator = typeof(RowTargetValidator),
     SupportedTargets = new[] { typeof(IRowed) },
-    Usage = "select-row <code> Column=Value;Column=Value")]
+    Usage = "select-row <code> Column=Value;Column=Value | first | row <n>")]
 public sealed class SelectRowCommand : ICommand
 {
     /// <summary>Clicks the described row.</summary>
-    public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
-        context.Target<IRowed>().SelectRowAsync(RowCommands.Cells(context, context.Command.Arguments.Skip(1)), cancellationToken);
+    public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default)
+    {
+        var rest = context.Command.Arguments.Skip(1).ToArray();
+        return RowPositions.IsPositional(rest)
+            ? context.Target<IRowPositioned>().SelectRowAtAsync(RowCommands.Position(context, rest), cancellationToken)
+            : context.Target<IRowed>().SelectRowAsync(RowCommands.Cells(context, rest), cancellationToken);
+    }
 }
 
-/// <summary>Opens the record of the row with the given cell values: <c>open-row Orders Name=14004</c>, then <c>on OrderClassic</c>.</summary>
+/// <summary>Opens the record of the row with the given cell values or place: <c>open-row Orders Name=14004</c>, <c>open-row Orders first</c>, then <c>on OrderClassic</c>.</summary>
 [Command("open-row",
     Validator = typeof(RowTargetValidator),
     SupportedTargets = new[] { typeof(IRowed) },
-    Usage = "open-row <code> Column=Value;Column=Value")]
+    Usage = "open-row <code> Column=Value;Column=Value | first | row <n>")]
 public sealed class OpenRowCommand : ICommand
 {
     /// <summary>Opens the described row's record.</summary>
-    public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
-        context.Target<IRowed>().OpenRowAsync(RowCommands.Cells(context, context.Command.Arguments.Skip(1)), cancellationToken);
+    public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default)
+    {
+        var rest = context.Command.Arguments.Skip(1).ToArray();
+        return RowPositions.IsPositional(rest)
+            ? context.Target<IRowPositioned>().OpenRowAtAsync(RowCommands.Position(context, rest), cancellationToken)
+            : context.Target<IRowed>().OpenRowAsync(RowCommands.Cells(context, rest), cancellationToken);
+    }
 }
 
 /// <summary>
@@ -91,6 +121,17 @@ public sealed class OnCommand : ICommand
 
 internal static class RowCommands
 {
+    /// <summary>Reads the 1-based position that validation already accepted.</summary>
+    public static int Position(CommandContext context, IReadOnlyList<CommandToken> tokens)
+    {
+        if (!RowPositions.TryParsePosition(tokens, out var position, out var error))
+        {
+            throw new CommandFailedException("'" + context.Command.RawText + "' passed validation but cannot be read: " + error + ".");
+        }
+
+        return position;
+    }
+
     /// <summary>Reads the cell list that validation already accepted.</summary>
     public static IReadOnlyList<RecordAssignment> Cells(CommandContext context, IEnumerable<CommandToken> tokens)
     {

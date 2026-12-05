@@ -1,0 +1,15 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000002",
+    "Name": "ContactPageV2",
+    "ModifiedOnUtc": "\/Date(1600171559000)\/",
+    "Parent": {
+      "UId": "8737e39c-ac08-4903-acd0-11570570691d",
+      "Name": "ContactPageV2"
+    },
+    "ExtendParent": true,
+    "ManagerName": "ClientUnitSchemaManager",
+    "Caption": "Display schema - Contact card",
+    "DependsOn": []
+  }
+}

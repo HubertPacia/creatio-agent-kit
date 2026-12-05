@@ -1,0 +1,60 @@
+= MetaData.Schema.UId "5d2a1c3e-0000-4000-8000-00000000010a"
+= MetaData.Schema.A5 "5d2a1c3e-0000-4000-8000-000000000001"
+= MetaData.Schema.B6 "5d2a1c3e-0000-4000-8000-000000000001"
++ MetaData.Schema.B7 true
+= MetaData.Schema.B8 "8.2.3.1351"
+= MetaData.Schema.AD5 "5d2a1c3e-0000-4000-8000-000000000100"
++ MetaData.Schema.AD4.BRS1 {
+  "JI0": "Terrasoft.Core.BusinessRules.BusinessRule",
+  "UId": "5d2a1c3e-0000-4000-8000-000000000111",
+  "BR1": [
+    {
+      "JI0": "Terrasoft.Core.BusinessRules.Models.BusinessRuleCase",
+      "UId": "5d2a1c3e-0000-4000-8000-000000001101",
+      "BRC1": {
+        "JI0": "Terrasoft.Core.BusinessRules.Models.Conditions.BusinessRuleGroupCondition",
+        "UId": "5d2a1c3e-0000-4000-8000-000000001102",
+        "BGC1": 1,
+        "BGC2": [
+          {
+            "JI0": "Terrasoft.Core.BusinessRules.Models.Conditions.BusinessRuleCondition",
+            "UId": "5d2a1c3e-0000-4000-8000-000000001103",
+            "BCO1": {
+              "JI0": "Terrasoft.Core.BusinessRules.Models.Expressions.BusinessRuleAttributeExpression",
+              "UId": "5d2a1c3e-0000-4000-8000-000000001104",
+              "BRE2": "AttributeValue",
+              "BRX1": "UsrStatus"
+            },
+            "BCO3": 1
+          }
+        ]
+      },
+      "BRC2": [
+        {
+          "JI0": "Terrasoft.Core.BusinessRules.Models.Actions.BusinessRuleActionRequiredElement",
+          "UId": "5d2a1c3e-0000-4000-8000-000000001105",
+          "BRA4": "UsrComment"
+        }
+      ]
+    }
+  ],
+  "BR2": [
+    {
+      "JI0": "Terrasoft.Core.BusinessRules.Models.Trigger",
+      "UId": "5d2a1c3e-0000-4000-8000-000000001106",
+      "BRT1": "UsrStatus"
+    },
+    {
+      "JI0": "Terrasoft.Core.BusinessRules.Models.Trigger",
+      "UId": "5d2a1c3e-0000-4000-8000-000000001107",
+      "BRT2": 2
+    }
+  ],
+  "BR3": "BusinessRule_a000111"
+}
++ MetaData.Schema.AD4.BRS1.["5d2a1c3e-0000-4000-8000-000000000201"].BR4 false
++ MetaData.Schema.AD4.BRS1.["5d2a1c3e-0000-4000-8000-000000000202"].BR1.["5d2a1c3e-0000-4000-8000-000000000210"].BRC2 {
+  "JI0": "Terrasoft.Core.BusinessRules.Models.Actions.BusinessRuleActionShowElement",
+  "UId": "5d2a1c3e-0000-4000-8000-000000000211",
+  "BRA4": "UsrExtraA"
+}

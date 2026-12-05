@@ -122,11 +122,70 @@ public sealed class RowCommandValidationTests
     }
 
     [Test]
+    public void Positional_and_count_forms_validate_on_a_Classic_detail()
+    {
+        var plan = Validate(
+            "use tester",
+            "open OrderClassic for \"1\"",
+            "open-row Products first",
+            "select-row Products row 2",
+            "check-row Products count gt 0",
+            "check-row Products count eq 3");
+
+        Assert.That(plan.IsValid, Is.True, plan.DescribeIssues());
+    }
+
+    [TestCase("open-row Products row 0", "row")]
+    [TestCase("open-row Products row abc", "row")]
+    [TestCase("check-row Products count more 1", "operator")]
+    [TestCase("check-row Products count gt -1", "count")]
+    [TestCase("delete-row Products first", "Product")]
+    public void A_malformed_positional_or_count_form_is_rejected(string line, string expected)
+    {
+        var plan = Validate("use tester", "open OrderClassic for \"1\"", line);
+
+        Assert.That(plan.IsValid, Is.False);
+        Assert.That(plan.Issues[0].Message, Does.Contain(expected).IgnoreCase);
+    }
+
+    [Test]
     public void The_Classic_detail_offers_rows_and_in_place_records()
     {
         var registration = UiElementRegistry.Discover().Resolve(UiGeneration.ClassicUI, "Detail");
 
         Assert.That(registration.Capabilities, Does.Contain(typeof(IRowed)));
+        Assert.That(registration.Capabilities, Does.Contain(typeof(IRowPositioned)));
         Assert.That(registration.Capabilities, Does.Contain(typeof(IRecordAddable)));
+    }
+}
+
+[TestFixture]
+public sealed class RowPositionTests
+{
+    private static IReadOnlyList<CommandToken> T(params string[] words) => words.Select(w => new CommandToken(w, false)).ToArray();
+
+    [Test]
+    public void Positions_are_first_or_row_n_from_one()
+    {
+        Assert.That(RowPositions.TryParsePosition(T("first"), out var first, out _), Is.True);
+        Assert.That(first, Is.EqualTo(1));
+        Assert.That(RowPositions.TryParsePosition(T("row", "3"), out var third, out _), Is.True);
+        Assert.That(third, Is.EqualTo(3));
+        Assert.That(RowPositions.TryParsePosition(T("row", "0"), out _, out var error), Is.False);
+        Assert.That(error, Is.Not.Empty);
+        Assert.That(RowPositions.TryParsePosition(T("row", "x"), out _, out _), Is.False);
+        Assert.That(RowPositions.IsPositional(T("first")), Is.True);
+        Assert.That(RowPositions.IsPositional(T("Product=Pump")), Is.False);
+    }
+
+    [Test]
+    public void Counts_take_an_operator_and_a_non_negative_number()
+    {
+        Assert.That(RowPositions.IsCount(T("count", "ge", "2")), Is.True);
+        Assert.That(RowPositions.TryParseCount(T("count", "ge", "2"), out var op, out var n, out _), Is.True);
+        Assert.That(op, Is.EqualTo("ge"));
+        Assert.That(n, Is.EqualTo(2));
+        Assert.That(RowPositions.TryParseCount(T("count", "gt", "-1"), out _, out _, out _), Is.False);
+        Assert.That(RowPositions.TryParseCount(T("count", "like", "1"), out _, out _, out _), Is.False);
     }
 }

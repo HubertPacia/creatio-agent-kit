@@ -33,6 +33,19 @@ public sealed class RowCheckValidator : ICommandValidator
             return ValidationResult.Fail("'" + code + "' is a " + target.Entry.Definition.Type + " and has no rows.");
         }
 
+        var rest = command.Arguments.Skip(1).ToArray();
+        if (RowPositions.IsCount(rest))
+        {
+            if (!RowPositions.TryParseCount(rest, out _, out _, out var countError))
+            {
+                return ValidationResult.Fail("'check-row' cannot count rows: " + countError + ".");
+            }
+
+            return target.Entry.Supports(typeof(IRowPositioned))
+                ? ValidationResult.Ok(target)
+                : ValidationResult.Fail("'" + code + "' is a " + target.Entry.Definition.Type + " and cannot count its rows.");
+        }
+
         var expectation = RecordCheckValidator.Expectation(command, out var cellTokens);
         if (expectation is null)
         {
@@ -66,7 +79,20 @@ public sealed class RowTargetValidator : ICommandValidator
             return ValidationResult.Fail("'" + code + "' is a " + target.Entry.Definition.Type + " and has no rows.");
         }
 
-        return RowValidation.CheckCells(code, target, command.Arguments.Skip(1).ToArray()) ?? ValidationResult.Ok(target);
+        var rest = command.Arguments.Skip(1).ToArray();
+        if (command.Keyword is "select-row" or "open-row" && RowPositions.IsPositional(rest))
+        {
+            if (!RowPositions.TryParsePosition(rest, out _, out var positionError))
+            {
+                return ValidationResult.Fail("'" + command.Keyword + "' cannot read the row: " + positionError + ".");
+            }
+
+            return target.Entry.Supports(typeof(IRowPositioned))
+                ? ValidationResult.Ok(target)
+                : ValidationResult.Fail("'" + code + "' is a " + target.Entry.Definition.Type + " and has no rows by position.");
+        }
+
+        return RowValidation.CheckCells(code, target, rest) ?? ValidationResult.Ok(target);
     }
 }
 

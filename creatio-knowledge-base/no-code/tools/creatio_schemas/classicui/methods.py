@@ -4,7 +4,7 @@
                                 workspace's copies by DependsOn, `describe/merge.layers_in_order`; with `env` the site's copies,
                                 each body read from `SysSchemaContent`, a copy only on the site marked `(site only)`)
     callers(c, method)          `this.<m>(` / `<module>.<m>(` in every client schema body of the workspace, file and line
-    outline(c)                  methods, attributes and messages with their line numbers
+    outline(c)                  Classic sections and their members with line numbers
 """
 
 from __future__ import annotations
@@ -100,13 +100,15 @@ def callers(c, method: str) -> list[str]:
 
 
 def outline(c) -> list[str]:
-    """`methods` / `attributes` / `messages` with the line each member starts on."""
+    """Classic sections with member line numbers and a diff operation count."""
     out = []
-    for section in ("attributes", "messages", "methods"):
+    for section in ("attributes", "messages", "methods", "mixins", "businessRules"):
         span = c.sections.get(section)
         if not span or c.masked[span[0]] != "{":
             continue
         members = c._members(span[0])
         out.append(f"{section} ({len(members)}), line {c._line(span[0])}:")
         out += [f"  {k:<40} line {c._line(ka)}" for k, ka, _, _ in members]
+    if (span := c.sections.get("diff")) is not None:
+        out.append(f"diff ({len(c.diff_operations())} operations), line {c._line(span[0])}")
     return out

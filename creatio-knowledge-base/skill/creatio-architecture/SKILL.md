@@ -1,24 +1,90 @@
 ---
 name: creatio-architecture
-description: Package-layer architecture for Creatio workspaces - the five-layer principle, architecture.json config, rules and debt baseline, artifact placement with arch-place, the layer gate in precommit and CI, and aligning a workspace with arch-split. Read for "architecture", "which package does X go to", "align the packages", "the layer gate", or "the debt baseline".
-version: 1
+description: Package-layer architecture for Creatio workspaces - the five-layer principle and its goals (rollback without data loss, no cycles, ownership), which level and package every kind of artifact goes to, the rules per level, architecture.json, rules and debt baseline, artifact placement with arch-place, the layer gate in precommit and CI, and aligning a workspace with arch-split. Read for "architecture", "which package does X go to", "which level", "align the packages", "the layer gate", or "the debt baseline".
+version: 2
 ---
 
 # Package architecture
 
-Use this skill when deciding which package a new artifact belongs to, configuring or enforcing the layer gate, or aligning an existing workspace into architectural layers.
+Use this skill when deciding which level and package a new artifact belongs to (the author does it for every row of
+the plan's artifacts table), configuring or enforcing the layer gate, or aligning an existing workspace into layers.
+The naming and build rules inside a layer are [creatio-standards](../creatio-standards/SKILL.md).
 
-## The principle
+## The principle and its goals
 
-Each package is an architectural layer, dependencies point downward only, and the dependency graph is acyclic so a rollback of level-4 business logic keeps level-1 user data intact:
+Each package is an architectural layer, dependencies point downward only, and the dependency graph is acyclic. Four
+goals decide every placement:
 
-1. **Data model (level 1):** objects and their columns only (no filters, defaults, or required flags), including columns added to shared base objects (`Contact`, `Account`); depends on platform packages only.
-2. **Data and SQL (level 2):** data bindings (system settings, lookup values, roles) and SQL scripts; depends on level 1.
-3. **Source code (level 3):** processes with script or user tasks, C#, Angular remote modules, and JS modules; depends on levels 1 and 2.
-4. **No-code logic (level 4):** object replacements without columns (defaults, required flags, business rules), pages with their bindings (`SysModule`, `SysModuleEdit`, section and case bindings), rules, processes without script tasks, add-ons, cases, campaigns, and no-code web services - one package, or one per domain (`UsrSales`, `UsrService`); depends on levels 1-3.
-5. **Batch (level 5, optional):** one-off mass-update processes; depends on levels 1-4.
+- **Safe rollback.** Level-4 business logic can be rolled back while level 1 - and the data users already entered in
+  its new columns - stays in place. Technically: the object in level 1 holds the structure, a replacing object in
+  level 4 holds the behaviour (defaults, required flags, filters, rules).
+- **No cycles and no bridge packages.** A bridge package exists only to hold logic that spans two others (Sales and
+  Service) because neither may depend on the other; bridges multiply and blur ownership. Shared logic goes into a common
+  package the domains depend on, or domains depend in one direction only.
+- **Clear ownership.** Hard-code and no-code developers work in separate layers; the data model has one owner (the
+  architect or a senior analyst), so no junk columns, no objects with default names.
+- **Predictable deployment.** It is always known which package holds which kind of change and what has to be compiled:
+  level 3 compiles, the others do not.
 
-An existing `DependsOn` between two level-4 domain packages is kept and listed (`kept UsrSales -> UsrService (cross-domain)`). Any dependency cycle or upward dependency is refused.
+| Level | Package (the standard's names) | Holds | Depends on |
+|---|---|---|---|
+| 1 | `UsrObjects` | objects and their columns only - no filters, defaults or required flags; columns added to shared base objects (`Contact`, `Account`) too | platform packages |
+| 2 | `UsrData` | data bindings (system settings, lookup values, roles) and SQL scripts | 1 |
+| 3 | `UsrSourceCode` (plus `UsrIntegration` on larger projects) | C#, event listeners, services, processes with script or user tasks, client modules, Angular remote modules | 1-2 |
+| 4 | `UsrNoCode`, or one package per domain (`UsrSales`, `UsrService`) | object replacements without columns (defaults, required flags, business rules), pages with their bindings (`SysModule`, `SysModuleEdit`, section, detail and case bindings), page and section overrides, processes without script tasks, cases, campaigns, no-code web services, add-ons | 1-3 |
+| 5 | `UsrBatch` (optional) | one-off mass-update processes, removable after use | 1-4 |
+
+An existing `DependsOn` between two level-4 domain packages is kept and listed (`kept UsrSales -> UsrService
+(cross-domain)`). Any dependency cycle or upward dependency is refused.
+
+## Which level for which artifact
+
+The author writes the level and the package into the plan's artifacts table (`Package` column); with `architecture.json`
+the package is `describe.py arch-place <config> <kind> <name>`'s answer, without it the level comes from this table and
+the package names are a question to the human (the standard's names above are the assumption).
+
+| You are adding | Level | `arch-place` kind | Note |
+|---|---|---|---|
+| an object, a column (on your own or a platform object) | 1 | `object`, `column` | the only place a column is created |
+| a lookup object | 1 | `object` | its rows are level 2 |
+| lookup rows, a system setting with its value, a role | 2 | `binding` | `data/data.py` |
+| a SQL script | 2 | `sql` | backward compatible: the gate's `sql-backward-compatible` |
+| C#, a service, an event listener, a remote module | 3 | `source` | compiles; unit tests beside it |
+| a process with a script task or a user task | 3 | `process-script` | called from level 4 as a subprocess |
+| a page (Freedom UI or Classic), a section, a detail, their bindings | 4 | `page`, `page-binding` | the binding travels with its page, never in level 2 |
+| a default value, a required flag, a filter, a business rule | 4 | `rule` | on the replacing object or the page |
+| a process without a script task, a case, a campaign, a no-code web service, an add-on | 4 | `process` | one package or the domain's |
+| a one-off mass update | 5 | `process` | removed after it ran |
+
+## The rules per level
+
+- **Level 1 - governance of the shared data model.** One data model for every stream (stream-specific models end in
+  cycles). Every object has an owning stream that approves its changes; changes are additive and backward compatible
+  (a deletion or a type change goes through the standard's deprecation step); every column carries the task key; the
+  shared package deploys first - structure without behaviour is safe to deploy early.
+- **Level 2.** Data bindings move values between environments in both directions (new lookup rows DEV -> PROD, rows
+  made on PROD back to DEV). A page binding never: it depends on its page and would survive a level-4 rollback pointing
+  at nothing.
+- **Level 3 never references level 4.** A process with a script task does not open a level-4 page or call a level-4
+  process: the dependency would point upward. Pattern: the level-3 process is a subprocess called from level 4,
+  parameters passed explicitly, errors returned to the caller; a small script is better a C# service in level 3 called
+  from a level-4 process, which keeps the process entirely in level 4. Integrations get `UsrIntegration` (level 3,
+  depends on level 2; level 4 depends on it) so an external change touches one package.
+- **Level 4 is the interface layer.** Pages, rules and processes say how the system behaves and call level 3. Option
+  1, one package `UsrNoCode`: small and medium projects. Option 2, domain packages with the same inner structure, shared
+  logic in a common no-code package below them. A page or section override that needs more than a few lines calls a
+  level-3 module.
+- **General.** No cycle between project packages; every schema belongs to exactly one layer by its kind and content;
+  the `Custom` package is never used and never transferred; a package the designer generated on its own (the feature
+  `Feature-UseSchemaDesignPackageUIdByHierarchy` was on) is a defect: its content moves to the right layer, the package is
+  removed.
+- **Several streams or applications.** Levels 1-2 and shared code live in one repository and deploy on their own;
+  stream packages in a repository per stream, each stream on its own branch and environment, merged per schema into the
+  release branch. Anything in the lower layers that runs by itself (a listener, a timer) ships behind a feature toggle.
+  Several applications: one hierarchy each, shared objects in a common base hierarchy every application depends on -
+  agreed with DevOps first.
+- **Rollback.** A defect in business logic: restore the previous version of the level-4 (and, if needed, level-3)
+  packages; level 1 stays, the data survives. The procedure belongs to the project's CI/CD.
 
 ## The config (`architecture.json`)
 
@@ -40,6 +106,9 @@ Committed at `<workspace>/architecture.json` and referenced by `paths.architectu
   ]
 }
 ```
+
+A new project starts from the standard's five packages: levels 1 to 5 as `UsrObjects`, `UsrData`, `UsrSourceCode`,
+`UsrNoCode`, `UsrBatch`, each `dependsOn` the one below, plus a `prefix` rule with the project's prefix.
 
 Level 4 also accepts a domain glob map (`"packages": {"UsrSales": ["UsrOrder*", "UsrQuote*"], "UsrService": ["UsrCase*"], "*": "UsrApp"}`) so `arch-place` picks the domain package by schema name (`*` is the default).
 
@@ -78,5 +147,4 @@ Run CLI commands from `creatio-knowledge-base/no-code/tools` (on Windows use `py
 
 - Never run `arch-split --apply` without a full package backup and a dry run read whole first.
 - Never edit a layer's metadata or schema files by hand to settle a conflict or a `stop` line.
-- Never `--force` past a `cycle` violation: drop a `DependsOn` or move the referenced object down to level 1 first.
-- Never treat a `grandfathered` violation in `arch-baseline.json` as a licence to add a new violation or raise a budget.
+- Never put a column, a default or a page binding into a level the table above does not name for it to "save a package": the gate refuses it and a rollback would lose data or leave dangling bindings.

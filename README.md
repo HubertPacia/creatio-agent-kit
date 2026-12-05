@@ -4,13 +4,13 @@ Everything an AI agent needs to build and prove Creatio customisations as packag
 recipes and verified platform facts, Python toolkits that write business processes, rules, objects, pages, cases,
 data bindings and SQL scripts byte for byte, a describe layer that answers questions about a package without
 reading its files, a UI and backend test framework with its own DSL, two MCP servers that give all of it to an
-agent as tools, and four agent skills (Claude Code, Codex, Copilot) that turn the tools into roles.
+agent as tools, and eight agent skills (Claude Code, Codex, Copilot) that turn the tools into roles and standards.
 
 ## Layout
 
 | Folder | What it holds | Start at |
 |---|---|---|
-| [creatio-knowledge-base/](creatio-knowledge-base/README.md) | 177 code recipes (Classic UI, Freedom UI, C#, SQL), the clio reference, `no-code/tools/` (17 package toolkits, the describe layer, the environment layer), the `creatio-kb` MCP server (66 tools), the skills `creatio-kb`, `creatio-author`, `creatio-tester`, `creatio-loop`, the platform facts register | its README |
+| [creatio-knowledge-base/](creatio-knowledge-base/README.md) | 177 code recipes (Classic UI, Freedom UI, C#, SQL), the clio reference, `no-code/tools/` (17 package toolkits, the describe layer, the environment layer), the `creatio-kb` MCP server (66 tools), the skills `creatio-kb`, `creatio-author`, `creatio-dev`, `creatio-tester`, `creatio-loop`, `creatio-merge`, `creatio-architecture`, `creatio-standards`, the platform facts register | its README |
 | [automatic-creatio-tests/](automatic-creatio-tests/README.md) | the test framework: `.act` cases in a small DSL over Playwright for Freedom UI and Classic UI pages, process cases and OData backend cases without a browser, the `creatio-tests` MCP server (11 tools) | its README, [docs/dsl.md](automatic-creatio-tests/docs/dsl.md) |
 | [ci-cd/](ci-cd/README.md) | the pipeline of a package repository: `pipeline.py` with the stages check (package rules, the descriptor-date rule against the merge base), build, register, backup, deploy from the built artifact (IsChanged cleared, push-pkg, compile, restart, Redis; a backup zip is the rollback), verify, unit tests inside Creatio, UI cases; templates for GitHub Actions, GitLab CI and Jenkins; `clio-ext.py`, the developer's commands around clio (push-all in dependency order, hierarchy, localization and process checks, OAuth service); the check, hierarchy, lint, build, deploy and push-all stages are also `ci_*` tools of the knowledge-base MCP server | its README |
 | [postman/](postman/) | a Postman collection for manual API checks against a site; a helper, not part of the pipeline | - |
@@ -46,15 +46,15 @@ py -3 agent_setup.py --profile lite  # the smaller wiring below; the choice is s
 
 | Profile | Wires | For |
 |---|---|---|
-| `team` (default) | `creatio-kb` (every tool), `creatio-tests`, the other servers, all six skills | a team running the author/dev/tester loop |
-| `lite` | `creatio-kb` with `CREATIO_KB_ROLE=dev`, the other servers (no `creatio-tests`), the skills `creatio-kb` and `creatio-dev` (works alone from a `task.md` and a `project.json`) | one developer who wants the knowledge base, the push and the gate; switch to `team` by running the setup with `--profile team` |
+| `team` (default) | `creatio-kb` (every tool), `creatio-tests`, the other servers, all eight skills | a team running the author/dev/tester loop |
+| `lite` | `creatio-kb` with `CREATIO_KB_ROLE=dev`, the other servers (no `creatio-tests`), the skills `creatio-kb`, `creatio-dev`, `creatio-architecture` and `creatio-standards` (works alone from a `task.md` and a `project.json`) | one developer who wants the knowledge base, the push and the gate; switch to `team` by running the setup with `--profile team` |
 
 `--check` prints the chosen profile, the servers and the skills it would wire.
 
 The script creates the virtual environments of both MCP servers once, then, for every agent CLI it finds, registers
 `creatio-kb`, `creatio-tests`, `context7`, `microsoft-learn`, (with the .NET 10 SDK) `roslyn-codelens` and (with clio on
 PATH) `clio` - clio's own MCP server - at user scope with the interpreter of each venv, so the paths follow the clone, and
-copies the four Creatio skills into the agent's personal skills folder (`~/.claude/skills` for Claude Code,
+copies the profile's Creatio skills into the agent's personal skills folder (`~/.claude/skills` for Claude Code,
 `~/.agents/skills` for Codex and Copilot). Claude Code also gets the ponytail plugin and graphify. Re-running it is safe.
 
 clio's server adds what the kit does not build: rights (`inspect-*`, `manage-*`, `*-rights`), system settings, DataService
@@ -87,7 +87,7 @@ files of a task folder and the proof tiers are the skill
 [creatio-dev](creatio-knowledge-base/skill/creatio-dev/SKILL.md) and
 [creatio-tester](creatio-knowledge-base/skill/creatio-tester/SKILL.md); a layer merge of objects with its backup,
 tests and snapshots is [creatio-merge](creatio-knowledge-base/skill/creatio-merge/SKILL.md); package layers, placement and
-the layer gate are [creatio-architecture](creatio-knowledge-base/skill/creatio-architecture/SKILL.md); the recipes come through
+the layer gate are [creatio-architecture](creatio-knowledge-base/skill/creatio-architecture/SKILL.md); the development standard every artifact follows (naming, the task key, where columns, defaults and logic live, the review checklist) is [creatio-standards](creatio-knowledge-base/skill/creatio-standards/SKILL.md); the recipes come through
 [creatio-kb](creatio-knowledge-base/skill/creatio-kb/SKILL.md). At the end of the work the human asks either agent
 for `retrospective.md` ([the prompt](creatio-knowledge-base/skill/creatio-loop/templates/retrospective.md)): what the
 tools did well and badly, what was done by hand, and the Creatio platform facts learned, with evidence and without a

@@ -1,5 +1,6 @@
 using CreatioAutoTests.Tests.Support;
 using CreatioAutoTests.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CreatioAutoTests.Tests;
 
@@ -44,6 +45,89 @@ public sealed class ConfigurationLoaderTests
         Assert.That(loaded.AnalysisFolders, Is.EqualTo(new[] { Path.Combine(_fixtureDirectory, "Analysis") }));
         Assert.That(loaded.RunSettings.ReportsDirectory, Is.EqualTo(Path.Combine(_fixtureDirectory, "Reports")));
         Assert.That(loaded.RunSettings.TestDataDirectory, Is.EqualTo(Path.Combine(_fixtureDirectory, "TestData")));
+    }
+
+    [Test]
+    public void A_root_written_relative_is_resolved_and_the_pages_directory_sits_under_it()
+    {
+        var configuration = Path.Combine(_fixtureDirectory, "Configuration");
+        Directory.CreateDirectory(configuration);
+        File.WriteAllText(Path.Combine(configuration, "creatio.env.config.json"),
+            "{\"BaseUrl\":\"http://x\",\"Users\":[{\"Username\":\"u\",\"Password\":\"p\"}]}");
+        File.WriteAllText(Path.Combine(configuration, "creatio.site.config.json"), "{}");
+
+        var relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), _fixtureDirectory);
+        var loaded = FrameworkConfiguration.Load(relative, CreatioAutoTests.Frontend.Registry.UiElementRegistry.Discover(typeof(FrameworkConfiguration).Assembly),
+            new ConfigurationPaths { AllowEmptyPages = true });
+
+        Assert.That(loaded.PagesDirectoryPath, Is.EqualTo(Path.Combine(_fixtureDirectory, "Configuration", "pages")));
+    }
+
+    [Test]
+    public async Task The_analyse_command_writes_the_page_file_under_the_root_not_the_working_directory()
+    {
+        var configuration = Path.Combine(_fixtureDirectory, "Configuration");
+        Directory.CreateDirectory(configuration);
+        File.WriteAllText(Path.Combine(configuration, "creatio.env.config.json"),
+            "{\"BaseUrl\":\"http://x\",\"Users\":[{\"Username\":\"u\",\"Password\":\"p\"}]}");
+        File.WriteAllText(Path.Combine(configuration, "creatio.site.config.json"), "{}");
+        var loaded = FrameworkConfiguration.Load(_fixtureDirectory, CreatioAutoTests.Frontend.Registry.UiElementRegistry.Discover(typeof(FrameworkConfiguration).Assembly),
+            new ConfigurationPaths { AllowEmptyPages = true });
+        var registry = CreatioAutoTests.Frontend.Registry.UiElementRegistry.Discover(typeof(FrameworkConfiguration).Assembly);
+        var command = new CreatioAutoTests.Commands.AnalyseCommand(
+            new CreatioAutoTests.Analysis.PageAnalyzer(registry, NullLogger<CreatioAutoTests.Analysis.PageAnalyzer>.Instance),
+            new CreatioAutoTests.Analysis.ClassicPageAnalyzer(registry, NullLogger<CreatioAutoTests.Analysis.ClassicPageAnalyzer>.Instance),
+            new CreatioAutoTests.Analysis.PageConfigWriter(NullLogger<CreatioAutoTests.Analysis.PageConfigWriter>.Instance),
+            loaded);
+        var parsed = new CreatioAutoTests.Execution.ScriptParser().Parse(new[] { "analyse \"/0/Shell/#Card/Contacts_FormPage\" ContactForm" }).Single();
+        var step = new CreatioAutoTests.Execution.ExecutionStep(parsed,
+            new CreatioAutoTests.Commands.CommandRegistration("analyse", typeof(CreatioAutoTests.Commands.AnalyseCommand), typeof(CreatioAutoTests.Validation.Validators.NoArgumentsValidator), Array.Empty<Type>(), null),
+            Array.Empty<CreatioAutoTests.Validation.ResolvedTarget>());
+        var context = new CreatioAutoTests.Commands.CommandContext(step, Array.Empty<CreatioAutoTests.Frontend.IUiElement>(),
+            new FakeExecutionSession { Page = PageStub.Create() }, NullLogger.Instance);
+        var strayDirectory = Path.Combine(Directory.GetCurrentDirectory(), "Configuration", "pages", "ContactForm.json");
+        var strayExisted = File.Exists(strayDirectory);
+
+        await command.ExecuteAsync(context);
+
+        Assert.That(File.Exists(Path.Combine(loaded.PagesDirectoryPath, "ContactForm.json")), Is.True);
+        Assert.That(File.Exists(strayDirectory), Is.EqualTo(strayExisted));
+    }
+
+    /// <summary>A page that answers every call with an empty result: enough for the analyser to run to the end offline.</summary>
+    private class PageStub : System.Reflection.DispatchProxy
+    {
+        public static Microsoft.Playwright.IPage Create() => Create<Microsoft.Playwright.IPage, PageStub>();
+
+        private static object Nested(Type type) =>
+            typeof(System.Reflection.DispatchProxy)
+                .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                .Single(m => m.Name == "Create" && m.GetGenericArguments().Length == 2)
+                .MakeGenericMethod(type, typeof(PageStub)).Invoke(null, null)!;
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            var type = method!.ReturnType;
+            if (type == typeof(Task))
+            {
+                return Task.CompletedTask;
+            }
+
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Task<>))
+            {
+                var inner = type.GetGenericArguments()[0];
+                object? value = inner == typeof(System.Text.Json.JsonElement)
+                    ? System.Text.Json.JsonDocument.Parse("{\"known\":[],\"unknown\":[]}").RootElement.Clone()
+                    : inner == typeof(int[]) ? new[] { 0, 0 }
+                    : inner.IsArray ? Array.CreateInstance(inner.GetElementType()!, 0)
+                    : inner.IsValueType ? Activator.CreateInstance(inner) : null;
+                return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(inner).Invoke(null, new[] { value });
+            }
+
+            return type.IsInterface
+                ? Nested(type)
+                : type.IsValueType && type != typeof(void) ? Activator.CreateInstance(type) : null;
+        }
     }
 
     [Test]
@@ -191,6 +275,17 @@ public sealed class PageDirectoryLoaderTests
     }
 
     [Test]
+    public void An_element_may_name_its_container_with_parent()
+    {
+        WritePage("a.json",
+            """{ "name": "A", "url": "/a", "elements": [ { "code": "Name", "label": "Name", "type": "Text", "parent": "MainContainer" } ] }""");
+
+        var catalog = ElementCatalog.Build(Load(), CatalogBuilder.Registry);
+
+        Assert.That(catalog.Pages.Single().Elements.Single().Parent, Is.EqualTo("MainContainer"));
+    }
+
+    [Test]
     public void A_malformed_file_is_reported_with_its_path()
     {
         WritePage("broken.json", "{ this is not json }");
@@ -207,6 +302,13 @@ public sealed class PageDirectoryLoaderTests
             () => new ConfigurationLoader(_root).LoadPages("nowhere"))!;
 
         Assert.That(error.Message, Does.Contain("own .json file"));
+    }
+
+    [Test]
+    public void An_empty_or_absent_directory_is_fine_for_a_command_that_reads_no_page()
+    {
+        Assert.That(new ConfigurationLoader(_root).LoadPages("pages", allowEmpty: true), Is.Empty);
+        Assert.That(new ConfigurationLoader(_root).LoadPages("nowhere", allowEmpty: true), Is.Empty);
     }
 
     [Test]

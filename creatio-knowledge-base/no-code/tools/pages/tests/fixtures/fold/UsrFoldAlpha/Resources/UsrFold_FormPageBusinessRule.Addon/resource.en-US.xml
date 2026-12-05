@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="AddonConfig.Rules.fa91a3f8-b47d-4e35-809c-bbfd6a01c2c9.Caption" Value="Hide elements: UsrBetaField" />
+			<Item Name="Caption" Value="Fold form (Business rules)" />
+		</Items>
+	</Group>
+</Resources>

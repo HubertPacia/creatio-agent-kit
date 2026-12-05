@@ -35,11 +35,11 @@ Topics: every schema - files, resources [culture=], resource <key>, missing [cul
     python describe.py compare <before> <after>                    # two snapshot files: + - ~ lines; exit 1 on a difference
     python describe.py merge-plan <workspace> [<Schema>...] [-e <env>]  # collapsing replacing layers into one: target, conflicts; exit 1 on a conflict
     python describe.py merge   <workspace> <Object> [--target <pkg>] [-e <env>] [--apply]  # the object's layers as one layer of the target; exit 1 when it stops
-    python describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--apply]  # a child package folded into its parent
+    python describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--decisions <file>] [--apply]  # a child package folded into its parent
     python describe.py resolve <workspace|package> "<text>" [--kind object|column|element|parameter|lookup] [--culture all|<c>]  # the workspace by caption or name
     python describe.py who-sets <workspace|package> "<Entity>.<Column> [= <value>]"  # every place that writes the column: processes, C#, pages, SQL scripts
     python describe.py who-reads-message <workspace|package> "<sender>"  # the publishers and subscribers of a message
-    python describe.py merge-run <workspace> <child> --into <parent> -e <env> --evidence <folder> [--apply] [--continue]  # the whole procedure, tests before and after
+    python describe.py merge-run <workspace> <child> --into <parent> -e <env> --evidence <folder> [--decisions <file>] [--no-db-backup] [--keep-app] [--push-flags "<flags>"] [--apply] [--continue]  # the whole procedure, tests before and after
     python describe.py export  <workspace|package> [--out <folder>]    # a text file per schema and per package (default <workspace>/.creatio-export)
     python describe.py diff    <package> [<Schema>...] [--against HEAD|<rev>|<folder>|env:<env>]  # what changed, in schema terms: + - ~ lines
     python describe.py review  <package> [--keep <Schema>...] [--apply]   # a pulled package sorted: line endings only, content, deps, orphans
@@ -267,6 +267,7 @@ def main(argv=None) -> int:
     mk.add_argument("path")
     mk.add_argument("child")
     mk.add_argument("--into", required=True, help="the parent package (the child must depend on it)")
+    mk.add_argument("--decisions", help="JSON file with accepted stop IDs")
     mk.add_argument("-e", "--env", help="clio environment name: the site's layer order, Custom layers, logged process runs")
     mk.add_argument("--project", help="project.json holding the environment")
     mk.add_argument("--apply", action="store_true", help="write, move and delete the files (without it: print only)")
@@ -292,6 +293,10 @@ def main(argv=None) -> int:
     mr.add_argument("--evidence", required=True, help="the folder for plan.txt, cases/, before/, after/, merge.txt, push.log, compare.txt")
     mr.add_argument("--apply", action="store_true", help="merge and push (without it: the run ends after the snapshots)")
     mr.add_argument("--continue", dest="resume", action="store_true", help="after the pause: the child's application is removed; compare and test again")
+    mr.add_argument("--keep-app", action="store_true", help="pause for manual application removal")
+    mr.add_argument("--no-db-backup", action="store_true", help="skip the PostgreSQL backup and record the override")
+    mr.add_argument("--decisions", type=Path, help="JSON file with decisions for package merge stops")
+    mr.add_argument("--push-flags", default="", help="extra push.py flags for every push, quoted (--skip-drift is always passed)")
     mr.add_argument("--tests-root", help="the UI test utility's folder (default CREATIO_TESTS_ROOT or ../automatic-creatio-tests)")
     cp = sub.add_parser("compare", help="two snapshot files: + - ~ lines; exit 1 on a difference")
     cp.add_argument("before")
@@ -360,7 +365,8 @@ def main(argv=None) -> int:
         from creatio_schemas.describe.merge_run import Engines, merge_run
         try:
             text, code = merge_run(args.path, args.child, args.into, args.evidence, args.env, args.apply, args.resume,
-                                   Engines(Path(args.path), args.env, args.tests_root))
+                                   Engines(Path(args.path), args.env, args.tests_root), decisions=args.decisions, no_db_backup=args.no_db_backup, keep_app=args.keep_app,
+                                   push_flags=args.push_flags)
         except (ValueError, KeyError, OSError, RuntimeError, QueryError) as e:
             print(f"error: {_message(e)}", file=sys.stderr)
             return 2
@@ -371,7 +377,7 @@ def main(argv=None) -> int:
         from creatio_schemas.environment import open_environment
         try:
             env = open_environment(args.env, args.project) if args.env or args.project else None
-            text, code = merge_package(args.path, args.child, args.into, env, args.apply)
+            text, code = merge_package(args.path, args.child, args.into, env, args.apply, decisions=args.decisions)
         except (ValueError, KeyError, OSError, RuntimeError, QueryError) as e:
             print(f"error: {_message(e)}", file=sys.stderr)
             return 2

@@ -1,7 +1,7 @@
 ---
 name: creatio-dev
 description: The dev role of the Creatio author/dev/tester loop - read project.json, the task folder and plan.md the author wrote, run the preconditions, build the package artifacts with the knowledge base toolkits as the plan's artifacts table says, push, probe, run the unit tests, report to the author; fix the rows a report names. Use for "dev", "build the plan", "implement plan.md", "fix the report rows".
-version: 3
+version: 4
 ---
 
 # Dev
@@ -28,9 +28,16 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    A task that adds columns or objects runs `describe.py index <workspace> -e <clioName>` (MCP `index_workspace(path,
    env=)`) first: the site's columns and schemas the workspace does not hold, with their packages - reuse one before adding it
    (`objects.py column ... add` and `precommit` stop on a duplicate).
-2. **Build.** A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
+2. **Build.** Build to [creatio-standards](../creatio-standards/SKILL.md), read once before the first artifact: the
+   prefix and a meaningful name on everything (no designer default), the task key `[<key>] <purpose>` in the technical
+   description of every new or changed element, columns only in the level-1 package (never from a page), defaults and
+   required flags on the level-4 replacing object, the process suffix of its kind of start, a script-task process in
+   level 3 that calls nothing in level 4, page handlers that only call level 3, no hardcoded URL or id; its review
+   checklist is your last read before the push, with the code style one. The package of each artifact is the plan's
+   `Package` cell (the author took it from [creatio-architecture](../creatio-architecture/SKILL.md)); a cell you believe
+   wrong is a question to the author, not a silent move. A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
-   `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture` (see [creatio-architecture](../creatio-architecture/SKILL.md)), the package of a new artifact is `describe.py arch-place <config> <kind> <name>`'s answer. A new object with its
+   `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture`, `describe.py arch-place <config> <kind> <name>` confirms the plan's `Package` cell. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
    --column Name:Type[:flags] --lookup Column:Lookup:Row,Row --pages --dry-run`, read the diff, run it, then refine
    with the toolkits); it refuses an existing schema. A package the plan says is new starts with `scaffold.py package <Pkg> --project <project.json> [--depends CrtCoreBase,..]` (an assembly package with its DependsOn UIds, the folders and the csproj, no template class), not `clio new-pkg`. A REST service schema is `scaffold.py source <pkg> <Name> --service`, not one typed by

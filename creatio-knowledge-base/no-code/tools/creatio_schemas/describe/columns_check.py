@@ -2,7 +2,7 @@
 
 References read from the files: Freedom page attributes (`DS.Column.Sub` through the data source's object) and the data
 sources' own attribute paths, process filters and Add / Modify data columns, C# `AddColumn("a.b")` after the nearest
-preceding `new EntitySchemaQuery(..., "Root")`. A Classic page: the `bindTo` of its diff values and the column keys of its rules, through the page's own `entitySchemaName`. Each root object is asked of the site once
+preceding `new EntitySchemaQuery(..., "Root")`. A Classic page: the `bindTo` of its diff values and the column keys of its rules, through the page's own or inherited `entitySchemaName`. Each root object is asked of the site once
 (its table's columns and foreign keys, read-only); a lookup column `X` is the table column `XId`; a path is followed through the
 foreign keys and left unchecked where the site has none.
 """
@@ -16,6 +16,7 @@ from .. import filters
 from ..csharp.source import csharp_files
 from ..files import is_uid, read_text
 from ..records import quote
+from ..workspace import Package
 from .core import kind_of, open_item
 from .site import columns_sql
 
@@ -78,14 +79,26 @@ def _page(item) -> list[tuple[str, str, str]]:
     return out
 
 
-def _classic(item) -> list[tuple[str, str, str]]:
-    """`bindTo` of the diff values (nested too) and the columns of `businessRules` / `rules`; a lower-case name (a method, a handler), a name the page declares itself or a resource string is no column.
-    shortcut: a replacing layer with no `entitySchemaName` of its own is skipped, read the entity from the parent when it matters."""
+def _classic_entity(item, env) -> str | None:
+    """The declaration in this layer or the nearest lower layer."""
+    from ..classicui.layout import chain_bodies, view
+
+    if item.entity:
+        return item.entity
+    layers = chain_bodies(item.package, item.name, env)
+    package_name = Package(item.package).descriptor.get("Name") or item.package.name
+    current = next(i for i, layer in enumerate(layers) if layer[0] == package_name)
+    for _, _, body, _ in reversed(layers[:current]):
+        if (entity := view(body, item.name).entity):
+            return entity
+    return None
+
+
+def _classic(item, entity: str) -> list[tuple[str, str, str]]:
+    """Read diff bindings and rule columns, excluding the page's own attributes and methods."""
     from ..classicui.layout import _tree
 
-    entity, own, out = item.entity, set(item.attributes()), []
-    if not entity:
-        return out
+    own, out = set(item.attributes()), []
 
     def walk(node, where):
         for k, v in (node.items() if isinstance(node, dict) else []):
@@ -132,7 +145,11 @@ def _csharp(path: Path) -> list[tuple[str, str, str]]:
 
 def references(package: Path, schema: str | None = None) -> list[tuple[str, str, str, str]]:
     """(schema, where, root object, path) of everything the package refers to."""
-    package, out = Path(package), []
+    return _references(Path(package), schema, None, [])
+
+
+def _references(package: Path, schema: str | None, env, notes: list[str]) -> list[tuple[str, str, str, str]]:
+    out = []
     for folder in sorted((package / "Schemas").glob("*")) if (package / "Schemas").is_dir() else []:
         if schema and folder.name != schema:
             continue
@@ -141,7 +158,14 @@ def references(package: Path, schema: str | None = None) -> list[tuple[str, str,
         except FileNotFoundError:
             continue
         kind = kind_of(item)
-        found = _page(item) if kind == "page" else _classic(item) if kind == "classic" else _process(item) if kind == "process" else []
+        if kind == "classic":
+            entity = _classic_entity(item, env)
+            if not entity:
+                notes.append(f"{folder.name}: no entitySchemaName declared in this or a lower layer")
+                continue
+            found = _classic(item, entity)
+        else:
+            found = _page(item) if kind == "page" else _process(item) if kind == "process" else []
         out += [(folder.name, *r) for r in found]
     for path in csharp_files(package):
         if not schema or path.stem == schema:
@@ -151,10 +175,10 @@ def references(package: Path, schema: str | None = None) -> list[tuple[str, str,
 
 def columns_check(package: Path | str, env, schema: str | None = None) -> tuple[str, int]:
     """One line per reference to a column the site lacks, and 1 when there is one."""
-    site, lines = SiteColumns(env), []
-    for name, where, root, path in references(Path(package), schema):
+    site, lines, notes = SiteColumns(env), [], []
+    for name, where, root, path in _references(Path(package), schema, env, notes):
         gone = site.missing(root, path)
         line = f"{name}: {where}: {gone} is missing on the site (path {root}.{path})" if gone else None
         if line and line not in lines:
             lines.append(line)
-    return "\n".join(lines) or "every column reference exists on the site", 1 if lines else 0
+    return "\n".join(notes + (lines or ["every column reference exists on the site"])), 1 if lines else 0

@@ -1,0 +1,14 @@
+﻿= MetaData.Schema.UId "5d2a1c3e-0000-4000-8000-000000000003"
+= MetaData.Schema.A5 "5d2a1c3e-0000-4000-8000-000000000001"
+= MetaData.Schema.B6 "5d2a1c3e-0000-4000-8000-000000000001"
+= MetaData.Schema.D8 "5d2a1c3e-0000-4000-8000-000000000020"
++ MetaData.Schema.B7 false
+= MetaData.Schema.A2 "UsrOrder"
+= MetaData.Schema.D5 false
++ MetaData.Schema.D2 {
+  "UId": "5d2a1c3e-0000-4000-8000-000000000009",
+  "A2": "UsrName",
+  "A3": "5d2a1c3e-0000-4000-8000-000000000003",
+  "A4": "5d2a1c3e-0000-4000-8000-000000000003",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000001"
+}

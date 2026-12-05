@@ -1,0 +1,12 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000007",
+    "Name": "UsrOrderPage",
+    "ManagerName": "ClientUnitSchemaManager",
+    "ExtendParent": true,
+    "Parent": {
+      "UId": "5d2a1c3e-0000-4000-8000-000000000004",
+      "Name": "UsrOrderPage"
+    }
+  }
+}

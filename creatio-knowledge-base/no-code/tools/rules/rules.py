@@ -13,6 +13,8 @@ Business rules of objects and Freedom UI pages stored in a package (library: ../
     python rules.py validate <package> <Target>
     python rules.py probe    <package> <Target> Attr[:Type]=value .. --env dev [--trigger Attr ..] [--state Create]
                              entity: run the deployed rules in the platform engine; page: list the rules served to it
+    python rules.py to-case  <package> <Target> [--env <env>] [--page-file <file>] [--out <folder>]
+                             write a UI test .act case from the folded rules over every add-on layer
 
 <Target> is the entity or page name (UsrOrder, UsrOrder_FormPage) or the addon name itself
 (UsrOrderBusinessRule). <Rule> is the rule name (BusinessRule_1a2b3c4), its UId or its caption.
@@ -29,7 +31,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas import Clio, RuleEngine, RuleSchema  # noqa: E402
 from creatio_schemas.cli import CommandLine  # noqa: E402
+from creatio_schemas.environment import open_environment  # noqa: E402
+from creatio_schemas.files import write_text  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
+from creatio_schemas.rules.cases import rules_case  # noqa: E402
 from creatio_schemas.rules.engine import STATES  # noqa: E402
 from creatio_schemas.rules.storage import DEFAULT_VERSION  # noqa: E402
 
@@ -116,6 +121,21 @@ def probe(rs, a):
     return 0
 
 
+def to_case(_, a):
+    """Fold every add-on layer of the target and emit an .act UI test case (stdout or --out)."""
+    env = open_environment(a.env) if a.env else None
+    text, stops, page_schema = rules_case(a.package, a.target, env=env, page_file=a.page_file)
+    if a.out:
+        dest = Path(a.out)
+        if dest.suffix.lower() != ".act":
+            dest = dest / f"{page_schema}-rules.act"
+        write_text(dest, text, False)
+        print(f"wrote {dest} ({len(stops)} stop(s))")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def build() -> CommandLine:
     cli = CommandLine(__doc__, "target")
     c = cli.command
@@ -150,11 +170,15 @@ def build() -> CommandLine:
     p.add_argument("--env", required=True, help="clio environment name")
     p.add_argument("--trigger", nargs="*", help="attributes that just changed (default: the record was loaded)")
     p.add_argument("--state", default="Update", choices=STATES, help="record state; set-values are skipped when an existing record loads")
+    p = c("to-case", to_case, "write an .act UI test case from the folded rules of the target")
+    p.add_argument("--env", help="clio environment name: include site add-on layers and resolve lookups from the site")
+    p.add_argument("--page-file", help="existing UI test page JSON file (default: folded from the page schema)")
+    p.add_argument("--out", help="output folder (writes <Page>-rules.act) or .act file path (default: print)")
     return cli
 
 
 def open_schema(a):
-    if a.command == "new":
+    if a.command in ("new", "to-case"):
         return None
     name = RuleSchema.name_for(a.package, a.target)
     try:

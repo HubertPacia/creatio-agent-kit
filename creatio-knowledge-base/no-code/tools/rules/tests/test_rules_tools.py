@@ -417,6 +417,310 @@ def test_lookup_value_resolved_from_package_binding():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_to_case_emits_blocks_both_halves_stops_and_skipped():
+    """S59-T04: required on status, hide on boolean, set on amount -> both halves; filter / sys / missing element -> stop; disabled -> skipped."""
+    from creatio_schemas import DataBinding, EntitySchema, PageSchema, Workspace
+    from creatio_schemas.rules.cases import rules_case
+
+    id_new = "5d2a1c3e-0000-4000-8000-000000000001"
+    id_cancelled = "5d2a1c3e-0000-4000-8000-000000000002"
+
+    tmp = copy()
+    try:
+        pkg = tmp / "UsrPkg"
+        EntitySchema.create(pkg, "UsrOrderStatus", "Order status", parent="BaseLookup", cultures=["en-US"])
+        Workspace.forget(tmp)
+        ent = EntitySchema(pkg, "UsrPkg")
+        ent.add_column("UsrStatus", "Lookup", "Status", ref="UsrOrderStatus")
+        ent.save()
+        DataBinding.create(
+            pkg, "UsrStatus", "UsrOrderStatus", ["Id"],
+            [{"Id": id_new, "Name": "New", "Description": ""},
+             {"Id": id_cancelled, "Name": "Cancelled", "Description": ""}],
+            cultures=["en-US"],
+        )
+        Workspace.forget(tmp)
+        page = PageSchema(pkg, "UsrTests_FormPage")
+        page.add_field("UsrStatus")
+        page.save()
+        Workspace.forget(tmp)
+
+        # Page rules: required on status lookup, hide on boolean, readonly on or-condition, and one disabled rule
+        prs = RuleSchema(pkg, "UsrTests_FormPageBusinessRule")
+        for existing in list(prs.rules):
+            prs.remove(existing["UId"])
+        r_req = prs.add({"caption": "Comment required on cancelled", "when": 'PDS.UsrStatus = "Cancelled"',
+                         "actions": [{"type": "required", "items": ["UsrComment"]}]})[0]
+        r_hide = prs.add({"caption": "Hide date when inactive", "when": "PDS.UsrIsActive = false",
+                          "actions": [{"type": "hide", "items": ["UsrDate"]}]})[0]
+        r_dis = prs.add({"caption": "Disabled page rule", "enabled": False, "when": "PDS.UsrIsActive = true",
+                         "actions": [{"type": "readonly", "items": ["UsrName"]}]})[0]
+        prs.save()
+
+        page_text, page_stops, page_schema = rules_case(pkg, "UsrTests_FormPage")
+        assert page_schema == "UsrTests_FormPage" and page_stops == [], page_stops
+        lines = page_text.splitlines()
+        assert lines[0] == "use Supervisor" and lines[1] == "open UsrTestsForm"
+        assert f"# rule {r_req['BR3']} ({r_req['UId']}, layer UsrPkg): when UsrStatus = Cancelled ({id_cancelled}) then required: UsrComment" in lines
+        assert 'set UsrStatus "Cancelled"' in lines and "check UsrComment is required" in lines
+        assert 'set UsrStatus "New"' in lines and "check UsrComment is not required" in lines
+        assert f"# rule {r_hide['BR3']} ({r_hide['UId']}, layer UsrPkg): when UsrIsActive = false then hide: UsrDate" in lines
+        assert 'set UsrIsActive "false"' in lines and "check UsrDate is not shown" in lines
+        assert 'set UsrIsActive "true"' in lines and "check UsrDate is shown" in lines
+        assert f"# skipped {r_dis['BR3']} ({r_dis['UId']}, layer UsrPkg): disabled" in lines
+        assert lines[-2:] == ["click BackButton no-answer", 'answer "Don\'t save"']
+
+        # Entity rules: required on status, set on amount (> 100), filter-lookup, static-filter, sys: condition, disabled rule
+        ers = RuleSchema(pkg, "UsrPkgBusinessRule")
+        for existing in list(ers.rules):
+            if not existing.get("BR5"):
+                ers.remove(existing["UId"])
+        er_req = ers.add({"caption": "Comment required on cancelled", "when": 'UsrStatus = "Cancelled"',
+                          "actions": [{"type": "required", "items": ["UsrComment"]}]})[0]
+        er_set = ers.add({"caption": "Note when amount > 100", "when": "UsrAmount > 100",
+                          "actions": [{"type": "set", "values": {"UsrComment": "big"}}]})[0]
+        er_flt = ers.add({"caption": "Filter contact", "actions": [{"type": "filter-lookup", "column": "UsrContactLookup",
+                          "by": "Account", "source": "UsrAccount", "column_ref": "Contact", "source_ref": "Account"}]})[0]
+        er_sflt = ers.add({"caption": "Static filter", "actions": [{"type": "static-filter", "column": "UsrAccount", "filter": {"items": {}}}]})[0]
+        er_sys = ers.add({"caption": "Owner is current user", "when": "UsrContactLookup = sys:CurrentUserContact",
+                          "actions": [{"type": "readonly", "items": ["UsrComment"]}]})[0]
+        er_dis = ers.add({"caption": "Disabled entity rule", "enabled": False, "when": "UsrNumber <= 5",
+                          "actions": [{"type": "readonly", "items": ["UsrDate"]}]})[0]
+        ers.save()
+
+        ent_text, ent_stops, ent_page = rules_case(pkg, "UsrPkg")
+        assert ent_page == "UsrTests_FormPage"
+        elines = ent_text.splitlines()
+        assert f"# rule {er_req['BR3']} ({er_req['UId']}, layer UsrPkg):" in "\n".join(elines)
+        assert 'set UsrStatus "Cancelled"' in elines and "check UsrComment is required" in elines
+        assert 'set UsrStatus "New"' in elines and "check UsrComment is not required" in elines
+        assert f"# rule {er_set['BR3']} ({er_set['UId']}, layer UsrPkg): when UsrAmount > 100 then set UsrComment = \"big\"" in elines
+        assert 'set UsrAmount "101"' in elines and 'check-value UsrComment eq "big"' in elines
+        assert 'set UsrAmount "100"' in elines and "clear UsrComment" in elines and 'check-value UsrComment ne "big"' in elines
+        assert elines.count("# stop: filter rules need a lookup window step - edit") == 2
+        assert "# stop: condition on UsrContactLookup uses sys:CurrentUserContact - edit" in elines
+        assert f"# skipped {er_dis['BR3']} ({er_dis['UId']}, layer UsrPkg): disabled" in elines
+        assert not any("Autogenerated_" in l for l in elines)
+        assert len(ent_stops) == 3 and any(er_flt["BR3"] in s for s in ent_stops) and any(er_sflt["BR3"] in s for s in ent_stops) and any(er_sys["BR3"] in s for s in ent_stops)
+
+        # Missing condition element in a custom --page-file -> # stop line naming the column
+        minimal_page = {"name": "MiniForm", "elements": [{"code": "UsrComment", "type": "Text", "label": "Comment"}]}
+        min_text, min_stops, _ = rules_case(pkg, "UsrTests_FormPage", page_file=minimal_page)
+        assert "open MiniForm" in min_text.splitlines()
+        assert "# stop: condition column UsrStatus has no element on MiniForm - edit" in min_text.splitlines()
+        assert any("UsrStatus" in s for s in min_stops)
+    finally:
+        Workspace.forget(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_to_case_folds_layers_resolves_site_lookup_and_runs_cli():
+    """S59-T04: replacing addon edits (disable/remove/add) fold in order, site lookup resolves with --env, and CLI writes --out."""
+    import base64
+    import contextlib
+    import hashlib
+    import io
+    sys.path.insert(0, str(HERE.parent))
+    import rules as rules_cli
+    from creatio_schemas import EntitySchema, Workspace
+    from creatio_schemas.files import dump_json, write_text
+    from creatio_schemas.rules.cases import folded_rules, rules_case
+
+    id_open = "5d2a1c3e-0000-4000-8000-000000000011"
+    id_closed = "5d2a1c3e-0000-4000-8000-000000000012"
+
+    tmp = copy()
+    try:
+        base_pkg = tmp / "UsrPkg"
+        ext_pkg = tmp / "UsrExt"
+        base_desc = json.loads((base_pkg / "descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"]
+        write_text(ext_pkg / "descriptor.json", dump_json({"Descriptor": {
+            "UId": "5d2a1c3e-0000-4000-8000-000000000099", "Name": "UsrExt",
+            "DependsOn": [{"UId": base_desc["UId"], "Name": "UsrPkg"}],
+        }}), True)
+        base_addon = RuleSchema(base_pkg, "UsrTests_FormPageBusinessRule")
+        base_uid = base_addon.descriptor.data["UId"]
+        r_hide, r_req = base_addon.rules[0], base_addon.rules[1]
+
+        repl = RuleSchema.create(ext_pkg, "UsrTests_FormPage", parent_uid=base_uid, target_uid=base_addon.target_uid, kind="page")
+        repl.set_enabled(r_hide["UId"], False)  # disable base rule 1
+        repl.remove_base(r_req["UId"])          # remove base rule 2
+        r_new = repl.add({"caption": "Readonly comment when number < 10", "when": "PDS.UsrNumber < 10",
+                          "actions": [{"type": "readonly", "items": ["UsrComment"]}]})[0]
+        repl.save()
+        Workspace.forget(tmp)
+
+        folded, kind, target_name = folded_rules(tmp, "UsrTests_FormPage")
+        assert kind == "page" and target_name == "UsrTests_FormPage"
+        assert [(f.uid, f.layer, f.enabled) for f in folded] == [
+            (r_hide["UId"], "UsrPkg", False),
+            (r_new["UId"], "UsrExt", True),
+        ]
+
+        # CLI stdout and --out folder
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            assert rules_cli.main(["to-case", str(ext_pkg), "UsrTests_FormPage"]) == 0
+        stdout_text = out_buf.getvalue()
+        assert f"# skipped {r_hide['BR3']} ({r_hide['UId']}, layer UsrPkg): disabled" in stdout_text
+        assert r_req["UId"] not in stdout_text
+        assert f"# rule {r_new['BR3']} ({r_new['UId']}, layer UsrExt):" in stdout_text
+        assert 'set UsrNumber "9"' in stdout_text and "check UsrComment is readonly" in stdout_text
+        assert 'set UsrNumber "10"' in stdout_text and "check UsrComment is not readonly" in stdout_text
+
+        out_dir = tmp / "cases_out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert rules_cli.main(["to-case", str(ext_pkg), "UsrTests_FormPage", "--out", str(out_dir)]) == 0
+        written = out_dir / "UsrTests_FormPage-rules.act"
+        assert written.is_file() and written.read_text(encoding="utf-8") == stdout_text
+
+        # Site-only base rule layer + lookup value resolved through env.odata
+        base_meta_bytes = (base_pkg / "Schemas" / "UsrTests_FormPageBusinessRule" / "metadata.json").read_bytes()
+        shutil.rmtree(base_pkg / "Schemas" / "UsrTests_FormPageBusinessRule")
+        shutil.rmtree(base_pkg / "Resources" / "UsrTests_FormPageBusinessRule.Addon")
+        EntitySchema.create(base_pkg, "UsrOrderStatus", "Order status", parent="BaseLookup", cultures=["en-US"])
+        Workspace.forget(tmp)
+        ent = EntitySchema(base_pkg, "UsrPkg")
+        ent.add_column("UsrStatus", "Lookup", "Status", ref="UsrOrderStatus")
+        ent.save()
+        Workspace.forget(tmp)
+        ext_rs = RuleSchema(ext_pkg, "UsrTests_FormPageBusinessRule")
+        ext_rs.add({"caption": "Comment required on closed",
+                    "conditions": [{"left": "UsrStatus", "op": "equal", "value": id_closed, "type": "Lookup", "ref": "UsrOrderStatus"}],
+                    "actions": [{"type": "required", "items": ["UsrComment"]}]})
+        ext_rs.save()
+        page_file = tmp / "UsrTestsForm.json"
+        page_file.write_text(json.dumps({
+            "name": "UsrTestsForm",
+            "elements": [
+                {"code": "UsrNumber", "type": "Integer", "label": "Number"},
+                {"code": "UsrStatus", "type": "Lookup", "label": "Status"},
+                {"code": "UsrComment", "type": "Text", "label": "Comment"},
+                {"code": "UsrIsActive", "type": "Boolean", "label": "Active"},
+                {"code": "UsrDate", "type": "Date", "label": "Date"},
+                {"code": "BackButton", "type": "Button", "label": ""},
+            ],
+        }), encoding="utf-8")
+
+        class FakeSiteEnv:
+            def sql(self, query):
+                if "generate_series" in query:
+                    return [{"i": "0", "b64": base64.b64encode(base_meta_bytes).decode("ascii"), "md5": hashlib.md5(base_meta_bytes).hexdigest()}]
+                if "octet_length" in query and "md5" in query:
+                    return [{"id": "site-row-1", "package": "UsrSiteBase", "manager": "AddonSchemaManager", "modifiedOn": "2026-01-01",
+                             "size": str(len(base_meta_bytes)), "md5": hashlib.md5(base_meta_bytes).hexdigest()}]
+                if 'from "SysSchema" s join "SysPackage" p' in query and "ExtendParent" in query:
+                    return [
+                        {"package": "UsrSiteBase", "manager": "AddonSchemaManager", "extendParent": "false", "uid": base_uid, "modifiedOn": "2026-01-01"},
+                        {"package": "UsrExt", "manager": "AddonSchemaManager", "extendParent": "true", "uid": ext_rs.descriptor.data["UId"], "modifiedOn": "2026-01-02"},
+                    ]
+                return []
+
+            def odata(self, entity, select=None, filter=None, top=None):
+                assert entity == "UsrOrderStatus"
+                rows = [{"Id": id_open, "Name": "Open"}, {"Id": id_closed, "Name": "Closed"}]
+                if filter and f"Id eq {id_closed}" in filter:
+                    return [rows[1]]
+                if filter and f"Id ne {id_closed}" in filter:
+                    return [rows[0]]
+                return rows
+
+        site_text, site_stops, _ = rules_case(ext_pkg, "UsrTests_FormPage", env=FakeSiteEnv(), page_file=page_file)
+        assert site_stops == [], site_stops
+        assert f"# skipped {r_hide['BR3']} ({r_hide['UId']}, layer UsrSiteBase): disabled" in site_text
+        assert 'set UsrStatus "Closed"' in site_text and 'set UsrStatus "Open"' in site_text
+        assert "check UsrComment is required" in site_text and "check UsrComment is not required" in site_text
+    finally:
+        Workspace.forget(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_merge_rule_layers_folds_diffs_resolves_br4_and_stops_on_conflicts():
+    from creatio_schemas.files import CRLF, dump_json
+    from creatio_schemas.rules import DiffStorage, OwnStorage, analyze_rule_layers, merge_rule_layers
+
+    base_r1 = "5d2a1c3e-0000-4000-8000-000000000301"
+    base_r2 = "5d2a1c3e-0000-4000-8000-000000000302"
+    base_r3 = "5d2a1c3e-0000-4000-8000-000000000303"
+    base_r4 = "5d2a1c3e-0000-4000-8000-000000000304"
+    own_a = "5d2a1c3e-0000-4000-8000-000000000311"
+    own_b = "5d2a1c3e-0000-4000-8000-000000000312"
+    pkg_a = "5d2a1c3e-0000-4000-8000-000000000011"
+    pkg_b = "5d2a1c3e-0000-4000-8000-000000000012"
+    case_id = "5d2a1c3e-0000-4000-8000-000000000320"
+    act_1 = "5d2a1c3e-0000-4000-8000-000000000321"
+    act_2 = "5d2a1c3e-0000-4000-8000-000000000322"
+
+    def head(uid, pkg, version="8.2.3.1351"):
+        return [
+            f'= MetaData.Schema.UId "{uid}"',
+            f'= MetaData.Schema.A5 "{pkg}"',
+            f'= MetaData.Schema.B6 "{pkg}"',
+            "+ MetaData.Schema.B7 true",
+            f'= MetaData.Schema.B8 "{version}"',
+            '= MetaData.Schema.AD5 "5d2a1c3e-0000-4000-8000-000000000300"',
+        ]
+
+    rule_a = {"JI0": "Terrasoft.Core.BusinessRules.BusinessRule", "UId": own_a, "BR1": [], "BR2": [], "BR3": "BusinessRule_a000311"}
+    rule_b = {"JI0": "Terrasoft.Core.BusinessRules.BusinessRule", "UId": own_b, "BR1": [], "BR2": [], "BR3": "BusinessRule_b000312"}
+
+    s_a = DiffStorage(CRLF.join(head("5d2a1c3e-0000-4000-8000-00000000030a", pkg_a, "8.2.3.1351") + [
+        "+ MetaData.Schema.AD4.BRS1 " + dump_json(rule_a),
+        f'+ MetaData.Schema.AD4.BRS1.["{base_r1}"].BR4 false',
+        f'+ MetaData.Schema.AD4.BRS1.["{base_r4}"].BR4 false',
+        f'+ MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2 ' + dump_json({"UId": act_1, "BRA4": "UsrA"}),
+        f'~ MetaData.Schema.AD4.BRS1 ["{base_r1}","{base_r2}","{base_r3}","{own_a}"]',
+    ]))
+    s_b = DiffStorage(CRLF.join(head("5d2a1c3e-0000-4000-8000-00000000030b", pkg_b, "8.3.2.4199") + [
+        "+ MetaData.Schema.AD4.BRS1 " + dump_json(rule_b),
+        f'+ MetaData.Schema.AD4.BRS1.["{own_a}"].BR4 false',
+        f'= MetaData.Schema.AD4.BRS1.["{base_r1}"].BR4 true',
+        f'- MetaData.Schema.AD4.BRS1.["{base_r4}"].BR4',
+        f'+ MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2 ' + dump_json({"UId": act_2, "BRA4": "UsrB"}),
+        f'- MetaData.Schema.AD4.BRS1.["{base_r3}"]',
+    ]))
+
+    merged_text, notes, stops = merge_rule_layers([("UsrA", s_a), ("UsrB", s_b)], 0, pkg_a)
+    assert not stops, stops
+    assert any(f"rule {base_r1} enabled: UsrB's state (enabled) wins over UsrA (disabled)" == n for n in notes), notes
+    assert any(f"rule {base_r4} enabled: UsrB's state (enabled) wins over UsrA (disabled)" == n for n in notes), notes
+    assert any(f"rule {own_a} enabled: UsrB's state (disabled) wins over UsrA (enabled)" == n for n in notes), notes
+    st = DiffStorage(merged_text)
+    assert st.render() == merged_text  # byte-identical round-trip
+    assert st.version == "8.3.2.4199"  # max version kept
+    assert [r["UId"] for r in st.rules] == [own_a, own_b]
+    assert st.rules[0].get("BR4") is False  # upper layer's BR4 applied to lower layer's own rule
+    assert f'+ MetaData.Schema.AD4.BRS1.["{base_r1}"].BR4 true' in merged_text
+    assert f'["{base_r4}"].BR4' not in merged_text  # + false followed by - cancels cleanly
+    assert f'- MetaData.Schema.AD4.BRS1.["{base_r3}"]' in merged_text
+    assert act_1 in merged_text and act_2 in merged_text
+    order_op = next(o for o in st.ops if o[0] == "~" and o[1] == "MetaData.Schema.AD4.BRS1")
+    order_uids = json.loads(order_op[2])
+    assert own_a in order_uids and own_b in order_uids and base_r3 not in order_uids, order_uids
+
+    # Whole schema (OwnStorage) is refused
+    own_st = OwnStorage(dump_json({"MetaData": {"Schema": {"AD4": {"BRS1": []}}}}))
+    _, _, whole_stops = merge_rule_layers([("UsrA", own_st), ("UsrB", s_b)], 0, pkg_a)
+    assert whole_stops and "whole schema" in whole_stops[0], whole_stops
+
+    # Same-line base-rule edit conflict: scalar edit, duplicate add item UId, and sub-item remove vs edit
+    e1 = DiffStorage(CRLF.join(head("5d2a1c3e-0000-4000-8000-00000000030c", pkg_a) + [
+        f'= MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2.["{act_1}"].BRA4 "UsrOne"',
+        f'+ MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2 ' + dump_json({"UId": act_2, "BRA4": "UsrX"}),
+        f'- MetaData.Schema.AD4.BRS1.["{base_r1}"].BR1.["{case_id}"].BRC2.["{act_1}"]',
+    ]))
+    e2 = DiffStorage(CRLF.join(head("5d2a1c3e-0000-4000-8000-00000000030d", pkg_b) + [
+        f'= MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2.["{act_1}"].BRA4 "UsrTwo"',
+        f'+ MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2 ' + dump_json({"UId": act_2, "BRA4": "UsrY"}),
+        f'= MetaData.Schema.AD4.BRS1.["{base_r1}"].BR1.["{case_id}"].BRC2.["{act_1}"].BRA4 "UsrZ"',
+    ]))
+    res = analyze_rule_layers([("UsrA", e1), ("UsrB", e2)])
+    assert len(res["conflicts"]) == 3, res["conflicts"]
+    assert any(f'conflict rule {base_r2} line MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2.["{act_1}"].BRA4: UsrA and UsrB' == c for c in res["conflicts"])
+    assert any(f'conflict rule {base_r2} line MetaData.Schema.AD4.BRS1.["{base_r2}"].BR1.["{case_id}"].BRC2 (UId {act_2}): UsrA and UsrB' == c for c in res["conflicts"])
+    assert any(f'conflict rule {base_r1} line MetaData.Schema.AD4.BRS1.["{base_r1}"].BR1.["{case_id}"].BRC2.["{act_1}"]: UsrA and UsrB' == c for c in res["conflicts"])
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

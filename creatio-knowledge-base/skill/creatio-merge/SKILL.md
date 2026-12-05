@@ -1,7 +1,7 @@
 ---
 name: creatio-merge
 description: The layer merge of Creatio objects (and the pages that go with them) as one procedure with evidence - the plan, a backup of the packages, tests before, snapshots, the merge, the push of the packages, the verification, snapshots after, the same tests after, a report. Use for "merge the layers", "collapse the replacing schemas", "merge objects", "fold the layers into one package". A child package folded into its parent is `describe.py merge-run`, not this skill.
-version: 1
+version: 4
 ---
 
 # Layer merge of objects
@@ -78,6 +78,49 @@ Run from `creatio-knowledge-base/no-code/tools`. `E` is the evidence folder.
     its line. The merged packages are the human's to pull back and commit (`describe.py review <package>` sorts a pulled
     package before a commit); you commit nothing.
 
+## Package merge evidence
+
+To fold a child package into its parent, use `describe.py merge-package` and `describe.py merge-run` (`describe/README.md`).
+A child replacing an object or page the parent defines folds into it (only two definitions are `name-clash`), surfacing element
+or Classic method collisions inside `<kind>:<Schema>:layer-merge` (`element:` / `method:` IDs); name-swapped `Files/` print `same`.
+
+1. **Plan and decisions.** `describe.py merge-package <ws> <child> --into <parent> -e <env> [--decisions <file>]`.
+   Save stop IDs in `merge-decisions.json` beside `E` (`[{"id","choice","by","on","why"}]`; resolved lines print `decided <id>: <choice>`).
+   Unknown IDs, unoffered choices, `path-clash` (different bytes) and red cases are never choices; `accept` is never a choice for `order`, `layer-merge`/`element`/`method`, `unknown-body` or `name-clash`.
+
+| Stop kind / ID | Choices | Effect |
+| --- | --- | --- |
+| `layer-merge` (`element:<Schema>:<El>`, `method:<Schema>:<M>`), `client:<Schema>:unknown-body` | `upper`, `lower`, `skip` | keeps chosen op/method/body; `skip` leaves schema in child |
+| `order:<Schema>:<Layer>` (disjoint page layer = `note order`), `layer-merge` (no fold), `name-clash`, `unsupported-layer`, `binding-merge` | `skip` | leaves schema/binding in child; child and its app stay |
+| `sql:*:reruns-on-install`, `csharp:*`, `files:*:child-path`, `source:*`, `*:custom-layer` | `accept` | proceeds with the planned move |
+| `proof:*`, `compare:<Schema>:differs` | `accept` | records reviewed proof/snapshot difference on `--continue` |
+| `files:<path>:path-clash` (different bytes) | none | hard stop: resolve by hand before applying |
+
+2. **Run.** `describe.py merge-run <ws> <child> --into <parent> -e <env> --evidence <folder> [--decisions <file>] [--no-db-backup] [--keep-app] [--push-flags "<flags>"] [--apply] [--continue] [--tests-root <folder>]`
+   (without `--apply`: rehearsal ending with `rehearsal: nothing written` after baseline snapshots).
+   1. **Plan** -> `E/plan.txt` (stops exit 1).
+   2. **Backups** (`--apply`) -> `E/backup/`, `E/backup-package.log`, `E/backup-database.log` (`pg_dump` custom dump via
+      `PGSERVICE` / `db.pgToolsPath`; `--no-db-backup` records an explicit override).
+   3. **Cases and tests before** -> `E/cases.txt`, `E/cases/` (keeps hand-edited cases without the generated header and
+      hand-written smoke cases), `E/before/<tier>/report.*`, `run.txt`, `E/before/passed.txt`, `E/before/process.json`.
+      `--tests-root`'s `Configuration` host must match `-e` or the run stops before baseline; integration runs before e2e.
+   4. **Baseline fingerprint and snapshots** -> `E/before/fingerprint.json`, `E/before/<Schema>.snapshot`, `E/before/audit.txt`.
+   5. **Merge, depends and pushes** -> `E/merge.txt`, `E/dependencies.log`, `E/push.log` (`E/push-pending.txt` on stop).
+      `depends apply` sets parent deps before push and redirects workspace and site-only (e.g. `Custom`) deps after pushes,
+      falling back to SQL on `SysPackageDependency` when clio refuses file-installed/third-party packages. Every push passes
+      `--skip-drift` plus `--push-flags` (fresh packages: `"--skip-stale-bin --skip-sql-dates --skip-foreign-files"`);
+      a failed parent compile retries with `--bump-date` for the folded schemas.
+   6. **Child removal** -> `E/application.log` (`E/paused.txt` / `E/application-pending.txt`, exit 3): skipped if `skip` left
+      items in the child; removes a single-child app via `clio uninstall-app-remote`, or for a child without an application
+      runs `clio unlock-package` then `clio delete-pkg-remote`. `--keep-app` or a refused delete pauses for manual removal;
+      `--continue` after `--keep-app` compares and tests, it does not remove the child.
+   7. **Closing proof** -> `E/after/<Schema>.snapshot`, `E/after/audit.txt`, `E/compare.txt` (`--ignore-layers`); fingerprint
+      (`E/after/fingerprint.json`, `E/fingerprint.txt`: schema UIds/row counts minus child layers, SQL bookkeeping, setting digests,
+      bound-table counts, package deps, no new `Custom` layers); reruns integration then e2e (`E/after/<tier>/`, `E/after/passed.txt`,
+      `E/after/process.json`, `E/tests-compare.txt`: passed counts per tier, masked record-added signal runs, timer triggers, smoke
+      cases for unconditional elements, no console check). Review any `proof:*` difference before recording `accept` and running `--continue`.
+   8. **Last line**: `merged <child> into <parent>: N layers, M moves, tests K/K before and after, compare same` (or `compare accepted differences`), or the first stop.
+
 ## Never
 
 - merge without `-e`, without the backup zip, or with the test utility pointed at another site;
@@ -86,6 +129,9 @@ Run from `creatio-knowledge-base/no-code/tools`. `E` is the evidence folder.
 - push the removed layers' packages before the target;
 - touch processes, DCM or rule addons: the toolkit refuses them (`merge writes objects and pages only`); they stay as they are;
 - read or copy a client's record values into a case: the fixture's values are made up; `records("sample")` is for looking;
+- apply a `layer ... merge` line without deciding every collision (`element:` / `method:`) in `merge-decisions.json`;
+- pass `--no-db-backup` on a client's environment without the human's approval line in the report;
+- explain away a red baseline case (fix the baseline or stop; `accept` is never a choice for a red case);
 - commit, branch or push to git.
 
 No tool answers a step? Call `report_gap(kind="missing"|"misbehaved"|"by-hand", need, instead, script=<the file you wrote>, text=<a one-line query or command with no file>, task=)`

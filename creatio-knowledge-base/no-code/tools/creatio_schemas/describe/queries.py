@@ -967,10 +967,16 @@ def q_c_callers(c, name, f):
 
 
 def q_c_outline(c, name, f):
-    """`outline`: methods, attributes and messages with line numbers (S33-T07)."""
+    """`outline`: Classic sections with line numbers and the diff operation count."""
     from ..classicui.methods import outline
 
-    return "\n".join(outline(c)) or "(no attributes, messages or methods)"
+    return "\n".join(outline(c)) or "(no outline sections)"
+
+
+def q_c_rules(c, name, f):
+    from ..classicui.layout import rule_lines
+
+    return "\n".join(rule_lines(c.package, c.name, section="businessRules"))
 
 
 def q_c_find_js(c, name, f):
@@ -1011,7 +1017,7 @@ def q_c_map(c, name, f):
     return "\n".join(cut(lines, int(f.get("limit", DEFAULT_LIMIT)), offset=int(f.get("offset", 0)))) or "(no inserts)"
 
 
-CLASSIC = {"where": q_c_where, "map": q_c_map, "callers": q_c_callers, "outline": q_c_outline, "diff": q_c_diff, "element": q_c_element, "methods": q_c_methods_js, "method": q_c_method_js, "find": q_c_find_js,
+CLASSIC = {"where": q_c_where, "map": q_c_map, "callers": q_c_callers, "outline": q_c_outline, "rules": q_c_rules, "diff": q_c_diff, "element": q_c_element, "methods": q_c_methods_js, "method": q_c_method_js, "find": q_c_find_js,
            "messages": lambda c, n, f: _entries(c.messages()), "attributes": lambda c, n, f: _entries(c.attributes()),
            "details": lambda c, n, f: _entries(c.details()), "mixins": lambda c, n, f: _entries(c.mixins())}
 

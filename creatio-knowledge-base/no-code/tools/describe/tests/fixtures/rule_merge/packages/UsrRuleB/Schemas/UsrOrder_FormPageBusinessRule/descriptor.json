@@ -1,0 +1,15 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-00000000010b",
+    "Name": "UsrOrder_FormPageBusinessRule",
+    "Parent": {
+      "UId": "5d2a1c3e-0000-4000-8000-000000000100",
+      "Name": "UsrOrder_FormPageBusinessRule"
+    },
+    "ExtendParent": true,
+    "ManagerName": "AddonSchemaManager",
+    "Caption": "Order form page (Business rules)",
+    "DependsOn": [],
+    "ModifiedOnUtc": "\/Date(1796432295000)\/"
+  }
+}

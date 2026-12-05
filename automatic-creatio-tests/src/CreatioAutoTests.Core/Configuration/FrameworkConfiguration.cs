@@ -14,6 +14,9 @@ public sealed class ConfigurationPaths
     /// <summary>Directory holding one file per page, each with that page's elements.</summary>
     public string PagesDirectory { get; set; } = "Configuration/pages";
 
+    /// <summary>True for the commands that need no page file: an empty or absent pages folder is then not an error.</summary>
+    public bool AllowEmptyPages { get; set; }
+
     /// <summary>Relative path of object creation workflow definitions.</summary>
     public string Objects { get; set; } = "Configuration/objects.config.json";
 
@@ -79,9 +82,12 @@ public sealed class FrameworkConfiguration
 
     /// <summary>Configuration/pages, then every <c>PagesFolders</c> entry (relative to the root; a missing one gives nothing).</summary>
     private static IReadOnlyList<PageDefinition> LoadPages(ConfigurationLoader loader, ConfigurationPaths paths, EnvironmentConfig environment, string root) =>
-        loader.LoadPages(paths.PagesDirectory)
+        loader.LoadPages(paths.PagesDirectory, allowEmpty: paths.AllowEmptyPages)
             .Concat(environment.PagesFolders.SelectMany(f => loader.LoadPages(Path.GetFullPath(f, root), optional: true)))
             .ToArray();
+
+    /// <summary>The pages directory under the root: where analysis writes, wherever the process was started.</summary>
+    public string PagesDirectoryPath => Path.GetFullPath(_paths.PagesDirectory, _rootDirectory);
 
     /// <summary>Target instance address and users loaded for this run.</summary>
     public EnvironmentConfig Environment { get; }
@@ -157,6 +163,7 @@ public sealed class FrameworkConfiguration
         ConfigurationPaths? paths = null)
     {
         paths ??= new ConfigurationPaths();
+        rootDirectory = Path.GetFullPath(rootDirectory);
         var loader = new ConfigurationLoader(rootDirectory);
 
         var environment = loader.Load<EnvironmentConfig>(paths.Environment);

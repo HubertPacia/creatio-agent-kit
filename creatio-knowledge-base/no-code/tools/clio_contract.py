@@ -25,7 +25,9 @@ WRAPPED = (
     "manage-user", "pull-pkg",  # S57-T03: the transport adapters wrap them
     "add-package", "call-service", "compile-package", "create-workspace", "execute-sql-script", "get-page",
     "last-compilation-log", "new-test-project", "push-pkg", "restart-web-app", "save-state", "set-feature",
-    "show-diff", "update-page",
+    "show-diff", "uninstall-app-remote",  # S59-T09: describe/merge_run.py removes the child app
+    "unlock-package", "delete-pkg-remote",
+    "update-page",
 )
 _HEADING = re.compile(r"^[A-Z][A-Z ]+$")
 _OPTION = re.compile(r"^\s+(--[\w-]+)\s+(?:(-\w)\s+)?(.*)$")

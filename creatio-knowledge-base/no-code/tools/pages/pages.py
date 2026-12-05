@@ -15,7 +15,8 @@
     python pages.py remove    <package> <Page> <Element>
     python pages.py validate  <package> <Page>
     python pages.py audit     <package> <Page> [--all]
-    python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Configuration/pages/UsrOrderForm.json] [--compare <page file>] [--culture en-US]
+    python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Configuration/pages/UsrOrderForm.json] [--compare <page file>]
+                                [--culture en-US] [--env <env>] [--workspace <ws>] [--project <project.json>]
 
 `new` makes a page for an object that already exists (scaffold makes pages only with a new object): the template's page,
 then a field per --fields column (default: every own column of the object); an existing page is refused. It is built in
@@ -33,7 +34,11 @@ shows what the browser got.
 `from-schema` writes the UI test utility's page file (Configuration/pages/<name>.json) from the page
 schema, without a browser: one element per control the utility has a type for, `code` = the element
 name, the label as the page shows it, grids with their columns, the template's own buttons and tabs.
-`--compare` prints what differs from an existing page file (exit code 1 when anything does).
+With `--env`, `--workspace` or `--project`, every layer of the page is folded first (site copies read
+from SysSchemaContent with `--env` / `--project`). A Classic page (a `diff` body, no view config) is always folded, its
+parent pages first, into a `"type": "ClassicUI"` file: fields by their column, tabs and the `Tabs` panel, buttons,
+details by their schema. `--compare` prints `same` or what differs from an
+existing page file (exit code 1 when anything does).
 """
 
 import json
@@ -45,8 +50,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scaffold"))
 
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
 from creatio_schemas import jscheck  # noqa: E402
+from creatio_schemas.environment import open_environment  # noqa: E402
 from creatio_schemas.files import write_text  # noqa: E402
 from creatio_schemas.page import PageSchema, compare_page_files  # noqa: E402
+from creatio_schemas.classicui import ClassicSchema  # noqa: E402
+from creatio_schemas.page.fold import folded_page_file, is_freedom  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
 
 
@@ -152,14 +160,41 @@ def remove(page, a):
     print(f"remove {a.element}")
 
 
-def from_schema(page, a):
-    culture = a.culture
-    if not culture:  # the labels the browser shows: the package's primary culture, from the index
-        from creatio_schemas.describe.index import PackageIndex
-        idx = PackageIndex(page.package)
-        idx.refresh()
-        culture = idx.data.get("culture")
-    data, notes = page.page_file(a.name, culture)
+def _project_workspace(project: str) -> Path | None:
+    path = Path(project)
+    ws = (json.loads(path.read_text(encoding="utf-8-sig")).get("package") or {}).get("workspace")
+    if not ws:
+        return None
+    p = Path(ws)
+    return p if p.is_absolute() else path.resolve().parent / p
+
+
+def _primary_culture(package: Path, workspace: Path | None = None) -> str | None:
+    from creatio_schemas.describe.index import PackageIndex, packages_of
+    target = package if (package / "descriptor.json").is_file() else (packages_of(workspace)[0] if workspace else None)
+    if target is None:
+        return None
+    idx = PackageIndex(target)
+    idx.refresh()
+    return idx.data.get("culture")
+
+
+def from_schema(_, a):
+    pkg = Path(a.package)
+    if a.env or a.workspace or a.project:
+        ws = Path(a.workspace) if a.workspace else (_project_workspace(a.project) if a.project else None)
+        if ws is None:
+            resolved = pkg.resolve()
+            ws = resolved.parent if (resolved / "descriptor.json").is_file() else resolved
+        env = open_environment(a.env, a.project if not a.env else None) if (a.env or a.project) else None
+        culture = a.culture or _primary_culture(pkg, ws)
+        data, notes = folded_page_file(ws, a.page, a.name, culture, env)
+    elif ClassicSchema.is_classic(pkg, a.page) and not is_freedom(pkg / "Schemas" / a.page, a.page):  # a Classic page folds its workspace layers
+        data, notes = folded_page_file(pkg.resolve().parent, a.page, a.name, a.culture or _primary_culture(pkg))
+    else:
+        page = PageSchema(pkg, a.page)
+        culture = a.culture or _primary_culture(page.package)
+        data, notes = page.page_file(a.name, culture)
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"  # the layout analyse writes: two spaces, LF, no BOM
     if a.out:
         write_text(Path(a.out), text, False)
@@ -170,7 +205,7 @@ def from_schema(page, a):
         print(f"# {note}")
     if a.compare:
         diff = compare_page_files(json.loads(Path(a.compare).read_text(encoding="utf-8-sig")), data)
-        print("\n".join(diff) if diff else f"no difference from {a.compare}")
+        print("\n".join(diff) if diff else f"same (no difference from {a.compare})")
         return 1 if diff else 0
     return 0
 
@@ -253,12 +288,16 @@ def build() -> CommandLine:
     p.add_argument("--name", help="the page name cases `open`; default <Object>Form for <Object>_FormPage")
     p.add_argument("--culture", help="the culture of the labels (the browser's language); default the package's primary culture")
     p.add_argument("--out", help="file to write (default: print)")
-    p.add_argument("--compare", metavar="PAGE_FILE", help="print the differences from this page file")
+    p.add_argument("--compare", metavar="PAGE_FILE", help="print `same` or the differences from this page file")
+    p.add_argument("--env", help="clio environment: fold every layer of the page in site order (site-only layers read from SysSchemaContent)")
+    p.add_argument("--workspace", help="workspace folder (default: the package's parent folder); folds every workspace layer in dependency order")
+    p.add_argument("--project", help="project.json: gives --env and --workspace at once")
     return c
 
 
 def main(argv=None) -> int:
-    return build().run(sys.argv[1:] if argv is None else argv, lambda a: None if a.command in ("new", "replace", "layout") else PageSchema(Path(a.package), a.page))
+    return build().run(sys.argv[1:] if argv is None else argv,
+                       lambda a: None if a.command in ("new", "replace", "layout", "from-schema") else PageSchema(Path(a.package), a.page))
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ public sealed class ClassicTypeResolutionTests
         ["TextEdit"] = "Text", ["MemoEdit"] = "RichText", ["IntegerEdit"] = "Integer",
         ["FloatEdit"] = "Decimal", ["MoneyEdit"] = "Decimal", ["CheckBoxEdit"] = "Boolean",
         ["DateEdit"] = "Date", ["TimeEdit"] = "Time", ["LookupEdit"] = "Lookup", ["ComboBoxEdit"] = "Lookup",
+        ["HtmlEdit"] = "RichText", ["PhoneEdit"] = "Phone",
     };
 
     /// <summary>
@@ -78,7 +79,7 @@ public sealed class ClassicTypeResolutionTests
         var classic = UiElementRegistry.Discover().RegistrationsOf(UiGeneration.ClassicUI);
         var fromRegistry = new Dictionary<string, string>();
         foreach (var registration in classic
-                     .Where(r => r.ValueKind is not (ValueKind.None or ValueKind.Tab or ValueKind.Stage) && r.TypeName != "Detail")
+                     .Where(r => r.ValueKind is not (ValueKind.None or ValueKind.Tab or ValueKind.Stage) && r.TypeName is not ("Detail" or "SectionSearch"))
                      .OrderBy(r => r.Controls.Count).ThenBy(r => r.TypeName, StringComparer.Ordinal))
         {
             foreach (var control in registration.Controls)
@@ -120,12 +121,51 @@ public sealed class ClassicSnapshotCollectionTests
 {
     private static readonly IReadOnlyDictionary<string, string> Map = new Dictionary<string, string>
     {
-        ["TextEdit"] = "Text", ["DateEdit"] = "Date", ["TimeEdit"] = "Time", ["ComboBoxEdit"] = "Lookup", ["CheckBoxEdit"] = "Boolean",
+        ["TextEdit"] = "Text", ["DateEdit"] = "Date", ["TimeEdit"] = "Time", ["ComboBoxEdit"] = "Lookup", ["CheckBoxEdit"] = "Boolean", ["HtmlEdit"] = "RichText",
     };
 
-    private static System.Text.Json.JsonElement Snapshot(string controls, string buttons = "[]", string details = "[]", string tabs = "null", string stage = "null") =>
+    private static System.Text.Json.JsonElement Snapshot(string controls, string buttons = "[]", string details = "[]", string tabs = "null", string stage = "null", string unknown = "[]", string search = "null") =>
         System.Text.Json.JsonDocument.Parse(
-            "{\"controls\":" + controls + ",\"buttons\":" + buttons + ",\"details\":" + details + ",\"tabs\":" + tabs + ",\"stage\":" + stage + ",\"unknown\":[]}").RootElement;
+            "{\"controls\":" + controls + ",\"buttons\":" + buttons + ",\"details\":" + details + ",\"tabs\":" + tabs + ",\"stage\":" + stage + ",\"search\":" + search + ",\"unknown\":" + unknown + "}").RootElement;
+
+    [Test]
+    public void Controls_the_page_could_not_map_are_listed_and_the_section_search_is_recorded()
+    {
+        var collector = new ClassicPageAnalyzer.ClassicSnapshotCollector(Map, includeHidden: true);
+
+        collector.Add(Snapshot("[]", unknown: "[{\"control\":\"PhoneEdit\",\"name\":\"\"}]", search: "{\"visible\":true}",
+            details: "[{\"schema\":\"UsrOrderSectionV2\",\"caption\":\"Orders\",\"columns\":[],\"tiles\":[\"<div><span>UsrOrder 1</span></div><div class=\\\"label\\\"><span>Status</span></div><div><span>New</span></div>\"],\"visible\":true,\"buttons\":[]}]"));
+
+        Assert.That(collector.Unknown.Select(u => u.HostTag), Is.EqualTo(new[] { "PhoneEdit" }));
+        Assert.That(collector.Elements.Any(e => e.Type == "SectionSearch"), Is.True);
+        Assert.That(collector.Elements.Single(e => e.Type == "Detail").Columns, Is.EqualTo(new[] { "Status" }));
+    }
+
+    [Test]
+    public void An_html_editor_is_recorded_under_its_name_as_a_rich_text()
+    {
+        var collector = new ClassicPageAnalyzer.ClassicSnapshotCollector(Map, includeHidden: true);
+
+        collector.Add(Snapshot("[{\"name\":\"Notes\",\"control\":\"HtmlEdit\",\"column\":\"Notes\",\"label\":\"Notes\",\"required\":false,\"readonly\":false,\"visible\":true}]"));
+
+        var notes = collector.Elements.Single();
+        Assert.That((notes.Code, notes.Type), Is.EqualTo(("Notes", "RichText")));
+    }
+
+    [Test]
+    public void A_control_name_that_is_not_a_schema_name_is_not_recorded_and_a_gridless_detail_is_kept()
+    {
+        var collector = new ClassicPageAnalyzer.ClassicSnapshotCollector(Map, includeHidden: true);
+        const string notes = "{\"name\":\"Notes\",\"control\":\"HtmlEdit\",\"column\":\"Notes\",\"label\":\"Notes\",\"required\":false,\"readonly\":false,\"visible\":true}";
+        const string textarea = "{\"name\":\"NotesHtmlEdit-html-edit-textarea\",\"control\":\"HtmlEdit\",\"column\":\"\",\"label\":\"\",\"required\":false,\"readonly\":false,\"visible\":true}";
+
+        collector.Add(Snapshot("[" + notes + "," + textarea + "]",
+            details: "[{\"schema\":\"UsrOrderLinkDetail\",\"caption\":\"Links\",\"columns\":[],\"tiles\":[],\"visible\":true,\"buttons\":[]}]"));
+
+        Assert.That(collector.Elements.Where(e => e.Type == "RichText").Select(e => e.Code), Is.EqualTo(new[] { "Notes" }));
+        var detail = collector.Elements.Single(e => e.Type == "Detail");
+        Assert.That((detail.Code, detail.Label, detail.Columns), Is.EqualTo(("UsrOrderLinkDetail", "Links", (IReadOnlyList<string>?)null)));
+    }
 
     private const string HeaderField =
         "{\"name\":\"LOOKUPceebb14a\",\"control\":\"ComboBoxEdit\",\"column\":\"UsrTypeCargo\",\"dataValueType\":10,\"label\":\"Cargo\",\"required\":true,\"readonly\":false,\"visible\":true}";
@@ -149,6 +189,20 @@ public sealed class ClassicSnapshotCollectionTests
             Assert.That(collector.Elements[0].Name, Is.EqualTo("LOOKUPceebb14a"));
             Assert.That(collector.Elements[0].Required, Is.True);
         });
+    }
+
+    [Test]
+    public void The_column_own_control_takes_the_column_code_from_a_profile_copy_recorded_first()
+    {
+        var collector = new ClassicPageAnalyzer.ClassicSnapshotCollector(Map, includeHidden: false);
+        const string profile = "{\"name\":\"UsrTitleProfile\",\"control\":\"TextEdit\",\"column\":\"UsrTitle\",\"label\":\"Title\",\"required\":false,\"readonly\":false,\"visible\":true}";
+        const string own = "{\"name\":\"UsrTitle\",\"control\":\"TextEdit\",\"column\":\"UsrTitle\",\"label\":\"Title\",\"required\":false,\"readonly\":false,\"visible\":true}";
+
+        collector.Add(Snapshot("[" + profile + "]"));
+        collector.Add(Snapshot("[" + profile + "," + own + "]"));
+
+        Assert.That(collector.Elements.Select(e => e.Code), Is.EquivalentTo(new[] { "UsrTitle", "UsrTitleProfile" }));
+        Assert.That(collector.Unknown, Is.Empty);
     }
 
     [Test]

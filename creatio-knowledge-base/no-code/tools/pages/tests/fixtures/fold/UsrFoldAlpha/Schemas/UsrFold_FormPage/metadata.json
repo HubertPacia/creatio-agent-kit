@@ -1,0 +1,12 @@
+= MetaData.Schema.UId "f5ff460e-bcf7-42aa-99ee-054993de0ba7"
+= MetaData.Schema.A5 "5d2a1c3e-0000-4000-8000-000000000002"
++ MetaData.Schema.B2 {
+  "UId": "f7c1a65a-22b1-40f4-9a69-668730bb6ee4",
+  "A2": "UsrAlphaField_renamed",
+  "A3": "f5ff460e-bcf7-42aa-99ee-054993de0ba7",
+  "A4": "f5ff460e-bcf7-42aa-99ee-054993de0ba7",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000002"
+}
+= MetaData.Schema.B6 "5d2a1c3e-0000-4000-8000-000000000002"
++ MetaData.Schema.B7 true
+= MetaData.Schema.HD1 "1fce39cb-cc62-4925-b8fd-1e9a2b988154"

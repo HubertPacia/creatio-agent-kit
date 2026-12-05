@@ -1,0 +1,72 @@
+﻿{
+  "MetaData": {
+    "Schema": {
+      "ManagerName": "AddonSchemaManager",
+      "UId": "0fec1081-4e52-4b07-af93-84f726ea12fc",
+      "A2": "UsrFold_FormPageBusinessRule",
+      "A5": "5d2a1c3e-0000-4000-8000-000000000001",
+      "B1": [],
+      "B2": [],
+      "B3": [],
+      "B6": "5d2a1c3e-0000-4000-8000-000000000001",
+      "B8": "8.2.3.1351",
+      "AD1": "1fce39cb-cc62-4925-b8fd-1e9a2b988154",
+      "AD2": "ClientUnitSchemaManager",
+      "AD3": "BusinessRule",
+      "AD5": "3a2d6f51-1bfc-4c17-aacb-b53de4866b7c",
+      "AD4": {
+        "JI0": "Terrasoft.Core.BusinessRules.BusinessRules",
+        "BRS1": [
+          {
+            "JI0": "Terrasoft.Core.BusinessRules.BusinessRule",
+            "UId": "5d2a1c3e-0000-4000-8000-000000000201",
+            "BR1": [
+              {
+                "JI0": "Terrasoft.Core.BusinessRules.Models.BusinessRuleCase",
+                "UId": "5d2a1c3e-0000-4000-8000-000000000211",
+                "BRC1": {
+                  "JI0": "Terrasoft.Core.BusinessRules.Models.Conditions.BusinessRuleGroupCondition",
+                  "UId": "34966e41-75b2-4821-aa25-8fcf78633561",
+                  "BGC1": 1,
+                  "BGC2": [
+                    {
+                      "JI0": "Terrasoft.Core.BusinessRules.Models.Conditions.BusinessRuleCondition",
+                      "UId": "6745c398-69e2-478c-8433-aa2a72e749df",
+                      "BCO1": {
+                        "JI0": "Terrasoft.Core.BusinessRules.Models.Expressions.BusinessRuleAttributeExpression",
+                        "UId": "922b9fd5-be6f-4375-bd29-ddae17a6d176",
+                        "BRE2": "AttributeValue",
+                        "BRX1": "UsrAlphaField"
+                      },
+                      "BCO3": 1
+                    }
+                  ]
+                },
+                "BRC2": [
+                  {
+                    "JI0": "Terrasoft.Core.BusinessRules.Models.Actions.BusinessRuleActionShowElement",
+                    "UId": "5d2a1c3e-0000-4000-8000-000000000221",
+                    "BRA4": "UsrAlphaField"
+                  }
+                ]
+              }
+            ],
+            "BR2": [
+              {
+                "JI0": "Terrasoft.Core.BusinessRules.Models.Trigger",
+                "UId": "0a6907d2-ffd7-48ef-b5a1-a356f842be14",
+                "BRT1": "UsrAlphaField"
+              },
+              {
+                "JI0": "Terrasoft.Core.BusinessRules.Models.Trigger",
+                "UId": "af671ce2-a290-45a1-9d10-ff5989fc776f",
+                "BRT2": 2
+              }
+            ],
+            "BR3": "BusinessRule_33279f4"
+          }
+        ]
+      }
+    }
+  }
+}

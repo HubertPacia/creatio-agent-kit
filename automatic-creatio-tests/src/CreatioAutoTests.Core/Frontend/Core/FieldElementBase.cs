@@ -67,6 +67,22 @@ public abstract class FieldElementBase
                || lockIcons > 0;
     }
 
+    /// <summary>
+    /// Leaves the input the way a person does, then lets the page settle: Freedom UI commits a value and fires the
+    /// page rules bound to it on blur, so without it the next line races the rule.
+    /// </summary>
+    protected async Task CommitAsync(ILocator input)
+    {
+        await input.BlurAsync().ConfigureAwait(false);
+        try
+        {
+            await Page.WaitForLoadStateAsync(LoadState.NetworkIdle, new PageWaitForLoadStateOptions { Timeout = 2000 }).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+    }
+
     private async Task<string> SafeLabelClassAsync()
     {
         try

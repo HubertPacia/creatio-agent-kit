@@ -26,9 +26,9 @@ namespace CreatioAutoTests.Frontend.Classic.Composite;
 /// </summary>
 [UiElement("Detail", Generation = UiGeneration.ClassicUI, Controls = new[] { "Detail" },
     ValueKind = ValueKind.Number, Options = typeof(ClassicDetailOptions))]
-public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEditableAware, IRowed, IRecordAddable
+public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEditableAware, IRowPositioned, IRecordAddable
 {
-    private const string RowSelector = ".grid-listed-row, .grid-tiled-row";
+    private const string RowSelector = ".grid-listed-row, .grid-tiled-row, .grid-row.grid-active-selectable";
     private const string CaptionSelector = ".grid-captions [data-item-marker]";
     private const string InlineEditingClass = "configuration-grid";
     private const string ActiveRowSelector = ".configuration-grid-row-active";
@@ -163,21 +163,57 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
             .Contains(InlineEditingClass, StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>Text of every cell of every rendered row, for diagnostics and row assertions.</summary>
+    /// <summary>Text of every cell of every rendered row, for diagnostics and row assertions; a tile is its title and labelled values.</summary>
     public async Task<IReadOnlyList<IReadOnlyList<string>>> GetRowsAsync()
+    {
+        var rows = await ReadRowsAsync().ConfigureAwait(false);
+        return rows.Select(r => r.Cells.Count > 0
+            ? r.Cells
+            : (IReadOnlyList<string>)new[] { ClassicTiles.Describe(ClassicTiles.Parse(r.Html)) }).ToArray();
+    }
+
+    /// <summary>
+    /// Every rendered row as the id, the cells of a grid row and, for a row with no cells (a tile), its HTML. Read in
+    /// one call: a row is an array <c>[id, html-or-empty, cell...]</c>, which crosses Playwright without a type to bind.
+    /// </summary>
+    private async Task<IReadOnlyList<ClassicRowData>> ReadRowsAsync()
     {
         try
         {
             var rows = await Grid.EvaluateAsync<string[][]>(
-                @"(el, selector) => [...el.querySelectorAll(selector)]
-                    .map(r => [...r.querySelectorAll(':scope > [class^=""grid-cols-""]')].map(c => (c.textContent || '').trim()))",
+                @"(el, selector) => [...el.querySelectorAll(selector)].map(r => {
+                    const cells = [...r.querySelectorAll(':scope > [class^=""grid-cols-""]')].map(c => (c.textContent || '').trim());
+                    return [r.id || '', cells.length > 0 ? '' : r.outerHTML, ...cells];
+                })",
                 RowSelector).ConfigureAwait(false);
 
-            return rows ?? Array.Empty<string[]>();
+            return (rows ?? Array.Empty<string[]>())
+                .Select(r => new ClassicRowData(r[0], r.Skip(2).ToArray(), r[1])).ToArray();
+        }
+        catch (PlaywrightException ex)
+        {
+            Logger.LogDebug(ex, "Reading the rows of detail {Code} failed.", Code);
+            return Array.Empty<ClassicRowData>();
+        }
+    }
+
+    /// <summary>The names a tile's title answers to: the primary column's name and caption, from the grid component.</summary>
+    private async Task<IReadOnlyList<string>> PrimaryColumnsAsync()
+    {
+        try
+        {
+            var primary = await EvaluateOnComponentAsync(
+                ClassicIds.DetailGridComponent(Name),
+                "c => { const x = (c.captionsConfig || [])[0]; return x ? [x.name, x.caption].filter(Boolean) : []; }",
+                null).ConfigureAwait(false);
+
+            return primary.ValueKind == JsonValueKind.Array
+                ? primary.EnumerateArray().Select(e => e.GetString() ?? string.Empty).Where(s => s.Length > 0).ToArray()
+                : Array.Empty<string>();
         }
         catch (PlaywrightException)
         {
-            return Array.Empty<string[]>();
+            return Array.Empty<string>();
         }
     }
 
@@ -189,13 +225,43 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
             throw NotFound();
         }
 
-        return await FindRowIdAsync(cells).ConfigureAwait(false) is not null;
+        return await FindRowIndexAsync(cells).ConfigureAwait(false) >= 0;
     }
 
     /// <inheritdoc />
     public async Task SelectRowAsync(IReadOnlyList<RecordAssignment> cells, CancellationToken cancellationToken = default)
     {
         var row = await RequireRowAsync(cells, cancellationToken).ConfigureAwait(false);
+        await SelectAsync(row).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> CountRowsAsync(CancellationToken cancellationToken = default)
+    {
+        if (!await ExistsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw NotFound();
+        }
+
+        return (await ReadRowsAsync().ConfigureAwait(false)).Count;
+    }
+
+    /// <inheritdoc />
+    public async Task SelectRowAtAsync(int position, CancellationToken cancellationToken = default)
+    {
+        var row = await RequireRowAtAsync(position, cancellationToken).ConfigureAwait(false);
+        await SelectAsync(row).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task OpenRowAtAsync(int position, CancellationToken cancellationToken = default)
+    {
+        var row = await RequireRowAtAsync(position, cancellationToken).ConfigureAwait(false);
+        await OpenAsync(row, "row " + position).ConfigureAwait(false);
+    }
+
+    private async Task SelectAsync(ILocator row)
+    {
         await row.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
         await Page.WaitForTimeoutAsync(SettleMs).ConfigureAwait(false);
     }
@@ -203,15 +269,22 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
     /// <summary>
     /// Opens the row's record the way a user does in a Classic list: a double click on the row.
     /// The first cell is the target because any other may be a link to a related record, which a
-    /// click would follow instead. The page that opens is declared by the script with <c>on</c>.
+    /// click would follow instead; a tile has no cells, so the tile itself is double-clicked. The page that
+    /// opens is declared by the script with <c>on</c>.
     /// </summary>
     public async Task OpenRowAsync(IReadOnlyList<RecordAssignment> cells, CancellationToken cancellationToken = default)
     {
         var row = await RequireRowAsync(cells, cancellationToken).ConfigureAwait(false);
+        await OpenAsync(row, "row " + Describe(cells)).ConfigureAwait(false);
+    }
+
+    private async Task OpenAsync(ILocator row, string description)
+    {
         var before = Page.Url;
 
-        await row.Locator(":scope > [class^=\"grid-cols-\"]").First
-            .DblClickAsync(new LocatorDblClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+        var cell = row.Locator(":scope > [class^=\"grid-cols-\"]");
+        var target = await cell.CountAsync().ConfigureAwait(false) > 0 ? cell.First : row;
+        await target.DblClickAsync(new LocatorDblClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
 
         var deadline = DateTime.UtcNow.AddMilliseconds(Context.Settings.PageLoadTimeoutMs);
         while (DateTime.UtcNow < deadline && string.Equals(Page.Url, before, StringComparison.Ordinal))
@@ -221,7 +294,7 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
 
         if (string.Equals(Page.Url, before, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("Double-clicking row " + Describe(cells) + " of '" + Code + "' opened nothing.");
+            throw new InvalidOperationException("Double-clicking " + description + " of '" + Code + "' opened nothing.");
         }
     }
 
@@ -249,7 +322,7 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
         await AnswerMessageBoxAsync(yes: true).ConfigureAwait(false);
         await WaitForRowCountChangeAsync(before, cancellationToken).ConfigureAwait(false);
 
-        if (await FindRowIdAsync(cells).ConfigureAwait(false) is not null)
+        if (await FindRowIndexAsync(cells).ConfigureAwait(false) >= 0)
         {
             throw new InvalidOperationException("Row " + Describe(cells) + " of detail '" + Code + "' is still there after deleting it.");
         }
@@ -314,7 +387,7 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
 
         await WaitForRowCountChangeAsync(before, cancellationToken).ConfigureAwait(false);
 
-        if (await FindRowIdAsync(assignments).ConfigureAwait(false) is null)
+        if (await FindRowIndexAsync(assignments).ConfigureAwait(false) < 0)
         {
             throw new InvalidOperationException(
                 "Detail '" + Code + "' saved a row, but none shows " + Describe(assignments) + ". Rows: " + await DescribeRowsAsync().ConfigureAwait(false));
@@ -418,32 +491,13 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
         return null;
     }
 
-    /// <summary>Id of the first rendered row whose named cells all match, or null.</summary>
-    private async Task<string?> FindRowIdAsync(IReadOnlyList<RecordAssignment> cells)
+    /// <summary>Index among the rendered rows of the first one whose named cells all match, or -1.</summary>
+    private async Task<int> FindRowIndexAsync(IReadOnlyList<RecordAssignment> cells)
     {
-        try
-        {
-            var pairs = cells.Select(c => new[] { c.Column, c.Value }).ToArray();
-            var columns = (await GetColumnsAsync().ConfigureAwait(false)).Select(c => c.ToLowerInvariant()).ToArray();
-            var result = await Grid.EvaluateAsync<string?>(
-                @"(el, [rowSelector, captions, pairs]) => {
-                    const indexes = pairs.map(([col]) => captions.indexOf(col.trim().toLowerCase()));
-                    if (indexes.some(i => i < 0)) { return null; }
-                    for (const row of el.querySelectorAll(rowSelector)) {
-                        const texts = [...row.querySelectorAll(':scope > [class^=""grid-cols-""]')].map(c => (c.textContent || '').trim().toLowerCase());
-                        if (pairs.every(([, value], k) => texts[indexes[k]] === value.trim().toLowerCase())) { return row.id || ''; }
-                    }
-                    return null;
-                }",
-                new object[] { RowSelector, columns, pairs }).ConfigureAwait(false);
-
-            return result;
-        }
-        catch (PlaywrightException ex)
-        {
-            Logger.LogDebug(ex, "Searching the rows of detail {Code} failed.", Code);
-            return null;
-        }
+        var rows = await ReadRowsAsync().ConfigureAwait(false);
+        var columns = rows.Any(r => r.Cells.Count > 0) ? await GetColumnsAsync().ConfigureAwait(false) : Array.Empty<string>();
+        var primary = rows.Any(r => r.Cells.Count == 0) ? await PrimaryColumnsAsync().ConfigureAwait(false) : Array.Empty<string>();
+        return ClassicTiles.FindRow(rows, columns, primary, cells);
     }
 
     private async Task<ILocator> RequireRowAsync(IReadOnlyList<RecordAssignment> cells, CancellationToken cancellationToken)
@@ -453,14 +507,26 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
             throw NotFound();
         }
 
-        var id = await FindRowIdAsync(cells).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(id))
+        var index = await FindRowIndexAsync(cells).ConfigureAwait(false);
+        if (index < 0)
         {
             throw new InvalidOperationException(
                 "Detail '" + Code + "' has no row " + Describe(cells) + ". Rows: " + await DescribeRowsAsync().ConfigureAwait(false));
         }
 
-        return Page.Locator(ClassicIds.Selector(id));
+        return Grid.Locator(RowSelector).Nth(index);
+    }
+
+    private async Task<ILocator> RequireRowAtAsync(int position, CancellationToken cancellationToken)
+    {
+        var count = await CountRowsAsync(cancellationToken).ConfigureAwait(false);
+        if (position > count)
+        {
+            throw new InvalidOperationException(
+                "Detail '" + Code + "' has " + count + " row(s), so there is no row " + position + ". Rows: " + await DescribeRowsAsync().ConfigureAwait(false));
+        }
+
+        return Grid.Locator(RowSelector).Nth(position - 1);
     }
 
     /// <summary>Clicks a message box away: its first button for yes, else whatever single button it has; returns its caption.</summary>
@@ -511,7 +577,7 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
     private async Task<string> DescribeRowsAsync()
     {
         var rows = await GetRowsAsync().ConfigureAwait(false);
-        return rows.Count == 0 ? "(none)" : string.Join(" | ", rows.Take(10).Select(r => string.Join(" / ", r)));
+        return rows.Count == 0 ? "(none)" : string.Join(" | ", rows.Take(20).Select(r => string.Join(" / ", r)));
     }
 
     private static string Describe(IReadOnlyList<RecordAssignment> cells) => string.Join("; ", cells);

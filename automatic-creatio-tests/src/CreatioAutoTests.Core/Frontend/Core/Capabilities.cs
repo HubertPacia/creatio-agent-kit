@@ -200,6 +200,22 @@ public interface IRowed : IUiElement
     Task DeleteRowAsync(IReadOnlyList<Execution.RecordAssignment> cells, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// The element can also name a row by its place, counted from 1, and count its rows: a list whose cells a script
+/// does not know (<c>open-row X first</c>, <c>select-row X row 3</c>, <c>check-row X count gt 0</c>).
+/// </summary>
+public interface IRowPositioned : IRowed
+{
+    /// <summary>The number of rows the element holds.</summary>
+    Task<int> CountRowsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Clicks the row at the 1-based position.</summary>
+    Task SelectRowAtAsync(int position, CancellationToken cancellationToken = default);
+
+    /// <summary>Opens the record of the row at the 1-based position.</summary>
+    Task OpenRowAtAsync(int position, CancellationToken cancellationToken = default);
+}
+
 /// <summary>One rendered row of a grid: the text of the cell asked for and the row's CSS classes.</summary>
 /// <param name="Text">Text of the first non-empty cell, or of the named column's cell.</param>
 /// <param name="Classes">The <c>class</c> list of the row element.</param>

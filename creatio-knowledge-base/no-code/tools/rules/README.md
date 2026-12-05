@@ -36,6 +36,8 @@ python rules.py caption  <package> <Target> <Rule> en-US=".." [ru-RU=".."]
 python rules.py validate <package> <Target>
 python rules.py probe    <package> <Target> Attr[:Type]=value .. --env dev [--trigger Attr ..] [--state Create]
                          entity: run the deployed rules in the platform engine; page: list the rules served to it
+python rules.py to-case  <package> <Target> [--env <env>] [--page-file <file>] [--out <folder>]
+                         write a UI test .act case from the folded rules over every add-on layer
 ```
 
 | command | what it does |
@@ -51,6 +53,7 @@ python rules.py probe    <package> <Target> Attr[:Type]=value .. --env dev [--tr
 | `remove-base` | replacing addon: delete a base rule by UId |
 | `caption` | set a rule caption |
 | `probe` | prove deployed rules on an environment |
+| `to-case` | write an .act UI test case from the folded rules of the target |
 <!-- commands:end -->
 
 `new` reads `environment.platformVersion` from `--project` or from `project.json` in the workspace or its parent,
@@ -149,7 +152,7 @@ One JSON object per rule (a file may hold a list):
 - triggers are derived: every attribute in the conditions (and the filter source) plus
   "data loaded".
 
-## Proving a rule: `probe`
+## Proving a rule: `probe` and `to-case`
 
 Object rules run on the server: `ServiceModel/BusinessRulesEngineService.svc/Execute` is what
 every Freedom UI page calls, so `probe` sends a record state and prints the actions:
@@ -166,9 +169,23 @@ they fire on a change or on a new record. Values: JSON literals or text; `Name:T
 sets the type when the object is not in the workspace (a `null` without a type breaks the
 engine with a NullReference).
 
-Page rules execute in the browser. For a page `probe` calls
-`BusinessRulesManagerService.svc/GetBusinessRules` and lists the rules the page will receive;
-the behaviour itself needs a browser.
+Page rules execute in the browser. The two commands form a pair around a merge:
+
+- **`probe`** (backend tier): for a page, calls `BusinessRulesManagerService.svc/GetBusinessRules`
+  and lists the rules the server delivers to the page (run before and after a merge to confirm no
+  rule was dropped); for an entity, runs the server rule engine directly.
+- **`to-case`** (browser tier): folds `<Target>BusinessRule` over every add-on layer (workspace,
+  and the site with `--env`) and writes an `.act` UI test case with one block per enabled rule
+  (positive setup and assertions, then the condition made false and opposite assertions for
+  `required`/`readonly`/`show`/`hide` and reset checks for `set`), using `--page-file` or the
+  folded page file from `pages.py from-schema`. Disabled rules become `# skipped` lines; filter
+  rules, `sys:` conditions and columns missing from the page become `# stop:` lines.
+
+Replacing add-on layers across packages collapse into one layer through `describe.py merge` and `merge-package` (`creatio_schemas/rules/merge.py`; see [Merge of a rules add-on](../describe/README.md#merge-of-a-rules-add-on)).
+
+```bash
+python rules.py to-case UsrPkg UsrOrder_FormPage --env dev --out tests/UsrPkg/e2e
+```
 
 The designer's view of the same rules: `AddonSchemaDesignerService.svc/GetSchema` with
 `{"addonName":"BusinessRule","targetSchemaUId":"<uid>","targetSchemaManagerName":"EntitySchemaManager","useFullHierarchy":true}`

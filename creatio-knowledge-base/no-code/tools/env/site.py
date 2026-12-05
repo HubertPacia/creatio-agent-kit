@@ -15,6 +15,7 @@ the table disagrees with the verb). A name with several schema rows is an error 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import time
@@ -57,6 +58,68 @@ def switch(env, name: str, off: bool) -> tuple[bool, str]:
     return (n > 0) == off, f"{name} {'off' if off else 'on'} (SysProcessDisabled rows: {n})"
 
 
+def apply_dependencies(env, package: str, descriptor: Path, clio_run=None) -> tuple[bool, str]:
+    """Reconcile the installed dependency names with a package descriptor."""
+    data = json.loads(descriptor.read_text(encoding="utf-8-sig"))["Descriptor"]
+    if data["Name"] != package:
+        raise ValueError(f"descriptor does not belong to {package}")
+    wanted = {item["Name"] for item in (data.get("DependsOn") or [])}
+    if any(not re.fullmatch(r"[\w .-]+", name) for name in wanted | {package}) or package in wanted:
+        raise ValueError("invalid package dependency names")
+    sql = (
+        'select d."Name" as "Name" from "SysPackage" p '
+        'left join "SysPackageDependency" x on p."Id" = x."SysPackageId" '
+        'left join "SysPackage" d on d."Id" = x."DependOnPackageId" '
+        f"""where p."Name" = '{package}'"""
+    )
+
+    def read():
+        rows = env.sql(sql)
+        if not rows:
+            raise ValueError(f"package {package} is absent from the site")
+        return {row["Name"] for row in rows if row["Name"] is not None}
+
+    messages = []
+    before = read()
+    if before == wanted:
+        after = before
+    else:
+        run = clio_run or Clio(env.clio_name).run
+        for action, names in (("add", wanted - before), ("remove", before - wanted)):
+            if names:
+                names_sql = ", ".join(f"'{name}'" for name in sorted(names))
+                args = [f"{action}-package-dependency", "--package-name", package,
+                        "--dependencies", ",".join(sorted(names)), "-e", env.clio_name]
+                try:
+                    output = run(args) or ""
+                    if "[ERR]" in output or "Unable to change" in output:
+                        raise RuntimeError(output)
+                except RuntimeError as exc:
+                    if not re.search(r"Unable to change.*created by third-party publisher or installed from the file archive",
+                                     str(exc), re.I | re.S):
+                        raise
+                    if action == "add":
+                        statement = (
+                            'insert into "SysPackageDependency" ("SysPackageId", "DependOnPackageId") '
+                            'select p."Id", d."Id" from "SysPackage" p cross join "SysPackage" d '
+                            f"""where p."Name" = '{package}' and d."Name" in ({names_sql}) """
+                            'and not exists (select 1 from "SysPackageDependency" x '
+                            'where x."SysPackageId" = p."Id" and x."DependOnPackageId" = d."Id")'
+                        )
+                    else:
+                        statement = (
+                            'delete from "SysPackageDependency" where "SysPackageId" = '
+                            f"""(select "Id" from "SysPackage" where "Name" = '{package}') """
+                            'and "DependOnPackageId" in '
+                            f'(select "Id" from "SysPackage" where "Name" in ({names_sql}))'
+                        )
+                    env.sql_exec(statement)
+                    messages.append(f"sql fallback: {action} {package}: {', '.join(sorted(names))}")
+        after = read()
+    summary = json.dumps({"package": package, "before": sorted(before), "after": sorted(after)})
+    return after == wanted, "\n".join([*messages, summary])
+
+
 def main(argv=None, **env_kw) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-e", "--env", help="clio environment name")
@@ -67,6 +130,10 @@ def main(argv=None, **env_kw) -> int:
     restart_parser.add_argument("--transport", choices=("direct", "clio"), help="site adapter (default: project's transport, else clio)")
     for verb in ("process-off", "process-on"):
         sub.add_parser(verb).add_argument("process")
+    depends = sub.add_parser("depends").add_subparsers(dest="action", required=True)
+    apply = depends.add_parser("apply")
+    apply.add_argument("package")
+    apply.add_argument("--from", dest="descriptor", required=True, type=Path)
     a = p.parse_args(argv)
     try:
         env = open_environment(a.env, a.project, **{k: v for k, v in env_kw.items() if k in ("opener", "clio_run", "timeout")})
@@ -78,6 +145,8 @@ def main(argv=None, **env_kw) -> int:
                 ok, line = result.ok, result.output
             else:
                 ok, line = restart(env, a.wait, **timing, clio_run=env_kw.get("restart_run"))
+        elif a.verb == "depends":
+            ok, line = apply_dependencies(env, a.package, a.descriptor)
         else:
             ok, line = switch(env, a.process, a.verb == "process-off")
     except (ValueError, KeyError, FileNotFoundError, RuntimeError) as e:

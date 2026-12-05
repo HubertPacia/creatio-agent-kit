@@ -1,0 +1,13 @@
+﻿= MetaData.Schema.UId "5d2a1c3e-0000-4000-8000-000000000006"
+= MetaData.Schema.A5 "5d2a1c3e-0000-4000-8000-000000000002"
+= MetaData.Schema.B6 "5d2a1c3e-0000-4000-8000-000000000002"
+= MetaData.Schema.D8 "5d2a1c3e-0000-4000-8000-000000000003"
++ MetaData.Schema.B7 true
+= MetaData.Schema.D5 true
++ MetaData.Schema.D2 {
+  "UId": "5d2a1c3e-0000-4000-8000-000000000010",
+  "A2": "UsrStatus",
+  "A3": "5d2a1c3e-0000-4000-8000-000000000006",
+  "A4": "5d2a1c3e-0000-4000-8000-000000000006",
+  "A5": "5d2a1c3e-0000-4000-8000-000000000002"
+}

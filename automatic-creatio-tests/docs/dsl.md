@@ -44,7 +44,7 @@ The command table lists DSL syntax, targets, and examples.
 | wait | `wait <number> second|minute` | none | `wait 2 second` |
 | end | `end` | none | `end` |
 | analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/<id>" ContactForm` |
-| analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/{id}" ContactForm` |
+| analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/{id}" ContactForm` (the file lands in `<root>/Configuration/pages`, wherever the run was started) |
 | add-record | `add-record <code> set Column=Value;Column=Value` | `IRecordAddable` | `add-record AddressList set Address type=Business;Full address=Main st. 1` |
 | start | `start <process> [with Param=Value;Param=Value]` | none (a configured process) | `start UsrOrder_Process with Amount=10` |
 | check-result | `check-result <parameter> eq|ne|gt|ge|lt|le|contains|startswith|endswith <value>` \| `check-result <parameter> exists` | none (an output of the last started process) | `check-result Verdict eq "big"` |
@@ -59,7 +59,7 @@ The command table lists DSL syntax, targets, and examples.
 | check-distinct | `check-distinct <object> <column> where Column=Value;...` | none (OData) | `check-distinct UsrOrder UsrNumber where UsrName=Bed` |
 | check-row | `check-row <code> Column=Value;Column=Value [not] exists` | `IRowed` | `check-row Products Product=Pump;Quantity=2 exists` |
 | select-row | `select-row <code> Column=Value;Column=Value` | `IRowed` | `select-row Products Product=Pump` |
-| open-row | `open-row <code> Column=Value;Column=Value` | `IRowed` | `open-row Orders Name=14004` then `on OrderClassic` |
+| open-row | `open-row <code> Column=Value;Column=Value` or `open-row <code> first` / `row <n>` | `IRowed` (position: `IRowPositioned`, Classic) | `open-row Orders Name=14004` then `on OrderClassic` |
 | delete-row | `delete-row <code> Column=Value;Column=Value` | `IRowed` | `delete-row Products Product=Pump` |
 | on | `on <page>` | none (a configured page) | `on ProductClassic` |
 | tab | `tab new [as <name>]` \| `tab <number\|name>` | none | `tab new as second` then `open UsrOrderPage for $B` |
@@ -303,6 +303,8 @@ the one literal example kept here; the bundled cases use names). An unquoted wor
 lists the known static values. `--static name=value` (repeatable) adds or replaces a static value for one run, for the id of
 a record a fixture call created seconds ago.
 
+`check <code> is [not] required|readonly|editable` polls the state up to the element timeout, the way `shown` does, so a check right after a `set` waits for the page rule; the failure message names the last state read. A number, date or text field's `set` blurs the input and lets the page settle (up to 2 s of network idle), so the rule bound to the value fires before the next line.
+
 `check <code> exists` also verifies that the rendered caption matches the `label` in the page file under `Configuration/pages`; required and readonly are never asserted implicitly, they are separate lines.
 
 `check <code> is shown` / `is not shown` waits up to the element timeout for a business rule's effect: the
@@ -352,7 +354,7 @@ only addressable after something has changed.
 
 `check-row`, `select-row`, `open-row` and `delete-row` address one row of an element that lists
 records by the values in its cells, named by the column captions as `check-record` names them for
-OData. Nothing is ever addressed by position. `check-row` asserts presence, `select-row` clicks the
+OData. A Classic list can also be addressed by position (`first`, `row <n>`). `check-row` asserts presence, `select-row` clicks the
 row, `open-row` opens its record with a double click (the script then says `on <page>`), and
 `delete-row` deletes it through the element's own delete action and answers the confirmation;
 columns are checked against the element's `columns` during validation when the page file declares
@@ -636,7 +638,8 @@ file carries it as `name`. Pages built with the section wizard name their fields
 | `type` | Classic control(s) | Value kind | Extra members |
 | --- | --- | --- | --- |
 | Text | `TextEdit` | Text | `name`; `pinned` |
-| RichText | `MemoEdit` | Text | `name`; `pinned` |
+| RichText | `MemoEdit`, `HtmlEdit` | Text | `name`; `pinned` |
+| Phone | `PhoneEdit` | Text | `name`; `pinned` |
 | Integer | `IntegerEdit` | Number | `name`; `pinned` |
 | Decimal | `FloatEdit`, `MoneyEdit` | Number | `name`; `pinned` |
 | Boolean | `CheckBoxEdit` | Boolean | `name`; `pinned` |
@@ -695,6 +698,16 @@ lookup through its list, a checkbox by a click, a date in the page's culture) an
 row's own save action. **A detail saves its own records**: a row added or deleted is in the database
 at once, whatever the page's Save button does afterwards. A detail that opens a page per record
 takes `click` on its add button followed by `on <page>`.
+
+A section's list is a `Detail` too, in its grid or its tiled view. A tile has no column captions: its
+title is the list's primary column and each label on it (`Account`, `Status`) is a column, so
+`check-row UsrOrderSectionV2 Name=UsrOrder1 exists` works in both views. Rows can also be addressed
+by position, counted from 1: `open-row <code> first`, `select-row <code> row 2`, and the number of
+rows is checked with `check-row <code> count gt 0` (`eq|ne|gt|ge|lt|le`). `delete-row` still takes cells
+only. The section's search box is the `SectionSearch` element (`set SectionSearch "UsrOrder1"` filters
+the list, `clear SectionSearch` resets it). `analyse` lists a control it saw but could not name, and
+fails at once on an address that carries no page route (Git Bash rewrites `/0/...`; set
+`MSYS_NO_PATHCONV=1`).
 
 The page's own `SaveButton` takes `"isSave": true`, as in Freedom UI: after the click, a message
 box is read as the reason the save failed, and the button has to leave the toolbar, which is how
@@ -772,7 +785,13 @@ creatio-tests schemas Contact          # form pages whose name contains "Contact
 creatio-tests schemas                  # every form page on the instance
 creatio-tests schemas --list-pages     # section pages instead
 creatio-tests schemas Order --classic  # Classic UI pages (ContactPageV2, UsrOrder1Page ...)
+creatio-tests schemas --entity Account            # the form and list pages bound to the object
+creatio-tests schemas --entity Account --classic  # its Classic section, cards and details (the section wizard's list)
 ```
+
+The command is the first word; global options (`--root <dir>`) may come before it. An unknown option after
+`schemas` is an error (exit 2), never the default list. `schemas` and `analyse` need no page file, so they run on a
+root whose `Configuration/pages` is empty.
 
 Each result comes with the address that opens it, ready to paste into `analyse`:
 
@@ -834,7 +853,7 @@ All paths are relative to the working directory.
 | `creatio.env.config.json` (copy `creatio.env.config.example.json`) | `BaseUrl`, optional `AuthUrl`, `Users` (`Username`, `Password`, optional `Name`: what a case writes after `use` when the login should stay out of the cases), optional `CasesFolders`, `AnalysisFolders` and `ProcessCasesFolders` (an absent key means the default `Cases` / `ProcessCases`, an empty list means none), optional `PagesFolders` (page folders read beside `Configuration/pages`, a missing one skipped; a page name found twice is an error naming both files), optional `AllowDevOnly` and `ClioEnvironment` (`# dev-only` cases) |
 | `creatio.site.config.json` | `AuthPath`, optional `ODataBasePath`, optional `ProcessStartPath` (default `/0/ServiceModel/ProcessEngineService.svc/RunProcess`) |
 | `processes/*.json` | one file per process a case may start: `name` and `parameters` (`code`, `type`, `direction`); also read from every `ProcessCasesFolders` folder and, in a `--package` run, from the package's `integration/` - a `.json` that is not valid JSON or has no `name` is skipped and named in a `warning: skipped <path>: <reason>` line of the report |
-| `pages/*.json` | one file per page: `name`, `url`, `type` (`FreedomUI`, the default, or `ClassicUI`), `schema` (Classic only: the page schema name), and `elements` (`code`, `label`, `type`, optional `tab` (the page tab the control lies on: `analyse` writes it for a control shown on one tab only; a command on such a control opens that tab first, so no `click <Tab>` line is needed; a control first seen on a toggle group's other tab, such as the attachments list behind `Attachments`, gets `<group>/<caption>` (`CardButtonToggleGroup/Attachments`) and the line sets the group to that caption first, once more when the control has not appeared within 3 s) and `pinned`, plus type-specific options such as a Classic element's `name` or a Save button's `isSave`). The page is implied by the file, so elements never repeat it. |
+| `pages/*.json` | one file per page: `name`, `url`, `type` (`FreedomUI`, the default, or `ClassicUI`), `schema` (Classic only: the page schema name), and `elements` (`code`, `label`, `type`, optional `tab` (the page tab the control lies on: `analyse` writes it for a control shown on one tab only; a command on such a control opens that tab first, so no `click <Tab>` line is needed; a control first seen on a toggle group's other tab, such as the attachments list behind `Attachments`, gets `<group>/<caption>` (`CardButtonToggleGroup/Attachments`) and the line sets the group to that caption first, once more when the control has not appeared within 3 s), `parent` (the code of the container the element sits in; `pages.py from-schema` writes it, the loader keeps it, nothing else reads it) and `pinned`, plus type-specific options such as a Classic element's `name` or a Save button's `isSave`). The page is implied by the file, so elements never repeat it. |
 | `objects.config.json` | `objects`: `name`, `sectionPage`, `formPage`, `newButton`, `saveButton`, `fields` mapping codes to static-value names |
 | `static.values.json` | object mapping static names to scalar values |
 | `run.config.json` | `httpTimeoutSeconds` (OData and process requests, 180), `headless`, `continueOnFailure`, `runAnalysis`, `viewportWidth`, `viewportHeight`, `elementTimeoutMs`, `absenceTimeoutMs`, `pageCheckTimeoutMs` (the `on <page>` check, 15000), `pollIntervalMs` (`wait-record` / `wait-count`, 1000), `testDataDirectory` (`upload`, `TestData`), `pageLoadTimeoutMs`, `captureConsole` (console errors into the reports), `trace` (a Playwright trace per case), `reportsDirectory`, `reports`, `skipFilePrefix` |

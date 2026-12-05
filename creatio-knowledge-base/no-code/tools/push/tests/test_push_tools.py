@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -1295,6 +1296,16 @@ def test_a_stale_bin_dll_stops_an_assembly_package():
         assert stale_bin(pkg, "UsrPkg") is None  # no Files/cs at all
         cs = pkg / "Files" / "cs"
         cs.mkdir(parents=True)
+        nested = pkg / "Files" / "src" / "cs" / "UsrFolder"
+        nested.mkdir(parents=True)
+        assert stale_bin(pkg, "UsrPkg") is None
+        source = nested / "UsrOrderHelper.cs"
+        source.write_text("class UsrOrderHelper { }", encoding="utf-8")
+        assert stale_bin(pkg, "UsrPkg") == "Files/Bin/UsrPkg.dll is missing while Files/cs holds sources"
+        source.unlink()
+        assert stale_bin(pkg, "UsrPkg") is None
+        nested.rmdir()
+        nested.parent.rmdir()
         (cs / "UsrOrderHelper.cs").write_text("class UsrOrderHelper { }", encoding="utf-8")
         assert stale_bin(pkg, "UsrPkg") == "Files/Bin/UsrPkg.dll is missing while Files/cs holds sources"
         dll = pkg / "Files" / "Bin" / "UsrPkg.dll"
@@ -2042,6 +2053,27 @@ def test_direct_deps_uses_the_fixed_package_read():
             lines, found = fill_dependencies(pkg, clio.execute_sql_rows, ["UsrOrder"], transport=open_transport(clio, "direct"))
         assert found and "UsrOrder" in lines[0] and not clio.calls
         packages.assert_called_once_with("Name eq 'UsrOrder'")
+
+
+def test_bump_date_advances_only_the_named_descriptor():
+    cli = runpy.run_path(str(Path(__file__).resolve().parents[1] / "push.py"))
+    main = cli["main"]
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        schema = pkg / "Schemas" / "UsrOrder"
+        schema.mkdir(parents=True)
+        descriptor = schema / "descriptor.json"
+        original = b'\xef\xbb\xbf{\r\n  "Descriptor": {"ModifiedOnUtc": "\\/Date(1)\\/"}\r\n}'
+        descriptor.write_bytes(original)
+        args = [str(pkg), "-e", "dev", "--bump-date", "UsrOrder"]
+        with patch.dict(main.__globals__, {"push": lambda *args, **kwargs: 0, "details_path": lambda *args: None}):
+            assert main(args + ["--dry-run"]) == 0
+            assert descriptor.read_bytes() == original
+            assert main(args) == 0
+            bumped = descriptor.read_bytes()
+            assert bumped != original
+            assert re.sub(rb"Date\(\d+\)", b"Date(1)", bumped) == original
+            assert main(args + ["--bump-date", "../UsrOrder"]) == 2
 
 
 if __name__ == "__main__":

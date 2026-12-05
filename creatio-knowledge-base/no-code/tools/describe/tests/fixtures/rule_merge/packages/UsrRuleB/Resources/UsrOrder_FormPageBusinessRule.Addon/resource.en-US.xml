@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="AddonConfig.Rules.5d2a1c3e-0000-4000-8000-000000000122.Caption" Value="Rule from B" />
+			<Item Name="Caption" Value="Order form page (Business rules)" />
+		</Items>
+	</Group>
+</Resources>

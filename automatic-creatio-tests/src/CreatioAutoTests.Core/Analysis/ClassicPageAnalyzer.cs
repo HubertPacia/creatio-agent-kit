@@ -1,7 +1,7 @@
 using System.Text.Json;
 using CreatioAutoTests.Frontend;
 using CreatioAutoTests.Frontend.Classic;
-using CreatioAutoTests.Frontend.Registry;
+using CreatioAutoTests.Frontend.Classic.Composite;using CreatioAutoTests.Frontend.Registry;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
 
@@ -34,7 +34,7 @@ public sealed class ClassicPageAnalyzer
     /// (<c>-wrapperEl</c>) and detail grids (<c>grid-...-wrap</c>). Counting only controls let a
     /// detail that arrived a second later be missed on one run and found on the next.
     /// </summary>
-    private const string RenderedNodesSelector = "[id$=\"-el\"], [id$=\"-wrapperEl\"], [id^=\"grid-\"][id$=\"-wrap\"]";
+    private const string RenderedNodesSelector = "[id$=\"-el\"], [id$=\"-wrapperEl\"], [id^=\"grid-\"][id$=\"-wrap\"], .grid-row.grid-active-selectable, .grid-listed-row, .grid-tiled-row";
 
     /// <summary>Terrasoft.DataValueType values the date family is told apart by.</summary>
     private const int DateTimeValueType = 7;
@@ -64,7 +64,8 @@ public sealed class ClassicPageAnalyzer
             // Only data fields are found through their control class; tabs, buttons, details and
             // the stage bar are found through their own structures below.
             if (registration.ValueKind is ValueKind.None or ValueKind.Tab or ValueKind.Stage ||
-                string.Equals(registration.TypeName, "Detail", StringComparison.OrdinalIgnoreCase))
+                string.Equals(registration.TypeName, "Detail", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(registration.TypeName, "SectionSearch", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -112,6 +113,8 @@ public sealed class ClassicPageAnalyzer
 
         var collector = new ClassicSnapshotCollector(_typeByControl, includeHidden);
 
+        // A section's list loads its rows after the page: reading at once finds a grid with no row to take columns from.
+        await WaitForSettledAsync(page).ConfigureAwait(false);
         var snapshot = await ReadAsync(page, schema).ConfigureAwait(false);
         collector.Add(snapshot);
 
@@ -326,15 +329,35 @@ public sealed class ClassicPageAnalyzer
 
         const controls = [];
         const unknown = [];
-        for (const el of document.querySelectorAll('[id^=""' + schema + '""][id$=""-el""]')) {
-            const id = el.id.slice(0, -3);
+        // Some controls (a phone or HTML editor, a profile field) render no '-el' node under their id, so the
+        // components themselves are asked too; the DOM only decides what is visible.
+        const ids = new Set();
+        for (const el of document.querySelectorAll('[id^=""' + schema + '""][id$=""-el""]')) { ids.add(el.id.slice(0, -3)); }
+        try {
+            const all = Ext.ComponentManager.all;
+            const comps = typeof Ext.ComponentManager.getAll === 'function' ? Ext.ComponentManager.getAll()
+                : Object.values((all && all.map) || {});
+            for (const k of comps || []) {
+                if (k && typeof k.id === 'string' && k.id.startsWith(schema) && /Edit(or)?$|Html/.test(k.$className || '')) { ids.add(k.id); }
+            }
+        } catch (e) { }
+        // An HTML editor is also found through its container and its CKEditor instance, whichever the Ext registry shows.
+        for (const el of document.querySelectorAll('[id^=""' + schema + '""][id$=""HtmlEdit""], [id^=""' + schema + '""][id$=""HtmlEdit-el""]')) { ids.add(el.id.replace(/-el$/, '')); }
+        const editors = [];
+        try { for (const key of Object.keys((window.CKEDITOR && window.CKEDITOR.instances) || {})) { if (key.startsWith(schema) && key.length > schema.length) { editors.push(key.slice(schema.length).replace(/(HtmlEdit)?-html-edit-textarea$/, '').replace(/HtmlEdit$/, '')); } } } catch (e) { }
+        for (const id of ids) {
             const c = cmp(id);
             if (!c || !c.$className) { continue; }
+            const el = document.getElementById(id + '-el') || document.getElementById(id);
             const control = c.$className.split('.').pop();
             const rest = id.slice(schema.length);
-            if (!rest.endsWith(control)) { continue; }
-            const name = rest.slice(0, rest.length - control.length);
-            if (!name) { continue; }
+            // An id carries the control's own suffix, which can differ from its class (a phone editor is rendered as
+            // '...TextEdit'): the name is then what is left once the trailing '<Word>Edit' is cut.
+            const name = rest.endsWith(control) ? rest.slice(0, rest.length - control.length) : rest.replace(/[A-Z][a-z]+Edit(or)?$/, '');
+            if (!name || name === rest) {
+                if (/Edit(or)?$/.test(control)) { unknown.push({ control, name: rest }); }
+                continue;
+            }
             const b = c.bindings || {};
             const column = (b.value && b.value.modelItem) || (b.checked && b.checked.modelItem) || null;
             const def = (c.model && c.model.columns && column) ? c.model.columns[column] : null;
@@ -345,24 +368,66 @@ public sealed class ClassicPageAnalyzer
                 dataValueType: def ? def.dataValueType : null,
                 label: text(labelEl) || (def && def.caption) || '',
                 required: !!(labelEl && labelEl.className.indexOf('t-label-is-required') >= 0) || c.isRequired === true || !!(def && def.isRequired),
-                readonly: !!(wrap && wrap.className.indexOf('base-edit-disabled') >= 0) || el.readOnly === true || c.enabled === false,
+                readonly: !!(wrap && wrap.className.indexOf('base-edit-disabled') >= 0) || (!!el && el.readOnly === true) || c.enabled === false,
                 visible: vis(el) || vis(wrap)
             });
         }
 
+        for (const name of editors) {
+            if (controls.some(c => c.name === name)) { continue; }
+            const labelEl = document.getElementById(schema + name + 'Label');
+            const box = document.getElementById(schema + name + 'Container') || document.getElementById('cke_editor_' + schema + name);
+            controls.push({
+                name, control: 'HtmlEdit', column: name, dataValueType: null,
+                label: text(labelEl),
+                required: !!(labelEl && labelEl.className.indexOf('t-label-is-required') >= 0),
+                readonly: false, visible: vis(box)
+            });
+        }
+
         const buttons = buttonsUnder(document, schema);
+
+        const sectionCaption = () => {
+            for (const sel of ['[data-item-marker=""SectionCaption""]', '[id$=""HeaderCaption""]', '[id$=""SectionCaption""]', '[id*=""HeaderCaption""]', '[class*=""section-caption""]', '[class*=""header-caption""]', '[class*=""page-caption""]']) {
+                const t = text([...document.querySelectorAll(sel)].find(vis));
+                if (t) { return t; }
+            }
+            const title = (document.title || '').trim();
+            return title;
+        };
+        const rowSelector = '.grid-listed-row, .grid-tiled-row, .grid-row.grid-active-selectable';
 
         const details = [];
         for (const grid of document.querySelectorAll('[id^=""grid-""][id$=""DataGridGrid-wrap""]')) {
             const detail = grid.id.slice('grid-'.length, grid.id.length - 'DataGridGrid-wrap'.length);
             const container = document.getElementById(detail + 'Container');
             const tools = document.getElementById(detail + 'DetailControlGroup-tools');
+            const columns = [...grid.querySelectorAll('.grid-captions [data-item-marker]')].map(c => c.getAttribute('data-item-marker') || text(c)).filter(Boolean);
+            const gridCmp = cmp(detail + 'DataGridGrid');
+            const first = gridCmp && (gridCmp.captionsConfig || [])[0];
+            details.push({
+                schema: detail,
+                caption: text(document.getElementById(detail + 'DetailControlGroup-caption')) || (detail === schema ? sectionCaption() : ''),
+                columns,
+                primary: first ? (first.caption || first.name || '') : '',
+                tiles: columns.length > 0 ? [] : [...grid.querySelectorAll(rowSelector)].filter(r => !r.querySelector(':scope > [class^=""grid-cols-""]')).slice(0, 5).map(r => r.outerHTML),
+                editable: grid.classList.contains('configuration-grid'),
+                visible: vis(container) || vis(grid),
+                buttons: tools ? buttonsUnder(tools, detail) : []
+            });
+        }
+
+        // A detail that renders no grid (a list of links, say) is still on the page: it is found by its caption or its toolbar.
+        for (const el of document.querySelectorAll('[id$=""DetailControlGroup-caption""], [id$=""DetailControlGroup-tools""]')) {
+            const detail = el.id.replace(/DetailControlGroup-(caption|tools)$/, '');
+            if (!detail || details.some(d => d.schema === detail)) { continue; }
+            const tools = document.getElementById(detail + 'DetailControlGroup-tools');
+            const container = document.getElementById(detail + 'Container');
             details.push({
                 schema: detail,
                 caption: text(document.getElementById(detail + 'DetailControlGroup-caption')),
-                columns: [...grid.querySelectorAll('.grid-captions [data-item-marker]')].map(c => c.getAttribute('data-item-marker') || text(c)).filter(Boolean),
-                editable: grid.classList.contains('configuration-grid'),
-                visible: vis(container) || vis(grid),
+                columns: [], primary: '', tiles: [], editable: false,
+                visible: vis(container) || vis(el),
                 buttons: tools ? buttonsUnder(tools, detail) : []
             });
         }
@@ -393,7 +458,10 @@ public sealed class ClassicPageAnalyzer
             stage = { values, subvalues, visible: vis(document.getElementById('SectionActionsDashboardActionsControlContainer-wrap')) };
         }
 
-        return { controls, buttons, details, tabs, stage, unknown };
+        const qf = document.getElementById(schema + 'QuickFilterModuleContainer');
+        const search = qf && qf.querySelector('input[type=""text""], input:not([type])') ? { visible: vis(qf) } : null;
+
+        return { controls, buttons, details, tabs, stage, search, unknown };
     }";
 
     /// <summary>
@@ -429,10 +497,13 @@ public sealed class ClassicPageAnalyzer
         /// <summary>Records what one snapshot shows, skipping identities already recorded.</summary>
         public void Add(JsonElement snapshot)
         {
-            // Fields: one element per schema name, so that a DateTime column's two controls fold into one.
+            // Fields: one element per schema name, so that a DateTime column's two controls fold into one. The control
+            // whose schema name is the column goes first, so a second control on the column (a profile copy) is the one
+            // that keeps its schema name as its code, whatever the order of the page.
             var byName = snapshot.GetProperty("controls").EnumerateArray()
                 .GroupBy(c => Text(c, "name"), StringComparer.Ordinal)
-                .Where(g => g.Key.Length > 0);
+                .Where(g => g.Key.Length > 0 && !g.Key.Contains('-'))
+                .OrderBy(g => g.Any(p => string.Equals(Text(p, "column"), g.Key, StringComparison.Ordinal)) ? 0 : 1);
 
             foreach (var group in byName)
             {
@@ -463,6 +534,28 @@ public sealed class ClassicPageAnalyzer
                 var code = ChooseCode(column, group.Key, _codes);
                 var first = parts[0];
 
+                // The column's own control (named after the column) takes the column as its code; a second control
+                // bound to it that was recorded first falls back to its schema name. Two controls with one name
+                // cannot clash, so what is still taken is listed, never lost.
+                if (_codes.Contains(code) && string.Equals(code, group.Key, StringComparison.Ordinal))
+                {
+                    var holder = _elements.FindIndex(e => e.Code == code && e.Name is not null);
+                    if (holder >= 0 && !_codes.Contains(_elements[holder].Name!))
+                    {
+                        var moved = _elements[holder].Name!;
+                        _elements[holder] = _elements[holder] with { Code = moved, Name = null };
+                        _codes.Remove(code);
+                        _codes.Add(moved);
+                    }
+                }
+
+                if (_codes.Contains(code))
+                {
+                    _identities.Add(identity);
+                    _unknown.Add(new UnknownControl(string.Join("+", controls), group.Key + " (its code " + code + " is taken)"));
+                    continue;
+                }
+
                 Record(identity, new DiscoveredElement(
                     Code: code,
                     Label: Text(first, "label"),
@@ -477,6 +570,25 @@ public sealed class ClassicPageAnalyzer
                     Uncertainty: null,
                     TypeUndecidable: false,
                     Name: string.Equals(code, group.Key, StringComparison.Ordinal) ? null : group.Key));
+            }
+
+            if (snapshot.TryGetProperty("search", out var search) && search.ValueKind == JsonValueKind.Object)
+            {
+                Record("search", new DiscoveredElement("SectionSearch", string.Empty, "SectionSearch", "QuickFilter",
+                    false, false, Flag(search, "visible"), null, null, null, null, false));
+            }
+
+            if (snapshot.TryGetProperty("unknown", out var unknown) && unknown.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in unknown.EnumerateArray())
+                {
+                    var control = Text(item, "control");
+                    var name = Text(item, "name");
+                    if (control.Length > 0 && !_unknown.Any(u => u.HostTag == control && u.Code == name))
+                    {
+                        _unknown.Add(new UnknownControl(control, name));
+                    }
+                }
             }
 
             foreach (var button in snapshot.GetProperty("buttons").EnumerateArray())
@@ -501,6 +613,11 @@ public sealed class ClassicPageAnalyzer
                 }
 
                 var columns = Strings(detail, "columns");
+                if (columns.Length == 0 && detail.TryGetProperty("tiles", out var tiles) && tiles.ValueKind == JsonValueKind.Array)
+                {
+                    columns = ClassicTiles.Labels(tiles.EnumerateArray().Select(t => ClassicTiles.Parse(t.GetString() ?? string.Empty)).ToArray()).ToArray();
+                }
+
                 Record("detail:" + detailSchema, new DiscoveredElement(detailSchema, Text(detail, "caption"), "Detail", "Detail",
                     false, false, Flag(detail, "visible"), null, columns.Length > 0 ? columns : null, null, null, false));
 

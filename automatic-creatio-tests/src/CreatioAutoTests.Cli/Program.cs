@@ -23,14 +23,26 @@ public static class Program
             return 0;
         }
 
+        var cli = CliArguments.Parse(args);
+        if (cli.UnknownCommand)
+        {
+            Console.Error.WriteLine("Unknown command '" + cli.Command + "'. The command is the first word; the options may come before it.");
+            PrintUsage();
+            return 2;
+        }
+
         // 'analyse <path>' describes a page and writes its configuration; everything else runs tests.
-        var analysing = args.Length > 0 &&
-                        string.Equals(args[0], "analyse", StringComparison.OrdinalIgnoreCase);
+        var analysing = cli.KnownCommand == "analyse";
 
         // 'schemas' answers the question you have before you can analyse anything: what are this
         // instance's pages called. The names are rarely what you would guess.
-        var listingSchemas = args.Length > 0 &&
-                             string.Equals(args[0], "schemas", StringComparison.OrdinalIgnoreCase);
+        var listingSchemas = cli.KnownCommand == "schemas";
+        if (listingSchemas && cli.SchemasError() is { } schemasError)
+        {
+            Console.Error.WriteLine(schemasError);
+            Console.Error.WriteLine(SchemasUsage);
+            return 2;
+        }
 
         var root = GetOption(args, "--root") ?? Directory.GetCurrentDirectory();
         var filter = GetOption(args, "--filter");
@@ -54,7 +66,7 @@ public static class Program
                 })
                 .SetMinimumLevel(verbose ? LogLevel.Debug : LogLevel.Information));
 
-            var paths = new ConfigurationPaths();
+            var paths = new ConfigurationPaths { AllowEmptyPages = listingSchemas || analysing };
             foreach (var (name, value) in StaticOptions(args))
             {
                 paths.StaticOverrides[name] = value;
@@ -75,12 +87,12 @@ public static class Program
 
             if (listingSchemas)
             {
-                return await ListSchemasAsync(provider, args).ConfigureAwait(false);
+                return await ListSchemasAsync(provider, cli).ConfigureAwait(false);
             }
 
             if (analysing)
             {
-                return await AnalyseAsync(provider, args).ConfigureAwait(false);
+                return await AnalyseAsync(provider, cli).ConfigureAwait(false);
             }
 
             var runner = provider.GetRequiredService<TestRunner>();
@@ -109,18 +121,24 @@ public static class Program
         }
     }
 
-    /// <summary>Lists the instance's Freedom UI page schemas and the address that opens each.</summary>
-    private static async Task<int> ListSchemasAsync(IServiceProvider provider, string[] args)
+    private const string SchemasUsage =
+        "usage: schemas [<text>] [--entity <Object>] [--classic] [--list-pages]   (creatio-tests --help)";
+
+    /// <summary>Lists the instance's page schemas, or the schemas bound to one object, and the address that opens each.</summary>
+    private static async Task<int> ListSchemasAsync(IServiceProvider provider, CliArguments cli)
     {
-        var term = args.Length > 1 && !args[1].StartsWith('-') ? args[1] : GetOption(args, "--filter");
-        var suffix = args.Contains("--list-pages")
+        var term = cli.Argument ?? cli.Option("--filter");
+        var suffix = cli.Has("--list-pages")
             ? SchemaDiscoveryService.ListPageSuffix
             : SchemaDiscoveryService.FormPageSuffix;
 
         var discovery = provider.GetRequiredService<SchemaDiscoveryService>();
-        var schemas = args.Contains("--classic")
-            ? await discovery.FindClassicAsync(term).ConfigureAwait(false)
-            : await discovery.FindAsync(term, suffix).ConfigureAwait(false);
+        var entity = cli.Option("--entity");
+        var schemas = entity is not null
+            ? await discovery.FindByEntityAsync(entity, cli.Has("--classic"), term).ConfigureAwait(false)
+            : cli.Has("--classic")
+                ? await discovery.FindClassicAsync(term).ConfigureAwait(false)
+                : await discovery.FindAsync(term, suffix).ConfigureAwait(false);
 
         if (schemas.Count == 0)
         {
@@ -133,7 +151,7 @@ public static class Program
 
         foreach (var schema in schemas)
         {
-            Console.WriteLine("  " + schema.Name);
+            Console.WriteLine("  " + schema.Name + (schema.Kind is null ? string.Empty : "  [" + schema.Kind + "]"));
             Console.WriteLine("      " + schema.AddressTemplate);
         }
 
@@ -141,15 +159,23 @@ public static class Program
     }
 
     /// <summary>Describes one page and writes Configuration/pages/&lt;Name&gt;.json.</summary>
-    private static async Task<int> AnalyseAsync(IServiceProvider provider, string[] args)
+    private static async Task<int> AnalyseAsync(IServiceProvider provider, CliArguments cli)
     {
-        var address = args.Length > 1 && !args[1].StartsWith('-') ? args[1] : GetOption(args, "--path");
+        var address = cli.Argument ?? cli.Option("--path");
         if (string.IsNullOrWhiteSpace(address))
         {
             Console.Error.WriteLine("analyse needs a page address: analyse \"/0/Shell/#Card/Contacts_FormPage/edit/<id>\"");
             return 2;
         }
 
+        var addressError = CreatioAutoTests.Analysis.PagePath.AddressError(address);
+        if (addressError is not null)
+        {
+            Console.Error.WriteLine(addressError);
+            return 2;
+        }
+
+        var args = cli.Args;
         var service = provider.GetRequiredService<PageAnalysisService>();
 
         var (analysis, written) = await service.AnalyseAsync(
@@ -379,6 +405,10 @@ public static class Program
         Console.WriteLine("  schemas [<text>]        list this instance's Freedom UI page schemas");
         Console.WriteLine("      --list-pages         list section pages instead of form pages");
         Console.WriteLine("      --classic            list Classic UI pages (…Page, …PageV2) instead");
+        Console.WriteLine("      --entity <Object>    the schemas bound to the object: form and list pages; with --classic the section,");
+        Console.WriteLine("                           the cards and the details (<text> narrows either list)");
+        Console.WriteLine();
+        Console.WriteLine("  The command is the first word; global options (--root, --static ...) may come before it.");
         Console.WriteLine();
         Console.WriteLine("  analyse \"<page path>\"   describe a page and write Configuration/pages/<Name>.json");
         Console.WriteLine("                          a #CardModuleV2/<Schema> address is analysed as a Classic UI page");

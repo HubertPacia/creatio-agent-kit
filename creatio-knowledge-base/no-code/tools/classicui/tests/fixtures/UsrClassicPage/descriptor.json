@@ -1,0 +1,16 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000001",
+    "PackageVersion": "7.8.0",
+    "Name": "UsrClassicPage",
+    "ModifiedOnUtc": "\/Date(1732030537000)\/",
+    "Maintainer": "Customer",
+    "DependsOn": [
+      {
+        "UId": "a17d52e6-97ab-6f7f-17aa-f0e197e488ea",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtUIv2"
+      }
+    ]
+  }
+}

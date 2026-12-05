@@ -90,6 +90,20 @@ public sealed partial class PagePath
     /// <summary>Builds the edit address used when opening a particular record from this template.</summary>
     public string WithRecord(string recordId) => Url.TrimEnd('/') + "/edit/" + recordId;
 
+    /// <summary>
+    /// Why an address cannot be a page address, or null when it can: it must carry a <c>#Card/</c>,
+    /// <c>#CardModuleV2/</c>, <c>#Section/</c> or <c>#SectionModuleV2/</c> route. Git Bash rewrites an
+    /// argument that starts with <c>/0/</c> into a Windows path, which this catches.
+    /// </summary>
+    /// <param name="address">Address as given on the command line.</param>
+    public static string? AddressError(string address) =>
+        PageRoute().IsMatch(address ?? string.Empty)
+            ? null
+            : $"not a page address: {address} (Git Bash rewrites /0/... - set MSYS_NO_PATHCONV=1)";
+
+    [GeneratedRegex(@"#(?:CardModuleV2|SectionModuleV2|Card|Section)/")]
+    private static partial Regex PageRoute();
+
     [GeneratedRegex(@"/edit/([0-9a-fA-F-]{36})/?$")]
     private static partial Regex RecordSuffix();
 

@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="Caption" Value="Fold form" />
+			<Item Name="LocalizableStrings.UsrAlphaField_renamed.Value" Value="Alpha merged" />
+		</Items>
+	</Group>
+</Resources>

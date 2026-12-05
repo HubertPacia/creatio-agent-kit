@@ -117,7 +117,7 @@ python file.py get <FileSchema> <Id> -e <env> --out <path>
 ```
 python data.py lookup-values -e <env> <Lookup> [--limit 50] [--offset 0]
 python data.py sample  -e <env> <Entity> [--filter "\"UsrAmount\" > 10"] [--n 3] [--columns "CreatedOn,ModifiedBy"]
-python data.py fixture -e <env> <Entity> [--alias A] [--columns "UsrNotes,UsrStatus"] [--workspace <path>]
+python data.py fixture -e <env> <Entity> [--alias A] [--columns "UsrNotes,UsrStatus"] [--workspace <path>] [--from-record [--id <Id>]]
 ```
 
 | command | what it does |
@@ -217,6 +217,11 @@ timeline component's quick-filter initialisation.
 Without `--workspace` a column the site requires beyond the database (a schema requirement, a server-side validator: the
 insert fails with "<column> field must be filled in") is named in `--columns`; the site's `SysSchema` is not readable for it. `--columns` applies to the object itself, not
 to a referenced object inserted above; run `fixture` for that one.
+
+Use `fixture --from-record` to mask the latest OData record, or add `--id <Id>` to pick one.
+The insert drops system columns, replaces text with `UsrTest_` values, keeps numbers and booleans,
+and moves dates to today. Lookup GUIDs are kept with their display names in comments. An empty
+result exits with code 2. The MCP `records("fixture")` action accepts `from_record=True`.
 
 ## A site's manifest and its features (MCP only: `env_diff`, `set_feature`)
 
@@ -535,3 +540,9 @@ site was called: the HTTP and SQL paths are proved by fakes only.
 python tests/test_env_tools.py
 python tests/test_env_forensics.py
 ```
+
+### Apply package dependencies
+
+`site.py -e dev depends apply UsrPkg --from descriptor.json` reconciles the installed package's direct
+dependencies with the descriptor's `DependsOn` using Clio's add and remove commands. It prints JSON
+with the before and after dependency names. A mismatch exits 1.

@@ -265,6 +265,14 @@ The metadata flag `BK36` is ignored on install, and the row's key differs on eve
 it with the override form `= MetaData.Schema.B2.["<uid>"].A4 / .A5`, and `add-string` writes that form for an inherited key.
 8.3.2, run (S48-T06). used by: `classicui.py add-string`.
 
+**P-2.29 A SQL script moved to another package with its UId and `ModifiedOnUtc` unchanged runs again on the next `push-pkg` of the receiving package.** The script is bookkept per package (`SysPackageSqlScript`, one row per package and UId): the receiving package got a new row, the body ran once more (counter 1 to 2), and the old package's row stayed until that package was pushed. 8.2.3, run on PostgreSQL (S59-T07: evidence/T07 after-move-a-b-pushed). used by: `describe merge-package` plan, the SQL script policy of S59-T08.
+
+**P-2.30 Pushing the package a SQL script moved out of removes its `SysPackageSqlScript` row and runs nothing.** The counter did not move after the source package was pushed with the script gone (twice: before and after the move back), the script's object in the database stays. 8.2.3, run on PostgreSQL (S59-T07: evidence/T07 after-move-a-then-a-pushed, variant-d-source-pushed-alone). used by: the SQL script policy of S59-T08.
+
+**P-2.31 A SQL script with a new UId runs again on `push-pkg`, even with the same body and the same `ModifiedOnUtc`;** the row of the old UId is replaced, not kept beside it. 8.2.3, run on PostgreSQL (S59-T07: evidence/T07 variant-b-new-uid; counter 2 to 3). used by: the SQL script policy of S59-T08.
+
+**P-2.32 A SQL script moved to another package with an advanced `ModifiedOnUtc` runs again** (the same as with the date unchanged, P-2.29): a new row in the receiving package with a new `Id` and the advanced `ModifiedOn`; the date makes no difference to a move. 8.2.3, run on PostgreSQL (S59-T07: evidence/T07 variant-c-moved-date-advanced; counter 3 to 4). used by: the SQL script policy of S59-T08.
+
 ## Data, rights, settings
 
 **P-3.1 Role membership:** `SysUserInRole` holds direct members only; the closure (nested roles, org structure) is

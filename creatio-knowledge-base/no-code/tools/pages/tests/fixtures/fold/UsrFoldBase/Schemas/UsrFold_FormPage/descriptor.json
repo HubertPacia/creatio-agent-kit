@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "1fce39cb-cc62-4925-b8fd-1e9a2b988154",
+    "Name": "UsrFold_FormPage",
+    "ModifiedOnUtc": "\/Date(1796423736000)\/",
+    "Parent": {
+      "UId": "3b2e117f-8c6b-4ca5-80a2-7ebb497cddf9",
+      "Name": "PageWithTabsFreedomTemplate"
+    },
+    "ManagerName": "ClientUnitSchemaManager",
+    "Caption": "Fold form",
+    "DependsOn": []
+  }
+}
