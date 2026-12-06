@@ -114,11 +114,17 @@ first time a task creates a package on an environment.
 - **Should:** functional roles carry permissions, organizational roles the company structure; a record rule that
   follows the structure ("a manager sees the department's records") is the documented exception on an organizational
   role.
-- **Must not:** rights on objects, columns and records are never moved between environments by SQL script: the
-  platform generates and keeps the rights tables itself and a script leaves them inconsistent. Rights are configured
-  on each environment from the project's **access rights matrix** (roles x objects x operations, plus column and record
-  rules); the task that adds an object or a role updates the matrix. In a loop task the `Rights` cell of the plan and
-  the `rights` tier are that update.
+- **Must not:** rights on single records (`Sys<Object>Right`: `SysCaseRight`, `SysAccountRight`, ...) are never
+  written or moved by SQL: the platform generates those rows per record, each with its source (P-3.12), and a script
+  leaves them inconsistent. A grant on one record goes through `DBSecurityEngine` (`HowToManageRecordAccessRights`).
+- **Must:** an object's rights **definitions** are the same on every environment and come from the project's
+  **access rights matrix** (roles x objects x operations, plus column and default record rules); the task that adds an
+  object or a role updates the matrix. In a loop task the `Rights` cell of the plan and the `rights` tier are that
+  update. Operation rights travel as `SysEntitySchemaOperationRight` data bindings (`data/data.py rights`). Column
+  rules (`SysEntitySchemaColumnRight`) and default record rules (`SysEntitySchemaRecordDefRight`) cannot be bound, so
+  they travel as a package SQL script per object and layer (`code/Backend/SQL/HowToSetColumnPermissionsFromAPackage`,
+  `HowToSetDefaultRecordRightsFromAPackage`). A layer a script carries is not changed in the designer on any
+  environment.
 
 ## Environments and what moves between them
 
@@ -127,7 +133,8 @@ first time a task creates a package on an environment.
   control.
 - Schemas travel in the project packages (push); lookup values, shared system setting values and roles as data
   bindings in level 2 (`data/data.py`); environment-specific values (URLs, credentials) are configured per
-  environment; access rights per environment from the matrix; users are created per environment; `Custom` is never
+  environment; access rights definitions from the matrix (operation rights as bindings, column and default record
+  rules as per-object SQL scripts, the rest per environment); users are created per environment; `Custom` is never
   used and never transferred.
 - Rollback of a defect in business logic restores the previous version of the level-4 (and, if needed, level-3)
   packages; level 1 stays, so data users entered in new columns survives.
@@ -152,7 +159,8 @@ first time a task creates a package on an environment.
   in the wrong level ([creatio-architecture](../creatio-architecture/SKILL.md)).
 - For staged schemas with the project prefix, `precommit_check` blocks designer default names on schemas and own
   object columns. It reports missing process and `Lookup` suffixes and missing task keys in schema descriptions.
-- Reviewers check task keys on individual elements, hardcoded URLs and ids, rights set by SQL, and logic inside a page.
+- Reviewers check task keys on individual elements, hardcoded URLs and ids, record rights (`Sys<Object>Right`) set
+  by SQL, and logic inside a page.
 
 ## Checklist: a new environment (the human, once; the first task proves it)
 

@@ -52,7 +52,7 @@ def test_the_repository_readmes_are_in_sync():
 def test_the_facts_ledger_is_in_sync():
     records = parse()
     assert load() == records
-    assert sum(record["status"] == "verified" for record in records) == 156
+    assert sum(record["status"] == "verified" for record in records) == 158
     assert sum(record["status"] == "unverified" for record in records) == 14
     by_id = {record["id"]: record for record in records}
     assert by_id["P-2.26"]["scope"] == {"platform": ["8.3.2"]}
