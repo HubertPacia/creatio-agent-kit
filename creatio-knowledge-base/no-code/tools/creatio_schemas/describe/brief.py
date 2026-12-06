@@ -12,7 +12,7 @@ from ..process.catalog import USER_TASK_BY_UID, short_type
 from ..process.schema import ProcessSchema
 from ..push import script_processes
 from .architecture import Config
-from .core import DEFAULT_LIMIT
+from .core import DEFAULT_LIMIT, require_package
 from .index import PackageIndex
 from .merge import OBJECT, _descriptor, _graph, _local
 
@@ -54,8 +54,7 @@ def brief(package: Path | str, project: Path | str | None = None, limit: int = D
     """The package line, `schemas:` counts, `objects:`, `processes:`, `pages:`, `facts`, `next:`. `limit` counts the object,
     process and page items (0 = all); `detail` adds each object's own columns; `call(tool, args)` names a tool for `next:`."""
     package = Path(package)
-    if not (package / "descriptor.json").is_file():
-        raise FileNotFoundError(f"{package} is not a package folder (no descriptor.json)")
+    require_package(package)
     project = Path(project) if project else None
     data = json.loads(project.read_text(encoding="utf-8-sig")) if project else {}
     version = str((data.get("environment") or {}).get("platformVersion") or "")

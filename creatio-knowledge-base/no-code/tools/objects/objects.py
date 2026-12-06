@@ -3,14 +3,15 @@
 Objects (entity schemas) stored in a package (library: ../creatio_schemas/entity).
 
     python objects.py inspect  <package> <Object>
-    python objects.py new      <package> <Object> --caption "Order" [--parent BaseEntity|BaseLookup] [--dry-run]
+    python objects.py new      <package> <Object> --caption "Order" [--description "<text>"] [--parent BaseEntity|BaseLookup|<Object>] [--dry-run]
+                                                   parent: empty/BaseEntity, lookup/BaseLookup, or an own object of the package or workspace
     python objects.py base     <package> <Object> --env dev                                fetch the base (replacing objects, other parents)
     python objects.py new      <package> <Object> --replace [--dry-run]                    a replacing copy of a base object (after `base`)
     python objects.py column   <package> <Object> add <Name> --type ShortText [--ref Contact] [--caption ..] [--default ..] [--on required indexed ..] [--off ..]
                                                    [--refresh --env dev]                  fetch the base first
     python objects.py column   <package> <Object> ref <Name> Account [--env dev]           a lookup added here points at another object
     python objects.py column   <package> <Object> set <Name> [--on flag ..] [--off flag ..]
-    python objects.py column   <package> <Object> default <Name> <value | ->
+    python objects.py column   <package> <Object> default <Name> <value | now | user | ->
     python objects.py column   <package> <Object> type <Name> MediumText                  widen a text column only
     python objects.py column   <package> <Object> caption <Name> en-US=".." [uk-UA=".."]
     python objects.py column   <package> <Object> remove <Name>
@@ -19,6 +20,7 @@ Objects (entity schemas) stored in a package (library: ../creatio_schemas/entity
     python objects.py display  <package> <Object> <Column>
     python objects.py validate <package> <Object>
     python objects.py probe    <package> <Object> --env dev                                metadata vs the table (PostgreSQL)
+    python objects.py apply    <package> <file> [--dry-run] [--project ..] [--workspace ..] [--version ..] [--push -e <env> [--probe]]  objects and columns from a dev DSL file
 
 Column flags: required, indexed, simple-lookup, weak-reference, cascade, track-changes, sensitive, multiline,
 localizable, masked, format-validated, copy-on-duplicate.  Object flags: virtual, db-view, track-changes,
@@ -35,6 +37,7 @@ virtual or a DB view. Every writing command accepts --dry-run: it prints the dif
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas import Clio, EntitySchema  # noqa: E402
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
 from creatio_schemas.entity import COLUMN_FLAGS, OBJECT_FLAGS  # noqa: E402
+from creatio_schemas.entity.apply import apply_file  # noqa: E402
 from creatio_schemas.entity.database import check  # noqa: E402
 from creatio_schemas.entity.hierarchy import cache_path, fetch_base, save_base  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
@@ -108,11 +112,28 @@ def new(_, a):
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(cached, staged)
             return EntitySchema.create_replacing(target, a.object, **version)
-        return EntitySchema.create(target, a.object, a.caption, a.parent, **version)
+        parent = {"": "BaseEntity", "lookup": "BaseLookup"}.get(a.parent, a.parent)
+        if a.dry_run:
+            cached = cache_path(package, parent)
+            if cached.is_file():
+                staged = cache_path(target, parent)
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(cached, staged)
+        ent = EntitySchema.create(target, a.object, a.caption, parent, env=a.env, **version)
+        if a.description is not None:
+            ent.resources.set("Description", a.description)
+            ent.save()
+        return ent
 
-    if a.dry_run:
-        return preview_creation(package, create)
-    print(create(package).describe())
+    try:
+        if a.dry_run:
+            return preview_creation(package, create)
+        print(create(package).describe())
+    except ValueError as e:
+        if str(e).startswith("stop:"):
+            print(e, file=sys.stderr)
+            return 1
+        raise
 
 
 def base(_, a):
@@ -179,13 +200,60 @@ def probe(ent, a):
     if ent.effective is None:  # the base is the author's step (`base`), not the probe's
         print(f"skipped: parent {ent.parent_name} not in the workspace (objects.py base {a.package} {a.object} --env {a.env} fetches it)")
         return 0
+    inherited_cols = [c for c in ent.effective.get("D2", []) if not ent.is_own(c)]
+    inherited_db = {
+        (c.get("E17") or c["A2"] + "Id") if ALL_DATA_VALUE_TYPES.get(c.get("S2")) in ("Lookup", "ImageLookup") else c["A2"]
+        for c in inherited_cols
+    }
     results = check(ent, Clio(a.env))
     for status, message in results:
         if status != "ok" or a.all:
+            if message.startswith("column "):
+                col_db = message[len("column "):].split(":")[0].split(" ")[0]
+                if col_db in inherited_db:
+                    message = f"{message}  (inherited from {ent.parent_name})"
             print(f"{status:8} {message}")
+    if inherited_cols:
+        print(f"inherited from {ent.parent_name} ({len(inherited_cols)}): {', '.join(c['A2'] for c in inherited_cols)}")
     bad = [s for s, _ in results if s in ("missing", "differs")]
     print(f"{len(results) - len(bad)} ok, {len(bad)} not matching" + (" (use --all to list the ok ones)" if not a.all else ""))
     return 1 if bad else 0
+
+
+def apply(_, a):
+    if a.push and not a.env:
+        raise ValueError("--push requires -e/--env")
+    lines = apply_file(
+        Path(a.package),
+        Path(a.file),
+        dry_run=a.dry_run,
+        version=stamp(a.version, a.project),
+        project=Path(a.project) if a.project else None,
+        workspace=Path(a.workspace) if a.workspace else None,
+    )
+    if lines:
+        print("\n".join(lines))
+    if any(line.startswith("stop:") for line in lines):
+        return 1
+    if not a.push:
+        return 0
+    command = [sys.executable, str(Path(__file__).resolve().parents[1] / "push" / "push.py"),
+               a.package, "-e", a.env]
+    if a.probe:
+        command.append("--probe")
+    if a.skip_drift:
+        command.append("--skip-drift")
+    if a.skip_sql_dates:
+        command.append("--skip-sql-dates")
+    if a.dry_run:
+        print(subprocess.list2cmdline(command))
+        return 0
+    sys.stdout.flush()
+    result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
+    last_line = result.stdout.rstrip().rpartition("\n")[2]
+    if last_line:
+        print(last_line)
+    return result.returncode
 
 
 def build() -> CommandLine:
@@ -195,7 +263,9 @@ def build() -> CommandLine:
     p.add_argument("package")
     p.add_argument("object")
     p.add_argument("--caption", help="required for a new object")
-    p.add_argument("--parent", default="BaseEntity", choices=["BaseEntity", "BaseLookup"])
+    p.add_argument("--description", help="description of a new object")
+    p.add_argument("--parent", default="BaseEntity", help="BaseEntity (default), BaseLookup, a workspace parent, or a stock parent")
+    p.add_argument("--env", help="fetch a parent whose metadata is unavailable offline")
     p.add_argument("--replace", action="store_true", help="a replacing copy of the base object <Object> (run `base` first)")
     p.add_argument("--version", help="CreatedInVersion / B8 (default: the project's environment.platformVersion, else 8.2.3.1351)")
     p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
@@ -214,7 +284,7 @@ def build() -> CommandLine:
     p.add_argument("--type", required=True, choices=sorted(set(ALL_DATA_VALUE_TYPES.values())))
     p.add_argument("--ref", help="Lookup: the referenced object (workspace or stock name, or UId)")
     p.add_argument("--caption")
-    p.add_argument("--default", help="a constant default value")
+    p.add_argument("--default", help="a constant default value, or now / user")
     p.add_argument("--force", action="store_true", help="add it although the last `index --env` pass found it on the site in another package")
     p.add_argument("--refresh", action="store_true", help="fetch the base from --env first; a stored site pass is checked against the table")
     p.add_argument("--env", help="with --refresh: the environment")
@@ -226,7 +296,7 @@ def build() -> CommandLine:
     p = c("set", lambda ent, a: ent.set_column(a.name, **flags(a)), "change column flags", True, g)
     p.add_argument("name")
     flag_options(p, COLUMN_FLAGS)
-    p = c("default", column_default, "set ('-' removes) the constant default of a column added here", True, g)
+    p = c("default", column_default, "set ('-' removes) the default of a column (constant, or now / user)", True, g)
     p.add_argument("name")
     p.add_argument("value")
     p = c("type", lambda ent, a: ent.set_type(a.name, a.type), "widen a text column (ShortText > MediumText > LongText > MaxSizeText)", True, g)
@@ -247,11 +317,23 @@ def build() -> CommandLine:
     p = c("probe", probe, "compare the metadata with the table on an environment (PostgreSQL)")
     p.add_argument("--env", required=True)
     p.add_argument("--all", action="store_true", help="list the matching items too")
+    p = c("apply", apply, "create or update objects and columns from a dev DSL file", target=False)
+    p.add_argument("package")
+    p.add_argument("file")
+    p.add_argument("--push", action="store_true", help="push the package after a successful apply")
+    p.add_argument("-e", "--env", help="clio environment name (required with --push)")
+    p.add_argument("--probe", action="store_true", help="run probes as part of --push")
+    p.add_argument("--skip-drift", action="store_true", help="skip the drift check as part of --push")
+    p.add_argument("--skip-sql-dates", action="store_true", help="skip date stamping as part of --push")
+    p.add_argument("--dry-run", action="store_true", help="print the change lines, write nothing")
+    p.add_argument("--project", help="project.json: environment.platformVersion and paths.architecture")
+    p.add_argument("--workspace", help="workspace folder when <package>'s parent is not the workspace")
+    p.add_argument("--version", help="CreatedInVersion / B8 (default: the project's environment.platformVersion, else 8.2.3.1351)")
     return cli
 
 
 def main(argv: list[str]) -> int:
-    return build().run(argv, lambda a: None if a.command in ("new", "base") else EntitySchema(Path(a.package), a.object))
+    return build().run(argv, lambda a: None if a.command in ("new", "base", "apply") else EntitySchema(Path(a.package), a.object))
 
 
 if __name__ == "__main__":

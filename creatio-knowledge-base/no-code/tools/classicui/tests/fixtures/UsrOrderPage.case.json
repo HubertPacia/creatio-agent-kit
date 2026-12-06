@@ -1,0 +1,6 @@
+{
+  "name": "calculate total",
+  "this": {"UsrAmount": 100, "UsrDiscount": 25},
+  "args": [],
+  "expect": {"set": {"UsrTotal": 75}, "setCalls": [["UsrTotal", 75]], "gets": ["UsrAmount", "UsrDiscount"]}
+}

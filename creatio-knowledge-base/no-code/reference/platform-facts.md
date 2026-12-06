@@ -404,8 +404,8 @@ used by: the DSL `delete`, `cases_from_package` cleanup.
 
 **P-5.5 OData refuses a row that carries an `Edm.Stream` column value before it writes anything:** a `SysFile` insert
 with `Data` answered `400 The request is invalid.` (inner: "Read called with an open stream or textreader"), no row;
-the same insert without `Data` was created. Files go through the file upload, not OData. 8.2.3 (.NET Framework), run
-(S40-T06; the first half of N-19). used by: -.
+the same insert without `Data` was created. Files go through the file upload, not OData; the bytes of a test file written
+by SQL (`env/sql.py`) are the way round it. 8.2.3 (.NET Framework), run (S40-T06; the first half of N-19; S63-T02 again). used by: -.
 
 ## Services and calls
 
@@ -583,6 +583,8 @@ toolkit's user task catalog (`result`), `pages.py from-schema` (the template's b
 **P-8.22 `RunProcess` refuses a process whose only start is a timer:** `success: false`, `processId` the empty GUID, `errorInfo.message` `You cannot run this process manually because it only contains automatic start events`; no `SysProcessLog` row. 8.3.2, run (S49-T02; `run_process` adds the `process_timers / fire_timer` hint).
 
 **P-8.23 Moving a start trigger's `next_fire_time` to now + 20 s starts the process:** the run (owner Supervisor) started 33 s after the new time (the scheduler's poll), completed, and the trigger read `WAITING` again with `next_fire_time` back on the CRON's next date. No restart was tried. 8.3.2, run (S49-T02; `fire_timer` with an empty record).
+
+**P-8.24 Freedom UI mini page modal sizes S, M, L and XL map to `420px`, `540px`, `60vw` and `90vw` via the `<Page>AppearanceSettings` addon, not `Main.layoutConfig.width`.** `BaseMiniPageTemplate` sets `Main.layoutConfig.width` to `420`, while the Freedom modal size comes from an `AddonSchemaManager` schema (`AD3: "AppearanceSettings"`, `properties.json` `AddonName: "AppearanceSettings"`, `TargetSchemaManagerName: "ClientUnitSchemaManager"`, `TargetSchemaUId: <page UId>`) with `AD4: {"modalSettings": {"size": N}}` (`Small=1` `.modal-size-small` 420px default for mini pages, `Medium=2` `.modal-size-medium` 540px, `Large=3` `.modal-size-large` 60vw, `ExtraLarge=4` `.modal-size-extra-large` 90vw default for non-mini pages; `None=0`, `Custom=5`). Verified on `UsrMiniS_MiniPage` (420px), `UsrMiniM_MiniPage` (540px) and `UsrMiniL_MiniPage` (864px at 1440px viewport = 60vw) in `ModalPageDesigner` and from the 8.2.3.1351 designer bundle. 8.2.3, run + source (S62-T05). used by: `pages/tests/fixtures/UsrDetailProbe`.
 
 **P-C1 `Model.create('<Entity>')` then `model.load({attributes: [...]})` from an Angular element** returns rows as
 plain objects keyed by attribute; only text columns and the no-filter call were exercised (N-3). 8.3, run.

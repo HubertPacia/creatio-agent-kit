@@ -37,11 +37,40 @@ public sealed class InsertValidator : ICommandValidator
         }
 
         var expect = DataShapes.ExpectError(command);
-        return DataShapes.Pairs("insert", command.Arguments.Skip(setAt + 1).Take(expect.Count - setAt - 1).ToArray())
+        var pairs = command.Arguments.Skip(setAt + 1).Take(expect.Count - setAt - 1).ToArray();
+        return DataShapes.Pairs("insert", pairs)
+               ?? FileContent(pairs, context)
                ?? (expect.Expected
                    ? ValidationResult.Ok() // a refused insert creates nothing, so no alias is bound
                    : ValidationResult.Ok().WithVariable(new VariableEffect(alias, Inserts: true, Kept: keep)));
     }
+
+    /// <summary>The <c>file=</c> pair names a file under the test data directory that is there and not empty (the platform copies no empty file).</summary>
+    private static ValidationResult? FileContent(IReadOnlyList<CommandToken> pairs, ValidationContext context)
+    {
+        RecordAssignments.TryParse(RecordAssignments.Rejoin(pairs), out var assignments, out _);
+        var file = assignments.FirstOrDefault(a => a.Column == InsertCommandFile.Key);
+        if (file.Column is null || context.TestDataDirectory is not { } directory)
+        {
+            return null;
+        }
+
+        var full = UploadValidator.Resolve(directory, file.Value, out var problem);
+        return full is null ? ValidationResult.Fail("'insert' file=" + file.Value + ": " + problem + ".")
+            : !File.Exists(full) ? ValidationResult.Fail("'insert': there is no file '" + file.Value + "' under " + directory + ".")
+            : new FileInfo(full).Length == 0 ? ValidationResult.Fail("'insert': the file '" + file.Value + "' is empty; the platform copies no empty file.")
+            : null;
+    }
+}
+
+/// <summary>The <c>file=&lt;path&gt;</c> pair of 'insert' (S62-T06 row 10): the record's content, uploaded after the insert.</summary>
+public static class InsertCommandFile
+{
+    /// <summary>The pair's name; a column is never spelled in lower case.</summary>
+    public const string Key = "file";
+
+    /// <summary>The platform's file type <c>File</c> (<c>FileType</c>, the same on every site), written when the line names no <c>Type</c>.</summary>
+    public const string FileTypeId = "529bc2f8-0ee0-df11-971b-001d60e938c6";
 }
 
 /// <summary>
@@ -106,6 +135,13 @@ public sealed class DeleteRecordValidator : ICommandValidator
 
         var expect = DataShapes.ExpectError(command);
         var filter = command.Arguments.Skip(1).Take(expect.Count - 1).ToArray();
+        if (DataShapes.IsStartsWith(command, expect.Count))
+        {
+            return string.IsNullOrWhiteSpace(command.ValueAt(1)) || string.IsNullOrEmpty(command.ValueAt(4))
+                ? ValidationResult.Fail("'delete-record' reads 'delete-record <object> <Column> starts with <prefix>'.")
+                : ValidationResult.Ok();
+        }
+
         if (DataShapes.Pairs("delete-record", filter) is { } error)
         {
             return error;
@@ -250,6 +286,10 @@ public static class DataShapes
     /// <summary>Whether the argument at <paramref name="index"/> is the given unquoted word.</summary>
     public static bool Is(ParsedCommand command, int index, string word) =>
         command.ArgumentAt(index) is { IsQuoted: false } token && string.Equals(token.Value, word, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a 'delete-record' line of <paramref name="count"/> leading arguments is <c>&lt;object&gt; &lt;Column&gt; starts with &lt;prefix&gt;</c>.</summary>
+    public static bool IsStartsWith(ParsedCommand command, int count) =>
+        count == 5 && Is(command, 2, "starts") && Is(command, 3, "with");
 
     /// <summary>Position of the last unquoted <paramref name="word"/>, or -1.</summary>
     public static int LastIndexOf(ParsedCommand command, string word)

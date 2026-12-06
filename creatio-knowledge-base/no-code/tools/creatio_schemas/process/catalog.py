@@ -36,6 +36,13 @@ def short_type(item: dict) -> str:
     return item.get("BL1", "").rsplit(".", 1)[-1]
 
 
+def with_items(params: list[dict]):
+    """Every parameter of a list and, depth first, the item parameters (`L18`) of the collections among them."""
+    for p in params:
+        yield p
+        yield from with_items(p.get("L18") or [])
+
+
 def new_param(schema_uid: str, package_uid: str, name: str, type_name: str, direction: str = "In", default=None, ref_schema: str | None = None) -> dict:
     """A ProcessSchemaParameter as the designer writes it (shared by processes and user tasks)."""
     from ..files import DVT_OF, new_uid

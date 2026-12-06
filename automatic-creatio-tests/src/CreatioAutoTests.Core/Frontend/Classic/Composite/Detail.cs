@@ -26,7 +26,7 @@ namespace CreatioAutoTests.Frontend.Classic.Composite;
 /// </summary>
 [UiElement("Detail", Generation = UiGeneration.ClassicUI, Controls = new[] { "Detail" },
     ValueKind = ValueKind.Number, Options = typeof(ClassicDetailOptions))]
-public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEditableAware, IRowPositioned, IRecordAddable
+public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEditableAware, IRowPositioned, IRecordAddable, IMenuHolder, IRowActionable, IUploadable, IRowStyled
 {
     private const string RowSelector = ".grid-listed-row, .grid-tiled-row, .grid-row.grid-active-selectable";
     private const string CaptionSelector = ".grid-captions [data-item-marker]";
@@ -34,9 +34,11 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
     private const string ActiveRowSelector = ".configuration-grid-row-active";
     private const string RowActionsSelector = ".configuration-grid-row-actions";
     private const string MessageBoxSelector = ".ts-messagebox-box";
+    private const string CollapsedClass = "ts-controlgroup-collapsed";
     private const int RowWaitMs = 8000;
     private const int ListWaitMs = 8000;
     private const int PollMs = 150;
+    private const int ChooserWaitMs = 5000;
     private const int SettleMs = 800;
 
     private readonly ClassicDetailOptions _options;
@@ -229,6 +231,22 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
     }
 
     /// <inheritdoc />
+    public async Task<string?> RowStyleAsync(IReadOnlyList<RecordAssignment> cells, string property, CancellationToken cancellationToken = default)
+    {
+        if (!await ExistsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw NotFound();
+        }
+
+        var index = await FindRowIndexAsync(cells).ConfigureAwait(false);
+        return index < 0
+            ? null
+            : await Grid.Locator(RowSelector).Nth(index).EvaluateAsync<string>(
+                @"(row, p) => [row, ...row.querySelectorAll(':scope > [class^=""grid-cols-""]')].map(e => getComputedStyle(e).getPropertyValue(p)).join(' | ')",
+                property).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task SelectRowAsync(IReadOnlyList<RecordAssignment> cells, CancellationToken cancellationToken = default)
     {
         var row = await RequireRowAsync(cells, cancellationToken).ConfigureAwait(false);
@@ -326,6 +344,119 @@ public sealed class Detail : ClassicElementBase, IValueElement, IColumned, IEdit
         {
             throw new InvalidOperationException("Row " + Describe(cells) + " of detail '" + Code + "' is still there after deleting it.");
         }
+    }
+
+    /// <summary>The detail's tools button (the marker is shared by every detail, so it is looked for inside this one's container).</summary>
+    private ILocator ToolsButton => Page.Locator(ClassicIds.Selector(ClassicIds.DetailContainer(Name)) + " [data-item-marker=\"ToolsButton\"]");
+
+    /// <summary>A collapsed detail loads no rows and shows no tools: its caption is clicked to open it (S63-T01).</summary>
+    private async Task ExpandAsync(CancellationToken cancellationToken)
+    {
+        if (!await ExistsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw NotFound();
+        }
+
+        var group = Page.Locator(ClassicIds.Selector(Name + "DetailControlGroup-wrap"));
+        var classes = await SafeAttributeAsync(group, "class").ConfigureAwait(false) ?? string.Empty;
+        if (classes.Contains(CollapsedClass, StringComparison.Ordinal))
+        {
+            await LabelLocator.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+            await Page.WaitForTimeoutAsync(SettleMs * 2).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Opens the detail's tools menu (Edit, Copy, Delete, Sort by ...) for <c>menu</c> and <c>row-action</c>.</summary>
+    public async Task OpenMenuAsync(CancellationToken cancellationToken = default)
+    {
+        await ExpandAsync(cancellationToken).ConfigureAwait(false);
+        await ToolsButton.First.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+        await Page.WaitForTimeoutAsync(PollMs * 2).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Selects the row and runs its action: the button of that name beside the row when the grid edits in place
+    /// (<c>.configuration-grid-row-actions</c>), else the item of the detail's tools menu, which acts on the selected row.
+    /// </summary>
+    public async Task RowActionAsync(IReadOnlyList<RecordAssignment> cells, string item, CancellationToken cancellationToken = default)
+    {
+        await ExpandAsync(cancellationToken).ConfigureAwait(false);
+        var row = await RequireRowAsync(cells, cancellationToken).ConfigureAwait(false);
+        await SelectAsync(row).ConfigureAwait(false);
+
+        var beside = Grid.Locator(RowActionsSelector + " [data-item-marker]:visible");
+        var count = await beside.CountAsync().ConfigureAwait(false);
+        for (var i = 0; i < count; i++)
+        {
+            var marker = await beside.Nth(i).GetAttributeAsync("data-item-marker").ConfigureAwait(false) ?? string.Empty;
+            if (string.Equals(marker.Trim(), item.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                await beside.Nth(i).ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+                await Page.WaitForTimeoutAsync(SettleMs).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        await OpenMenuAsync(cancellationToken).ConfigureAwait(false);
+        await ClassicMenu.PickAsync(Page, new[] { item }, TimeoutMs, cancellationToken).ConfigureAwait(false);
+        await Page.WaitForTimeoutAsync(SettleMs).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A files detail (<c>FileDetailV2</c>) takes a file through its add button, whose click opens the file chooser; the detail
+    /// saves the file record at once, so the line waits for the new row.
+    /// </summary>
+    public async Task UploadAsync(string path, CancellationToken cancellationToken = default)
+    {
+        await ExpandAsync(cancellationToken).ConfigureAwait(false);
+        var add = Page.Locator(ClassicIds.Selector(ClassicIds.DetailContainer(Name)) + " [data-item-marker=\"AddRecordButton\"]");
+        var before = await GetValueAsStringAsync(cancellationToken).ConfigureAwait(false);
+        // The detail reloads after a file: a click while it does is lost, so the first of two uploads in a row was the only one that opened a chooser.
+        await WaitIdleAsync().ConfigureAwait(false);
+        await UploadWithRetryAsync(
+            Code,
+            path,
+            async () => await Page.RunAndWaitForFileChooserAsync(
+                () => add.First.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }),
+                new PageRunAndWaitForFileChooserOptions { Timeout = Math.Min(TimeoutMs, ChooserWaitMs) }).ConfigureAwait(false),
+            () => WaitIdleAsync()).ConfigureAwait(false);
+        await WaitForRowCountChangeAsync(before, cancellationToken).ConfigureAwait(false);
+        await WaitIdleAsync().ConfigureAwait(false);
+        if (string.Equals(await GetValueAsStringAsync(cancellationToken).ConfigureAwait(false), before, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Detail '" + Code + "' shows no new row after the upload of " + Path.GetFileName(path) + ".");
+        }
+    }
+
+    /// <summary>Opens the chooser, up to <paramref name="attempts"/> times: a click the reloading detail swallowed opens none, and the next one does.</summary>
+    internal static async Task UploadWithRetryAsync(string code, string path, Func<Task<IFileChooser>> openChooser, Func<Task> settle, int attempts = 3)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await Frontend.Controls.Button.UploadThroughChooserAsync(code, path, openChooser).ConfigureAwait(false);
+                return;
+            }
+            catch (CommandFailedException) when (attempt < attempts)
+            {
+                await settle().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task WaitIdleAsync()
+    {
+        try
+        {
+            await Page.WaitForLoadStateAsync(LoadState.NetworkIdle, new PageWaitForLoadStateOptions { Timeout = ListWaitMs }).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Logger.LogDebug("The page did not go idle around the upload to {Code}.", Code);
+        }
+
+        await Page.WaitForTimeoutAsync(SettleMs).ConfigureAwait(false);
     }
 
     /// <summary>

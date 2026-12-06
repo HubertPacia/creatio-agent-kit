@@ -28,6 +28,7 @@ checkout had turned them into LF.
 python rules.py inspect  <package> <Target>
 python rules.py new      <package> <Target> [--parent-uid U] [--target-uid U --kind entity|page] [--version 8.3.2.4199]
 python rules.py add      <package> <Target> --spec rule.json        (one rule or a list; see README for the spec)
+python rules.py apply    <package> <file> [--dry-run] [--project <project.json>] [-e <env>]  (one target from a dev DSL file)
 python rules.py replace  <package> <Target> <Rule> --spec rule.json (rebuild keeping UId, name and caption key)
 python rules.py remove   <package> <Target> <Rule>
 python rules.py enable   <package> <Target> <Rule> | disable <package> <Target> <Rule>
@@ -46,6 +47,7 @@ python rules.py to-case  <package> <Target> [--env <env>] [--page-file <file>] [
 | `inspect` | the rules, decoded, and the changes to base rules |
 | `validate` | problems; exit code 1 on errors (warnings do not count) |
 | `add` | add rules from a spec file |
+| `apply` | apply one target's rules from a dev DSL file |
 | `replace` | rebuild a rule from a spec keeping its UId, name and caption |
 | `remove` | remove a rule with its generated rules |
 | `enable` | enable a rule (a base rule by UId) |
@@ -128,6 +130,8 @@ One JSON object per rule (a file may hold a list):
   `true`/`false` is a number or a boolean, `attr:X` / `{Record:X}` an attribute, `sys:X` a system value, `setting:X` a setting.
   `op` of a `conditions` entry takes the same spellings as the text. `inspect` prints the `when` line in this grammar (`is null`, `is not null`, `=`).
   For a lookup column, a quoted row name (`"Cancelled"`) resolves to its Id from the package's data binding of the referenced object (`inspect` prints `<Name> (<Id>)`); a GUID works as before.
+- `"conditions": []` (an empty list, no `when`) writes the designer's "always" case: a group condition with logic 1 and no conditions (S62-T08). A spec with no
+  `conditions` key writes a case without a condition, as before.
 - `op`: `filled`, `empty`, `equal`, `not-equal`, `contain`, `not-contain`; `greater`,
   `greater-or-equal`, `less`, `less-or-equal` only on 8.3+ (validate flags them on 8.2).
 - right side: `value` (constant; `null` = empty lookup), `attr` (another column, `A.B` paths
@@ -152,6 +156,46 @@ One JSON object per rule (a file may hold a list):
 - triggers are derived: every attribute in the conditions (and the filter source) plus
   "data loaded".
 
+## The dev DSL file
+
+Run `rules.py apply <package> <file> [--dry-run] [--project <project.json>] [-e <env>]` for one target block.
+The file uses CSV quoting and skips lines beginning with `#`. The target must resolve
+to either an object or a Freedom UI page in the local workspace.
+
+| Row | Cells, in order |
+| --- | --- |
+| Target | Target, Comment (starts with a task key such as `[PROJ-1]`) |
+| Rule | Caption, When, Actions, Comment |
+
+`When` uses the spec's condition grammar and may be empty. The spec has no rule
+description field, so the optional rule comment stays in the DSL file.
+
+```csv
+UsrContract,[PROJ-1] contract rules
+Amount required for big contracts,UsrAmount > 1000,required UsrOwner UsrStartDate
+Owner defaults to me,UsrOwner is null,set UsrOwner=sys:CurrentUserContact
+Closed contracts are read-only,UsrActive = false,readonly UsrAmount UsrStartDate | required UsrNumber
+Filter the city,,filter UsrCity by UsrCountry via Country,[PROJ-1] the city belongs to the country
+```
+
+| Actions | Syntax |
+| --- | --- |
+| Object or page | `required`, `optional`, `readonly`, `editable`, followed by space-separated columns or page elements |
+| Page | `show`, `hide`, followed by space-separated element names |
+| Object | `set Col=value Col2=value`. Values include `sys:X`, `attr:X`, `setting:X`, numbers, booleans, `null`, and text. Quote a lookup row name containing spaces. |
+| Object | `filter <Column> by <Column> [via <Column>]` filters the first lookup by the record's second lookup. Leave `When` empty. |
+
+Join actions with ` | `. Without `via`, apply derives the lookup object's comparison
+column from the workspace or package base cache if exactly one column references
+the same object as the second lookup. Use `via <Column>` to name that comparison
+column directly. Use `rules.py add --spec` with a `static-filter` spec for static filters.
+Apply matches rules by caption and prints `+`, `~`, or `=` for new, updated, or
+identical rules. Updates retain the rule UId. Rules missing from the file are
+reported and kept. Dry runs print the same changes. A stop exits with code 1
+before writing the add-on. For a new add-on, apply takes the version from `--project`
+or from `project.json` in the workspace or its parent. With no project and `-e` supplied,
+it reads the version from the site. With neither, it uses the default version.
+
 ## Proving a rule: `probe` and `to-case`
 
 Object rules run on the server: `ServiceModel/BusinessRulesEngineService.svc/Execute` is what
@@ -167,7 +211,9 @@ BusinessRule_eb9103a: crt.SetReadonlyPropertyActionApplier UsrDate = true  (rese
 `--state Create` for a new record: **set-values are skipped when an existing record loads**,
 they fire on a change or on a new record. Values: JSON literals or text; `Name:Type=value`
 sets the type when the object is not in the workspace (a `null` without a type breaks the
-engine with a NullReference).
+engine with a NullReference). The probe state must include every column read by a
+`>` or `<` comparison (for example, `UsrAmount:Float2=<n>`), or the engine returns "Cannot compare values".
+A filter-lookup probe needs the source column set to an existing record ID to avoid an error in the platform's rule service.
 
 Page rules execute in the browser. The two commands form a pair around a merge:
 

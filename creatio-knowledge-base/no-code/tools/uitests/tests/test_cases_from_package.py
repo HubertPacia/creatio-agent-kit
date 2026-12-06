@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE.parent))
 from creatio_schemas import EntitySchema  # noqa: E402
 from creatio_schemas.cases import HEADER_START, Stop, cases_from_package, coverage_report, page_case, sample, tests_root  # noqa: E402
 from creatio_schemas.cases import compare_signal_runs, signal_case, signal_runs, smoke_case  # noqa: E402
+from creatio_schemas.page.fold import folded_page_file  # noqa: E402
 from creatio_schemas.page.schema import PageSchema  # noqa: E402
 from uitests import main  # noqa: E402
 
@@ -409,6 +410,48 @@ def test_smoke_case_opens_a_record_and_checks_tabs_and_unconditional_elements():
             assert "cyclic parent" in str(exc)
         else:
             raise AssertionError("expected a cyclic parent error")
+
+
+def test_t24_finding_4_smoke_checks_visible_template_and_own_controls():
+    name = "UsrOrder_FormPage"
+    uid = "5d2a1c3e-0000-4000-8000-000000000001"
+    hidden = {"AttachmentAddButton", "AttachmentRefreshButton", "CancelButton", "SaveButton"}
+    env = FakeEnv({"UsrOrder": [{"Id": uid}]})
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        pkg = root / "UsrPkg"
+        shutil.copytree(PAGES, pkg)
+        schema = PageSchema(pkg, name)
+        schema.add_field("UsrShipDate")
+        schema.save()
+        path = root / "UsrOrderForm.json"
+        for page in (schema.page_file()[0], folded_page_file(root, name)[0]):
+            assert hidden <= {element["code"] for element in page["elements"]}
+            path.write_text(json.dumps(page), encoding="utf-8")
+            lines = smoke_case(path, env, "UsrOrder").splitlines()
+            assert "open UsrOrderForm for $Record" in lines
+            assert "check CloseButton exists" in lines
+            assert "check UsrShipDate exists" in lines
+            assert all(f"check {code} exists" not in lines for code in hidden)
+
+
+def test_smoke_on_a_new_record_skips_close_and_attachments_but_keeps_save_and_cancel():
+    page = {"name": "UsrSmokeItemForm", "elements": [
+        {"code": code, "type": "Button"} for code in (
+            "AttachmentAddButton", "AttachmentRefreshButton", "BackButton", "CancelButton", "CloseButton", "SaveButton", "SetRecordRightsButton")] + [
+        {"code": "GeneralInfoTab", "type": "Tab"},
+        {"code": "UsrNote", "type": "Text", "parent": "SideAreaProfileContainer"},
+        {"code": "CardButtonToggleGroup", "type": "ToggleTab"}]}
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "UsrSmokeItemForm.json"
+        path.write_text(json.dumps(page), encoding="utf-8")
+        fresh = smoke_case(path, FakeEnv({}), "UsrSmokeItem").splitlines()
+        opened = smoke_case(path, FakeEnv({"UsrSmokeItem": [{"Id": "5d2a1c3e-0000-4000-8000-000000000001"}]}), "UsrSmokeItem").splitlines()
+    assert "open UsrSmokeItemForm" in fresh
+    checked = {line.split()[1] for line in fresh if line.startswith("check ")}
+    assert checked == {"BackButton", "CancelButton", "CardButtonToggleGroup", "GeneralInfoTab", "SaveButton", "SetRecordRightsButton", "UsrNote"}
+    checked = {line.split()[1] for line in opened if line.startswith("check ")}
+    assert checked == {"BackButton", "CardButtonToggleGroup", "CloseButton", "GeneralInfoTab", "SetRecordRightsButton", "UsrNote"}
 
 
 def test_signal_fixture_and_run_count_line():

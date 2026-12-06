@@ -15,7 +15,7 @@ them. Pure Python standard library (`api.py` also needs Windows PowerShell).
 | `file.py` | `get <FileSchema> <Id> --out <path>`: a file record's bytes from the site through SQL; prints `path: N bytes, type` |
 | `proc-run.py` | start a process, print its result parameters and its `SysProcessLog` row; exit 1 unless completed |
 | `proc-runs.py` | `runs` of a process (`--steps`: the elements of each run), or around the changes of a record; `timers` pending; `fire` one early (dev only); `error` of one run without stack frames |
-| `unit.py` | `run --category` / `--class`: the project's in-Creatio tests, one row per test |
+| `unit.py` | `run --category` / `--class`: the project's in-Creatio tests, one row per test. `--result` overrides the process result parameter. |
 | `api.py` | public members of a platform type from the assemblies of a local installation |
 | `record.py` | `find` the table that holds an Id; `context` of a record: lookups named, DateTime values keep their fractional seconds, the rows that point at it; `history` from the change log; `transitions` of one column; `merge` duplicate rows of a lookup into one, foreign keys moved (plan; `--apply` on a dev site) |
 | `data.py` | `lookup-values` of a lookup ordered by Name; `sample` records with their lookups named (DateTime values keep their fractional seconds); `fixture`: a synthetic DSL `insert` block of an object's shape (writes nothing) |
@@ -546,3 +546,7 @@ python tests/test_env_forensics.py
 `site.py -e dev depends apply UsrPkg --from descriptor.json` reconciles the installed package's direct
 dependencies with the descriptor's `DependsOn` using Clio's add and remove commands. It prints JSON
 with the before and after dependency names. A mismatch exits 1.
+
+If Clio refuses to modify an archive or third-party package, the SQL fallback reconciles the
+dependency and recalculates `HierarchyLevel` for that package and its transitive dependents.
+It logs each changed level. A cycle or missing package stops the fallback before it writes.

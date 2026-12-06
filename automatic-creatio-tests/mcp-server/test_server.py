@@ -92,7 +92,8 @@ def test_run_and_validate_forward_the_package():  # S51-T01
     with patch.object(server, "_cli", side_effect=lambda args, timeout=0: " ".join(args)):
         assert server.run(package="UsrOrder") == "--package UsrOrder"
         assert server.run(package="UsrOrder", project="C:/dev/project.json") == "--package UsrOrder --project C:/dev/project.json"
-        assert server.run(project="C:/dev/project.json") == ""  # a project without a package changes nothing
+        assert server.run(project="C:/dev/project.json") == "--project C:/dev/project.json"  # its environment is the site (S62-T06)
+        assert server.run(project="C:/dev/project.json", env="dev") == "--project C:/dev/project.json --env dev"  # the CLI lets --env win
         assert server.validate(package="UsrOrder") == "--validate-only --package UsrOrder"
 
 

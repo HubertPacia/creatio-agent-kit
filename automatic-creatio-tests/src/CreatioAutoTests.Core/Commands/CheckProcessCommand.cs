@@ -68,8 +68,14 @@ public sealed class CheckProcessCommand : ICommand
         }
 
         var wantComplete = check.Kind == "step-completed";
-        var elements = await context.Session.QueryRecordsAsync("SysProcessElementLog", new[] { "Caption", "CompleteDate", "ErrorDescription" },
-            string.Join(" or ", runs.Select(r => "SysProcess/Id eq " + r["Id"])), 500, cancellationToken).ConfigureAwait(false);
+        // OData refuses a filter of more than 100 nodes, so the runs are read RunsPerQuery at a time (S62-T06 row 7)
+        var elements = new List<IReadOnlyDictionary<string, string>>();
+        foreach (var chunk in runs.Chunk(RunsPerQuery))
+        {
+            elements.AddRange(await context.Session.QueryRecordsAsync("SysProcessElementLog", new[] { "Caption", "CompleteDate", "ErrorDescription" },
+                string.Join(" or ", chunk.Select(r => "SysProcess/Id eq " + r["Id"])), 500, cancellationToken).ConfigureAwait(false));
+        }
+
         var steps = elements.Where(e => string.Equals(e["Caption"], check.Caption, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (steps.Any(e => Done(e["CompleteDate"]) == wantComplete))
         {
@@ -81,8 +87,15 @@ public sealed class CheckProcessCommand : ICommand
                                          (steps.Length == 0 ? "no such step; steps seen: " + (seen.Length == 0 ? "(none)" : seen) : "it is " + (wantComplete ? "running" : "completed")) + ".");
     }
 
-    /// <summary>The runs of the process or of a replacing version of it (a replacing schema has another name and the replaced one as its parent).</summary>
-    internal static string ProcessFilter(string process) => "(SysSchema/Name eq '" + process + "' or SysSchema/Parent/Name eq '" + process + "')";
+    /// <summary>Runs whose element log one query reads: each run is three filter nodes, and OData stops at 100.</summary>
+    internal const int RunsPerQuery = 10;
+
+    /// <summary>
+    /// The runs of the process or of a replacing version of it: a replacing schema has another name and the replaced one as its parent,
+    /// and a version replaced again in a third package has that one as its parent (S62-T06 row 8: the family, three levels deep).
+    /// </summary>
+    internal static string ProcessFilter(string process) =>
+        "(SysSchema/Name eq '" + process + "' or SysSchema/Parent/Name eq '" + process + "' or SysSchema/Parent/Parent/Name eq '" + process + "')";
 
     /// <summary>OData answers a date a row has not got yet as <c>0001-01-01T00:00:00Z</c>, not as null.</summary>
     internal static bool Done(string completeDate) => !string.IsNullOrEmpty(completeDate) && !completeDate.StartsWith("0001-01-01", StringComparison.Ordinal);

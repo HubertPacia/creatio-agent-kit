@@ -156,6 +156,40 @@ def test_the_new_schema_is_stamped_with_the_projects_platform_version():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_wait_probe_export_round_trips_and_new_interactive_matches_it():
+    import json
+
+    exported_pkg = HERE / "fixtures" / "UsrWaitProbe"
+    exported = UserTaskSchema(exported_pkg, "UsrWaitProbe_UserTask")
+    for path, (text, bom) in exported.files().items():
+        assert read(path) == ("﻿" if bom else "") + text, path
+    assert exported.diff() == ""
+
+    tmp = Path(tempfile.mkdtemp()) / "packages"
+    shutil.copytree(FIXTURES, tmp / "UsrPkg")
+    try:
+        pkg = tmp / "UsrPkg"
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["new", str(pkg), "UsrWait_UserTask", "--caption", "Wait", "--interactive"]) == 0
+            assert main(["new", str(pkg), "UsrSync_UserTask", "--caption", "Sync"]) == 0
+        interactive = UserTaskSchema(pkg, "UsrWait_UserTask")
+        sync = UserTaskSchema(pkg, "UsrSync_UserTask")
+        fk = lambda s: {k: v for k, v in s.schema.items() if k.startswith("FK")}
+        assert fk(interactive) == fk(exported), (fk(interactive), fk(exported))
+        assert list(interactive.schema).index("FK4") < list(interactive.schema).index("FK7")
+        exp_props = json.loads(read(exported.dir / "properties.json").lstrip("﻿"))["Properties"]
+        got_props = json.loads(read(interactive.dir / "properties.json").lstrip("﻿"))["Properties"]
+        assert got_props["IsInteractive"] == exp_props["IsInteractive"] == "True"
+        assert "return false;" in exported.method("InternalExecute")
+        assert "return false;" in interactive.method("InternalExecute")
+        assert interactive.errors() == []
+        # Non-interactive keeps the synchronous skeleton without FK4
+        assert "FK4" not in sync.schema and sync.interactive is False
+        assert "return true;" in sync.method("InternalExecute")
+    finally:
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

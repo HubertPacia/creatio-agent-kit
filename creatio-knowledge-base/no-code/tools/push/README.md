@@ -18,7 +18,7 @@ Push a package to an environment with drift, task ownership and compilation chec
 ```
 python push.py <package> -e <environment>          push and check
 python push.py <package> -e <environment> --probe  also run probes
-python push.py <package> -e <environment> --dry-run print commands only
+python push.py <package> -e <environment> --dry-run check drift and print planned commands
 python push.py <package> -e <environment> --bin <Terrasoft.WebApp/bin>   compile script tasks against these assemblies
 python push.py <package> -e <environment> --build [--project <project.json>]  first build Files/Bin/<Pkg>.dll against the site version's bin
 python push.py verify <package> -e <environment> [<Schema> ...] [--bin ..] [--project <project.json>]  is the site running this code: one line per schema; exit 1
@@ -63,6 +63,10 @@ package's own files, `compile FAILED: <the first error line>`, and otherwise ans
 Succeeded: False. Errors: 2. ... none in <Pkg>; compile-package decides)` instead of a bare `ok`. While one clio call runs
 (push-pkg, compile-package, any other) the push prints `  ... still running (N s)` every 60 s, on the summary too.
 
+Drift is skipped automatically when the site has no package with that name.
+The dry run checks drift using read-only queries and prints the planned commands. Each newer schema gets a reason.
+SQL date stamping is skipped automatically when the package folder has no committed Git base.
+
 After drift, the `package schemas` step compares the schema folders of the package with git HEAD (`git ls-tree HEAD
 Schemas/`) and, when the site answers, with the package's rows in `SysSchema`: a schema that HEAD or the site has and the
 folder does not stops the push with `package install deletes schemas absent from the package: <names>`, `--force` or not.
@@ -95,7 +99,7 @@ the push at `build` naming both places (the decision: `project/README.md`). The 
 The unit tests (`dotnet test` of `tests-init`'s command) rebuild the dll against the local test binaries: push with `--build`.
 A package that is not an assembly package but whose `Files/cs` holds `.cs` files answers `stale bin: WARN Files/cs is never
 compiled - not an assembly package (Type 1, ProjectPath)` (a warning, not a stop). Without git the `foreign files` step answers
-`skipped (no git; schema_impact is the lock between tasks)` and the push goes on (with or without `--task`); with git it still stops on another task's files.
+`skipped (no git; schema_impact is the lock between tasks)` and the push goes on (with or without `--task`); with git it still stops on another task's files. Descriptor changes limited to `ModifiedOnUtc` are ignored by this check.
 The CLI writes the whole log to `push-<Pkg>-<time>.log` (the task folder, else temp) and prints the summary and `details: <file>`.
 
 **DependsOn from the site** (S46-T04): `push.py deps <package> -e <env> [--add A,B] [--dry-run]` reads `SysPackage` once and fills every entry with an empty `UId` or `PackageVersion` and adds the `--add` names (one line each: `filled`, `added`, `unchanged`, `not on the site` - exit 1). The push's `dependencies` step stops on such an entry (`<Name> has no UId/version - run push.py deps`) and says `ok (no git: not compared)` without git.
@@ -190,7 +194,7 @@ Also available as the MCP tool `push_package`, with the same v2 safety options.
 ```bash
 python push.py UsrPkg -e dev                      # push and check
 python push.py UsrPkg -e dev --probe              # also run probes
-python push.py UsrPkg -e dev --dry-run            # print commands only
+python push.py UsrPkg -e dev --dry-run            # check drift and print planned commands
 python push.py UsrPkg -e dev --project project.json --task tasks/001-order
 python push.py UsrPkg -e dev --tasks tasks --task tasks/001-order --baseline tasks/001-order/evidence/errors.txt
 ```
@@ -234,6 +238,8 @@ UsrProcess        compile error: CS0103: The name 'UsrMissingHelper' does not ex
 UsrOrderPage      not served: conf/content holds another body (the site's client cache is older)
 29 same, 1 not
 ```
+
+What is compared follows the kind: `metadata.json` always, and the `.js` / `.cs` body only when the working copy has one with bytes in it; an entity keeps an empty `.cs` stub, so it is `same`, `differs locally (not pushed) (metadata: ...)` (the working copy changed against HEAD) or `differs (metadata: ...)` (the site holds other metadata) by its metadata alone. The descriptor is not compared: the site keeps no md5 of it.
 
 A script process is also checked the way the push checks it (its generated `SysSchemaSource` exists, is newer than the schema and
 compiles with `--bin`). A client schema is also fetched from `conf/content/<Schema>.js` (with `Accept: */*` under `0/`; the JSON

@@ -816,6 +816,173 @@ def test_replace_stamps_the_exported_classic_schema_types():
         assert detail.schema_type == "GridDetailViewModelSchema"
 
 
+def test_run_method_cases_and_errors():
+    fixture = HERE / "fixtures" / "UsrOrderPage.case.json"
+    command = ["run-method", str(FIXTURES), "UsrOrderPage"]
+
+    def run(method, case, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([*command, method, "--case", str(case), *args])
+        return code, out.getvalue()
+
+    assert run("recalculateTotal", fixture) == (0, "ok calculate total\n")
+    assert run("UsrMissing", fixture)[0] == 1
+    with tempfile.TemporaryDirectory() as tmp:
+        case = Path(tmp) / "UsrOrder.case.json"
+        values = json.loads(fixture.read_text(encoding="utf-8"))
+        values["expect"]["set"]["UsrTotal"] = 100
+        case.write_text(json.dumps(values), encoding="utf-8")
+        code, out = run("recalculateTotal", case)
+        assert code == 1 and "UsrTotal expected 100, got 75" in out
+        case.write_text('{"args": ["ORD-0001"], "expect": {"result": true}}', encoding="utf-8")
+        assert run("isNumberValid", case) == (0, "ok case 1\n")
+        case.write_text('{"expect": {"callParent": [[]]}}', encoding="utf-8")
+        assert run("onEntityInitialized", case) == (1, "FAIL case 1: TypeError: this.isNewMode is not a function\n")
+        code, out = run("onEntityInitialized", case, "--json")
+        assert code == 1 and json.loads(out)[0]["callParent"] == [[]]
+
+
+def test_served_body_and_site_layers():
+    import base64
+    import hashlib
+    from unittest.mock import patch
+
+    import classicui
+    from creatio_schemas.describe.body import CHUNK
+    from creatio_schemas.environment import Environment, Response
+
+    name = "UsrOrderPage"
+    lower_id = "5d2a1c3e-0000-4000-8000-000000000001"
+    upper_id = "5d2a1c3e-0000-4000-8000-000000000002"
+    insert = {"operation": "insert", "name": "UsrField", "parentName": "UsrPanel", "propertyName": "items"}
+    move = {"operation": "move", "name": "UsrField", "parentName": "UsrTab", "propertyName": "items", "index": 0}
+    handler = 'UsrOpen: function() { return "UsrUpper"; }'
+
+    def module(operations, handlers):
+        ops = json.dumps(operations)
+        return f'define("{name}", [], function() {{return {{diff: {ops}, methods: {{{handlers}}}}};}});\r\n'
+
+    lower = (module([insert], "") + "// " + "x" * CHUNK).encode("utf-8")
+    upper = module([move], handler).encode("utf-8")
+    actual = "\ufeff" + module([{**insert, **move, "operation": "insert"}], handler)
+    layers = {lower_id: lower, upper_id: upper}
+    queries = []
+
+    def clio(args):
+        assert args[:3] == ["execute-sql-script", "-e", "dev"] and args[5:8] == ["-v", "json", "-d"]
+        query = Path(args[4]).read_text(encoding="utf-8")
+        queries.append(query)
+        if 'generate_series' in query:
+            data = next(data for uid, data in layers.items() if uid in query)
+            md5 = hashlib.md5(data).hexdigest()
+            rows = [{"b64": base64.b64encode(data[i:i + CHUNK]).decode("ascii"), "md5": md5}
+                    for i in range(0, len(data), CHUNK)]
+        else:
+            assert f"'{name}'" in query and 'order by s."ExtendParent", p."HierarchyLevel"' in query
+            rows = [
+                {"id": lower_id, "package": "UsrPkg", "level": 2, "modifiedOn": "2026-12-05 01:00:00"},
+                {"id": upper_id, "package": "UsrShipment", "level": 10, "modifiedOn": "2026-12-05 02:00:00"},
+            ]
+        Path(args[8]).write_text(json.dumps(rows), encoding="utf-8")
+        return 0, ""
+
+    env = Environment("https://dev.example.com", "Supervisor", "", clio_name="dev", clio_run=clio)
+
+    def fetch(path):
+        assert path == f"conf/content/{name}.js"
+        return Response(200, actual.removeprefix("\ufeff"), actual.encode("utf-8"))
+
+    def run(*args):
+        out = io.StringIO()
+        with (patch.object(classicui, "open_environment", return_value=env),
+              patch.object(env, "login"), patch.object(env, "fetch", side_effect=fetch),
+              contextlib.redirect_stdout(out)):
+            code = main(["served", str(FIXTURES), name, "-e", "dev", *args])
+        return code, out.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        evidence = Path(tmp) / "evidence"
+        saved = evidence / "UsrOrder.js"
+        code, output = run("--out", str(saved), "--find", "UsrUpper", "--layers")
+        data = actual.encode("utf-8")
+        assert code == 0 and saved.read_bytes() == data
+        assert output.splitlines()[0] == f"served {name}: {len(data)} bytes, md5 {hashlib.md5(data).hexdigest()}, 1 handlers / 1 diff ops"
+        assert "found 'UsrUpper' at line 1" in output
+        assert output.index("UsrPkg level 2 modified") < output.index("UsrShipment level 10 modified")
+        assert output.endswith("composed == served (1 elements, 1 handlers)\n")
+        assert (evidence / f"{name}.UsrPkg.js").read_bytes() == lower
+        assert (evidence / f"{name}.UsrShipment.js").read_bytes() == upper
+        assert len(queries) == 3
+        code, output = run("--find", "UsrUpper", "--find", "UsrMissing")
+        assert code == 1 and "found 'UsrUpper' at line 1" in output and "not found 'UsrMissing'" in output
+        assert len(queries) == 3
+        actual = module([insert], handler)
+        assert "UsrField: composed insert at UsrTab.items[0], served insert at UsrPanel.items" in run("--layers")[1]
+        actual = module([{**insert, **move, "operation": "insert"}], "")
+        assert "UsrOpen: composed 1 handlers, served 0 handlers" in run("--layers")[1]
+        # S62-T14: the site serves each layer's define one after another; the reader sees all of them
+        actual = lower.decode().split("// ")[0] + module([move], handler)
+        code, output = run("--layers")
+        assert code == 0 and "1 handlers / 2 diff ops" in output.splitlines()[0], output
+        assert "  UsrField: insert"+"\n" in output and "  UsrField: move"+"\n" in output
+        assert output.endswith("composed == served (1 elements, 1 handlers)"+"\n"), output
+        with patch.object(classicui, "open_environment", return_value=env), patch.object(env, "login"), \
+                patch.object(env, "fetch", return_value=Response(404, "")), contextlib.redirect_stdout(io.StringIO()) as output:
+            assert main(["served", str(FIXTURES), name, "-e", "dev"]) == 1
+        assert output.getvalue() == f"served {name}: no body\n"
+
+
+def test_section_register_matches_export_and_reuses_registration():
+    from unittest.mock import Mock, patch
+    import classicui
+
+    fixture = HERE / "fixtures" / "section" / "UsrPkg"
+
+    def uid(n):
+        return f"5d2a1c3e-0000-4000-8000-00000000000{n}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = Path(tmp) / "UsrPkg"
+        shutil.copytree(fixture, pkg, ignore=shutil.ignore_patterns("Data"))
+        args = ["section-register", str(pkg), "UsrOrder", "--page", "UsrOrderPage", "--caption", "Orders"]
+        with patch.object(classicui, "new_uid", return_value=uid(4)), \
+                patch("creatio_schemas.data.binding.new_uid", side_effect=[uid(n) for n in (7, 8, 5, 9, 6)]), \
+                patch("creatio_schemas.schema.wcf_now", return_value=r"\/Date(0)\/"), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            assert main(args) == 0
+            assert main(args) == 0
+        assert output.getvalue().splitlines() == ["+ UsrOrder section registration", "= UsrOrder section registration"]
+        expected = {p.relative_to(fixture): p.read_bytes() for p in (fixture / "Data").rglob("*.json")}
+        module = (fixture / "Data" / "UsrModule_UsrOrder" / "data.json").read_text(encoding="utf-8")
+        assert classicui.SECTION_MODULE_V2_UID in module and classicui.CARD_MODULE_V2_UID in module  # the platform constants match the export
+        actual = {p.relative_to(pkg): p.read_bytes() for p in (pkg / "Data").rglob("*.json")}
+        assert actual.keys() == expected.keys()
+        for path in expected:
+            assert actual[path] == expected[path], "\n".join(difflib.unified_diff(
+                expected[path].decode().splitlines(), actual[path].decode().splitlines(), str(path), "generated"))
+
+        # A missing module can be fetched without changing an existing registration.
+        missing = [*args, "--section", "UsrShipmentSection"]
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            assert main(missing) == 2
+        assert "missing ClientUnitSchemaManager schema UsrShipmentSection" in error.getvalue()
+        env = Mock()
+        env.sql.side_effect = [[{"uid": uid(2)}], []]
+        with patch.object(classicui, "open_environment", return_value=env), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            assert main([*missing, "--env", "dev"]) == 0
+            assert main([*missing, "--env", "dev"]) == 2
+        assert "UsrShipmentSection" in error.getvalue()
+        assert all('"Name" = \'UsrShipmentSection\'' in call.args[0] for call in env.sql.call_args_list)
+
+        args[args.index("UsrOrderPage")] = "UsrOrderSection"
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            assert main(args) == 2
+        assert "binding UsrModuleEdit_UsrOrder already exists" in error.getvalue()
+        assert {p.relative_to(pkg): p.read_bytes() for p in (pkg / "Data").rglob("*.json")} == expected
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         fn()

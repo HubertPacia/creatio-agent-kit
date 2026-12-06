@@ -26,7 +26,7 @@ from ..files import LEGACY_ENCODED, decode_text, load_json, read_text
 from ..resources import Resources
 from ..workspace import Workspace
 from . import platform, store
-from .core import DEFAULT_LIMIT, _caption, cut, kind_of, open_item, summary
+from .core import DEFAULT_LIMIT, _caption, cut, kind_of, missing_schema_descriptor, open_item, summary
 from .deps import Edge, Resolver, deps_of
 
 INDEX_DIR = ".creatio-index"
@@ -801,7 +801,7 @@ def find_schema(path: Path | str, name: str, limit: int = DEFAULT_LIMIT, offset:
     ws = Indexed(path)
     pkgs, indexes = ws.pkgs, ws.indexes
     key = name.lower()
-    out = []
+    out = [note for package in pkgs if (note := missing_schema_descriptor(package, name))]
     # a plain C# file answers to its path, its file name or its stem
     own = [(f, n, load_json(e)) for f, n, e in ws.rows("select package, name, entry from nodes where {pkgs} and kind != 'data' "
                                                          "and (name = :n collate nocase or kind = 'csharp') order by name", n=name)]

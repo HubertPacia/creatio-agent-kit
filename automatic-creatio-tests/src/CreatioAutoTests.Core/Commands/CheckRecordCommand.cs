@@ -41,22 +41,47 @@ public sealed class CheckRecordCommand : ICommand
 
     /// <summary>
     /// 'has': reads the column of the matching record and compares it. A number compares as a number and a date
-    /// as a date, judged by the expected value; a GUID reads the lookup's <c>Id</c> column.
+    /// as a date (an OData stamp <c>2026-12-06T10:00:00.5Z</c> against <c>2026-01-01T00:00:00Z</c>), judged by the expected value; a GUID reads the lookup's <c>Id</c> column;
+    /// <c>null</c> is the empty value of a date or a lookup (<c>ne null</c> is "set"); a path column (<c>UsrBy/Name</c>) is tested in the filter.
     /// </summary>
     private static async Task CheckValueAsync(CommandContext context, string entity, string filter, string column, string op,
         CommandToken valueToken, CancellationToken cancellationToken)
     {
         var expected = valueToken.IsQuoted ? valueToken.Value : context.Substitute(valueToken.Value);
         expected = !valueToken.IsQuoted && context.Session.StaticValues.TryGetValue(expected, out var staticValue) ? staticValue : expected;
-        var select = ODataValues.ColumnFor(column, expected, valueToken.IsQuoted);
 
-        var rows = await context.Session.QueryRecordsAsync(entity, new[] { select }, filter, 1, cancellationToken).ConfigureAwait(false);
+        if (column.Contains('/'))
+        {
+            // A path (UsrBy/Name) is not a $select column: the filter takes it, so the record either has the value or it does not.
+            var pathFilter = filter + " and " + ODataValues.PathCondition(column, op, expected, valueToken.IsQuoted);
+            if (!await context.Session.RecordExistsAsync(entity, pathFilter, cancellationToken).ConfigureAwait(false))
+            {
+                throw new CommandFailedException("'" + entity + "' where " + filter + " has no " + column + " " + op + " \"" + expected + "\".");
+            }
+
+            return;
+        }
+
+        var select = ODataValues.ColumnFor(column, expected, valueToken.IsQuoted);
+        IReadOnlyList<IReadOnlyDictionary<string, string>> rows;
+        try
+        {
+            rows = await context.Session.QueryRecordsAsync(entity, new[] { select }, filter, 1, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException) when (select != column && !valueToken.IsQuoted && expected == "null")
+        {
+            // 'null' does not say whether the column is a lookup (UsrById) or a plain one (a date): the plain name is the second try.
+            select = column;
+            rows = await context.Session.QueryRecordsAsync(entity, new[] { select }, filter, 1, cancellationToken).ConfigureAwait(false);
+        }
+
         if (rows.Count == 0)
         {
             throw new CommandFailedException("'" + entity + "' where " + filter + ": no such record.");
         }
 
-        var actual = rows[0][select];
+        var actual = ODataValues.DateOrSame(rows[0][select]);
+        expected = !valueToken.IsQuoted && expected == "null" ? string.Empty : ODataValues.DateOrSame(expected);
         var kind = decimal.TryParse(actual, NumberStyles.Number, CultureInfo.InvariantCulture, out _) &&
                    decimal.TryParse(expected, NumberStyles.Number, CultureInfo.InvariantCulture, out _)
             ? Frontend.ValueKind.Number

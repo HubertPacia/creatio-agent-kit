@@ -6,8 +6,8 @@
 
 Own rules of every layer are unioned in fold order (the same own rule UId in two layers is a stop).
 Base-rule edits concatenate in fold order, preserving the original diff lines byte for byte; a base
-rule removed in one layer and edited in another, or two layers editing the same line of the same
-base rule, stops the merge. Enabled/disabled (`BR4`) is resolved by the upper layer winning and
+rule removed in one layer and edited in another, or two layers editing the same line of a rule
+defined outside the fold, stops the merge. Enabled/disabled (`BR4`) is resolved by the upper layer winning and
 named in a plan line.
 """
 
@@ -149,13 +149,18 @@ def analyze_rule_layers(layers: list[tuple[str, DiffStorage | OwnStorage]]) -> d
 
     removers: dict[str, list[str]] = {}
     editors: dict[str, list[str]] = {}
+    definitions = {pkg for pkg, st in layers if not st.replacing}
+    removed_below: set[str] = set()
     for pkg in order:
-        for uid in sorted(info[pkg]["removed"]):
-            removers.setdefault(uid, []).append(pkg)
         for uid in sorted(info[pkg]["edited_uids"]):
             editors.setdefault(uid, []).append(pkg)
-        for uid, _, _ in info[pkg]["own_rules"]:
-            editors.setdefault(uid, []).append(pkg)
+        if pkg not in definitions:
+            for uid, _, _ in info[pkg]["own_rules"]:
+                if uid in removed_below:
+                    editors.setdefault(uid, []).append(pkg)
+        for uid in sorted(info[pkg]["removed"]):
+            removers.setdefault(uid, []).append(pkg)
+            removed_below.add(uid)
 
     removal_conflict_uids: set[str] = set()
     for uid, rems in sorted(removers.items()):
@@ -207,7 +212,7 @@ def analyze_rule_layers(layers: list[tuple[str, DiffStorage | OwnStorage]]) -> d
                 sub_removals.append((uid, path, pkg))
 
     for uid, label, pkgs in sorted(line_owners.values(), key=lambda x: (x[0], x[1].lower())):
-        if len(pkgs) > 1:
+        if len(pkgs) > 1 and not own_owners.get(uid):
             conflicts.append(f"conflict rule {uid} line {label}: {_and(pkgs)}")
     seen_sub: set[tuple[str, str]] = set()
     for uid, rpath, rpkg in sub_removals:
@@ -215,7 +220,15 @@ def analyze_rule_layers(layers: list[tuple[str, DiffStorage | OwnStorage]]) -> d
         others = _uniq(epkg for euid, epath, epkg in all_edit_paths if euid == uid and epkg != rpkg and epath.lower().startswith(rprefix))
         if others and (uid, rpath.lower()) not in seen_sub:
             seen_sub.add((uid, rpath.lower()))
+            removal_conflict_uids.add(uid)
             conflicts.append(f"conflict rule {uid} line {rpath}: {_and([rpkg] + others)}")
+
+    patch_folds = {}
+    for uid, owners in sorted(own_owners.items()):
+        if len(owners) == 1 and uid not in removers and uid not in removal_conflict_uids:
+            patches = [pkg for pkg in order if pkg != owners[0] and uid in info[pkg]["edited_uids"]]
+            if patches:
+                patch_folds[uid] = (owners[0], patches)
 
     return {
         "info": info,
@@ -224,6 +237,7 @@ def analyze_rule_layers(layers: list[tuple[str, DiffStorage | OwnStorage]]) -> d
         "br4_states": br4_states,
         "own_owners": own_owners,
         "removers": removers,
+        "patch_folds": patch_folds,
     }
 
 
@@ -264,13 +278,83 @@ def _merge_order(layers: list[tuple[str, DiffStorage]], info: dict[str, dict]) -
     return ("~", RULES_PATH, raw)
 
 
+_SEGMENT_RE = re.compile(r'\["([^"]+)"\]|([^.\[\]]+)')
+
+
+def _apply_line(schema: dict, op: str, path: str, raw: str) -> None:
+    """One diff line applied to an own add-on's `MetaData.Schema`; LookupError when its target is not there."""
+    keys = [(m[1], m[2]) for m in _SEGMENT_RE.finditer(path.removeprefix("MetaData.Schema."))]
+    node = schema
+    for uid, key in keys[:-1]:
+        node = next(x for x in node if str(x.get("UId", "")).lower() == uid.lower()) if uid else node[key]
+    uid, key = keys[-1]
+    value = json.loads(raw) if raw else None
+    if uid:
+        index = next(i for i, x in enumerate(node) if str(x.get("UId", "")).lower() == uid.lower())
+        if op == "-":
+            del node[index]
+        else:
+            node[index] = value
+    elif op == "~":
+        order = [str(u).lower() for u in value]
+        node[key].sort(key=lambda x: order.index(str(x.get("UId", "")).lower())
+                       if str(x.get("UId", "")).lower() in order else len(order))
+    elif op == "-":
+        node.pop(key, None)
+    elif op == "+" and isinstance(node.get(key), list) and isinstance(value, dict):
+        node[key].append(value)
+    else:
+        node[key] = value
+
+
+def fold_into_definition(layers: list[tuple[str, DiffStorage | OwnStorage]], nl: str = CRLF,
+                         dropped: frozenset = frozenset()) -> tuple[str, list[str], list[str]]:
+    """The parent's own add-on (`layers[0]`, full JSON) with the replacing layers' lines applied in fold order (S59-T30):
+    own rules appended, base-rule edits, enabled states and removals applied, the order line kept. The identity lines of
+    the replacing layers are dropped: the own add-on keeps its UId and package. A line on a rule the own add-on does not hold
+    (removed below) is `conflict rule <uid>`; `dropped` holds the rules decided `lower`, whose lines are left out.
+    Returns `(metadata_text, notes, stops)`."""
+    own_pkg, own = layers[0]
+    analysis = analyze_rule_layers(layers)
+    if analysis["conflicts"]:
+        return "", analysis["notes"], analysis["conflicts"]
+    meta = copy.deepcopy(own.meta)
+    schema = meta["MetaData"]["Schema"]
+    missing: dict[str, str] = {}
+    for pkg, st in layers[1:]:
+        for op, path, raw, _rule, _snap in st.ops:
+            if path in RULE_IDENTITY:
+                continue
+            rule = _BASE_OP_RE.match(path)
+            uid = rule[1].lower() if rule else None
+            if uid in dropped or uid in missing:
+                continue
+            try:
+                _apply_line(schema, op, path, raw)
+            except (LookupError, StopIteration, TypeError, AttributeError):
+                if uid and not any(r.get("UId", "").lower() == uid for r in schema.get("AD4", {}).get("BRS1", [])):
+                    missing[uid] = (f"conflict rule {uid}: {pkg} changes it ({op} {path}), {own_pkg}'s own add-on does not "
+                                    "hold it - nothing to change")
+                    continue
+                return "", analysis["notes"], [f"conflict rule line {op} {path} of {pkg}: nothing to change in {own_pkg}'s own add-on"]
+    if missing:
+        return "", analysis["notes"], list(missing.values())
+    version = max((st.version for _, st in layers), key=_version_tuple)
+    if "B8" in schema and _version_tuple(version) > _version_tuple(own.version):
+        schema["B8"] = version
+    return dump_json(meta, nl), analysis["notes"], []
+
+
 def merge_rule_layers(layers: list[tuple[str, DiffStorage | OwnStorage]], source_index: int, package_uid: str,
-                      nl: str = CRLF) -> tuple[str, list[str], list[str]]:
-    """Collapse replacing rule add-on layers into one `DiffStorage` metadata string.
+                      nl: str = CRLF, dropped: frozenset = frozenset()) -> tuple[str, list[str], list[str]]:
+    """Collapse replacing rule add-on layers into one `DiffStorage` metadata string; over the parent's own add-on (the first
+    layer, full JSON, the source) into that add-on (`fold_into_definition`).
 
     Returns `(metadata_text, notes, stops)`. When `stops` is non-empty, `metadata_text` is `""`.
     """
     whole = [pkg for pkg, st in layers if not st.replacing]
+    if whole == [layers[0][0]] and source_index == 0 and len(layers) > 1:
+        return fold_into_definition(layers, nl, dropped)
     if whole:
         return "", [], [f"a layer stores the whole schema, not a diff: {', '.join(whole)}"]
     analysis = analyze_rule_layers(layers)

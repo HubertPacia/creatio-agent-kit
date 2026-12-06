@@ -1,0 +1,33 @@
+﻿{
+  "Descriptor": {
+    "UId": "0c635b41-8053-4b94-9d27-e43adcc42ae0",
+    "PackageVersion": "7.8.0",
+    "Name": "UsrDetailProbe",
+    "ModifiedOnUtc": "\/Date(1796530001000)\/",
+    "Maintainer": "Customer",
+    "DependsOn": [
+      {
+        "UId": "06d9ef10-51d8-122c-8933-9212e84236c9",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtBase"
+      },
+      {
+        "UId": "3a71e376-9ac3-3049-c62b-9c43b9abe054",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtCoreBase",
+        "Type": 1
+      },
+      {
+        "UId": "4ff96db3-6d97-4ba7-99d6-3192f7eadb20",
+        "PackageVersion": "7.8.0",
+        "Name": "UsrLedgerDetail"
+      },
+      {
+        "UId": "70ff4e5f-d0af-6a9b-e063-f7171aac2c42",
+        "PackageVersion": "7.8.0",
+        "Name": "CrtUIPlatform",
+        "Type": 1
+      }
+    ]
+  }
+}

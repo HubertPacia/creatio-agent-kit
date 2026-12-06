@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000016",
+    "Name": "UsrSurgeryBackground_Process",
+    "ModifiedOnUtc": "\/Date(1735644159000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Create activity",
+    "DependsOn": []
+  }
+}

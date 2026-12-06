@@ -50,8 +50,13 @@ python usertask.py set-source   <package> <Task> <file.cs>                     #
   platform process does: `add-param <Name> Lookup --ref Contact` takes the UId from the workspace,
   the stock catalogue or, with `--env`, the site; a `--ref` UId gets its name the same way.
   `inspect` prints `-> Contact (<uid>)`, `no L9` for a parameter written without it.
-- `FK7` IsUserTask, `FK16` HasUserDefinedCode, `FK12` the colour of the element in the designer;
-  `properties.json` carries `IsInteractive` (the task waits for a user).
+- `FK4` SerializeToDB, `FK7` IsUserTask, `FK16` HasUserDefinedCode, `FK12` the colour of the
+  element in the designer; `properties.json` carries `IsInteractive`. `IsInteractive` alone does
+  not pause a process (the designer writes it on every new user task): a task waits only when
+  `FK4` is `true` and `InternalExecute` returns `false` (the process stays `Running` with its
+  element persisted in `SysProcessElementData` until `ProcessEngineService.svc/CompleteExecuting`
+  is called with `{"processElementUId": "<element id>"}`). `new --interactive` writes `FK4: true`,
+  `IsInteractive: "True"`, and an `InternalExecute` returning `false`.
 - `<Task>.cs`: `public partial class <Task>` in `Terrasoft.Core.Process.Configuration` overriding
   `InternalExecute` (the work), `CompleteExecuting`, `CancelExecuting`, `GetExecutionData`,
   `GetNotificationData`.

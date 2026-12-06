@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000013",
+    "Name": "UsrSurgeryChild_Process",
+    "ModifiedOnUtc": "\/Date(1753349741000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Add one contact to account (sub process)",
+    "DependsOn": []
+  }
+}

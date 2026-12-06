@@ -163,7 +163,7 @@ public sealed class FrameworkValuesTests
         var plan = Validate("use Supervisor", "insert UsrOrder as B set UsrName=x", "check-process UsrOrder_Process started");
         await new CheckProcessCommand().ExecuteAsync(new CommandContext(plan.Steps[^1], Array.Empty<IUiElement>(), session, NullLogger.Instance));
 
-        Assert.That(filter, Does.StartWith("(SysSchema/Name eq 'UsrOrder_Process' or SysSchema/Parent/Name eq 'UsrOrder_Process') and (StartDate ge"));
+        Assert.That(filter, Does.StartWith("(SysSchema/Name eq 'UsrOrder_Process' or SysSchema/Parent/Name eq 'UsrOrder_Process' or SysSchema/Parent/Parent/Name eq 'UsrOrder_Process') and (StartDate ge"));
     }
 
     private sealed class UpsertHandler : HttpMessageHandler

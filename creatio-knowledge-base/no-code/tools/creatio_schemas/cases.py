@@ -310,6 +310,9 @@ def smoke_case(page_file: Path | str, env, entity: str, user: str = "Supervisor"
     elements = {e["code"]: e for e in page["elements"]}
     panels = {panel: f"set {e['code']} {json.dumps(caption, ensure_ascii=False)}"
               for e in elements.values() for caption, panel in e.get("panels", {}).items()}
+    # Measured on 8.3.2: an opened record shows Close but not Save, Cancel or the Attachments buttons; a new record shows Save and Cancel but not Close or the Attachments buttons.
+    template_hidden = ({"AttachmentAddButton", "AttachmentRefreshButton"} | ({"CancelButton", "SaveButton"} if rows else {"CloseButton"})
+                       if elements.get("CardButtonToggleGroup", {}).get("type") == "ToggleTab" else set())
     checks = []
     for code, element in elements.items():
         context = []
@@ -320,7 +323,7 @@ def smoke_case(page_file: Path | str, env, entity: str, user: str = "Supervisor"
                 raise ValueError(f"{name}: cyclic parent of {code}")
             visited.add(current)
             entry = elements.get(current, {})
-            if entry.get("conditional"):
+            if entry.get("conditional") or current in template_hidden:
                 break
             if entry.get("type") == "Tab":
                 context.append(f"click {current}")

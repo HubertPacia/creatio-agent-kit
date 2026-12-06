@@ -25,7 +25,10 @@ one of them). A Classic page prints its `diff` as operations with counts and the
 | `schema_diff(<package>[, schemas, against])` | the working copy against git HEAD, a revision or a folder, in schema terms: `+` `-` `~` lines per item (see "Schema diff") |
 
 The same calls are MCP tools of the `creatio-kb` server and the CLI `describe.py package |
-schema | item`. `<package>` is the package folder (`packages/UsrPkg` in a clio workspace).
+schema | item`. A workspace root searches every package for `schema`, `item`, `find`, and
+`page_audit`. With multiple copies, `schema` and `item` name the layers and describe the lowest
+one, `find` lists every copy, and `page_audit` uses the folded page when available. `package` and
+`brief` require one package folder, such as `packages/UsrPkg`.
 
 Verified on two production workspaces (579 and 475 schemas, 33 and 56 MB, files only): every
 schema opens and answers its summary and queries - objects, processes, rules, Freedom UI pages
@@ -449,7 +452,7 @@ as `- column UsrRating ...`.
 
 ## Merge plan
 
-`describe.py merge-plan <workspace> [<Schema>...] [-e <env>] [--direction up|down] [--limit N]` (MCP `merge_plan`; library
+`describe.py merge-plan <workspace> [<Schema>...] [-e <env>] [--direction up|down] [--order hierarchy] [--limit N]` (MCP `merge_plan`; library
 `describe/merge.py::merge_plan`): for each schema with a replacing copy in more than one package of the workspace
 (or the named ones), what collapsing those layers into one would do. Read-only: it opens the layer files and
 writes nothing, no `.creatio-index` either, so it runs on a client workspace as it is.
@@ -492,8 +495,18 @@ UsrThing object: 2 layers, no common lowest package: UsrB, UsrC
   merged`); the counts come from the describe answers: an object's added columns, a client schema's `diff` items
   and `methods`, a page's `viewConfigDiff` items and `handlers`, a process's elements and parameters, a DCM's stages, a rule
   addon's own rules and the base rules it edits.
-- **Conflicts**, each a stop for the merge: one column name with two UIds; one column UId with two types; two layers
-  with a `merge` / `remove` / `move` on one element (an `insert` below and a `merge` above is the normal form); one
+- **Conflicts**, each a stop for the merge: one column name with two UIds, or one column added (`+ D2`) in two layers with
+  one UId (`conflict column <Name> (added in two layers)`: neither compiles, CS0102); one column UId with two types; two
+  layers editing one property of an inherited column (`= MetaData.Schema.D2.[uid].<key>`) to different values
+  (`conflict column <Name> <key>: <A> and <B>`, the same value in both is not one); two layers
+  with a `merge` / `remove` / `move` on one element; a `merge` over an element a lower layer of the fold inserted that sets
+  one of its properties to another value (`conflict element <Element> (insert, merge) <property>, ...: <A> and <B>`; a merge
+  that only adds properties is the normal form); two layers placing different elements in one `layoutConfig` cell of a
+  container - `row` / `column` with `rowSpan` / `colSpan` - are no decision, exact overlap or partial (S59-T35): both inserts stay
+  as the layers hold them, each with its own `layoutConfig`, the lower layer's first (the platform composes the same from the
+  layers; its grid `crt.GridContainer` fixes an overlap at render), printed as
+  `note    cell    <Page>: <container> r<R>c<C>: <A> and <B> share the cell - kept as the layers hold them, the platform's grid places them at render`,
+  and `describe.py compare` reads `same` because nothing moved; one
   method overridden in two layers (`three-deep override` from three), and in such a method a `callParent` inside a
   nested function or with its value assigned; a lookup column whose object lives in a package that depends on the
   target (the merged layer could not see it); an unreadable layer; upward only, a **reference from below**: a `.js`,
@@ -501,8 +514,8 @@ UsrThing object: 2 layers, no common lowest package: UsrB, UsrC
   column a removed layer adds (`<Column>` or `<Column>Id` as a whole word) - after the merge that column lives in the
   top, out of that file's reach. Page elements and Classic methods are not followed yet (a `shortcut:` in the code). Rule addons: the same own rule UId in two layers,
   a base rule removed in one layer and edited in another, and two layers editing the same line of the same base rule
-  (edits of different lines of one base rule concatenate in fold order, and enabled/disabled takes the upper layer's state
-  with a plan line).
+  when its definition is outside the fold. With one definition in the fold, the definition stays and patches apply in
+  hierarchy order, with the uppermost write to each path taking effect. Enabled/disabled takes the upper layer's state.
 - **Processes and DCM** are counted (`+3 elements, +2 parameters`, `+6 stages`) and carry `conflict process: not merged by
   this toolkit (T06)`; `merge` refuses them (`merge writes objects, pages and rule add-ons only`, exit 1). Rule addons are
   counted (`+1 rule, ~2 base rules edited, -1 removed`) and merged through `merge`.
@@ -510,9 +523,17 @@ UsrThing object: 2 layers, no common lowest package: UsrB, UsrC
   reach yet, leaving out the layer packages and any package that depends on the target (that would be a cycle).
 - Exit code 1 when there is a conflict, 2 on an error.
 
+For a per-schema merge, copy the element, method or rule IDs from `merge-plan` into the same JSON format
+used by `merge-package` below. Pass the file with `merge --decisions <file>` or the MCP `decisions`
+argument. Classic client schemas named `*RelatedPage` use the Classic page fold.
+
+With `--order hierarchy`, the offline plan orders sibling layers by the longest dependency chain within the workspace
+and breaks ties by ordinal package name. It uses that order to count conflicts where it can find a target. A site
+supplied with `-e` provides the order.
+
 ## Merge of an object
 
-`describe.py merge <workspace> <Object> [--target <pkg>] [--direction up|down] [-e <env>] [--apply]` (MCP `merge_layers`, which prints only;
+`describe.py merge <workspace> <Object> [--target <pkg>] [--direction up|down] [-e <env>] [--decisions <file>] [--across-branches] [--only <Pkg,Pkg,...>] [--order hierarchy] [--apply]` (MCP `merge_layers`, which prints only;
 library `describe/merge.py::merge_object`): the replacing layers of one object collapsed into one layer of the target
 package. It prints the merge plan for the object, then `write <file>` / `delete <folder>` per file, and writes only with
 `--apply`. It stops with `stopped: ... - nothing written` and exit 1 on a plan conflict, on siblings without `-e` (their
@@ -545,6 +566,21 @@ to a layer a merge removes").
   siblings) merged, the three packages pushed, the snapshot's columns, table, rows and checksums the same before and
   after, the merged layer pulled back byte-identical.
 
+For a downward merge across independent branches, pass `--target <pkg> --across-branches`. The preview lists
+each lowest layer-carrying package that needs a dependency on the target. With `--apply`, those descriptors gain
+the dependency and packages above them inherit it transitively. Offline, pass `--order hierarchy` to accept the
+workspace hierarchy order for siblings. Resolve overlapping page elements through the decisions file.
+
+Use `--only <Pkg,Pkg,...>` (MCP `only`) to fold a subset of the layers. The preview lists excluded layers under
+`left as layers`. The target can hold a selected layer or, with `--direction down`, sit below the selected layers
+in a package without a layer. A decisions file written for the whole schema serves every fold of it: the
+decisions a fold does not offer are counted in `decisions not needed by this fold: N`, not refused. When adding a dependency across branches would create a cycle, the preview lists
+the package selections and targets for separate downward folds.
+
+When one layer removes an inherited rule and another edits it, the rule decision `upper` or `lower` keeps the
+operation from the corresponding layer. The preview names the retained operation. If the decision discards a
+layer that defines the rule the selected operation needs, the merge stops and names that layer.
+
 ## Merge of a package
 
 `describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--decisions <file>] [--apply]` (MCP `merge_package`, which prints only;
@@ -564,9 +600,15 @@ note    dependencies: push-pkg keeps an installed package's own (S24-T05) - appl
 
 - **Merge**. Data bindings with the same schema UId and key columns combine under the parent's name. The plan lists row counts, and apply reports the values superseded by the child. See [Merge of two bindings](../data/README.md#merge-of-two-bindings).
 - **Layer**: a schema the child replaces and the parent defines or replaces, merged through `merge` with only those two packages'
-  layers (for a page, unmerged layers between them are checked at element level: disjoint ones become an order-independent
-  `note    order`, colliding ones stop with `order:<Schema>:<Layer>`; objects and other kinds keep the layer-level stop;
+  layers (a layer between them - on the site only or a third workspace package's - is checked: for a page by the cells,
+  properties and names it touches, for an object by column, for a rule add-on by rule and base-rule line; disjoint ones become
+  a `note    order` line, colliding ones stop with `order:<Schema>:<Layer>`; other kinds keep the layer-level stop;
   layers above both keep their place), objects first, then pages, then rules.
+  A child's rule add-on over the parent's own add-on (full JSON) folds into it (S59-T30): the child's own rules appended,
+  its base-rule edits, enabled states, removals and order line applied, the parent's UId and package kept; a line on a rule
+  the parent's add-on does not hold (removed below) is `conflict rule <uid>: <child> changes it ..., <parent>'s own add-on
+  does not hold it` (`rule:<Schema>:<uid>`, `lower` only: the own add-on stands, the child's lines on that rule are left out);
+  any other line with nothing to change stops with `conflict rule line <op> <path> of <child>`.
   When the parent defines the schema in metadata diff format, the fold keeps the parent's schema identity and
   base link and incorporates the child's column inserts, scalar changes and supported page changes.
   Conflicting Classic methods and page element operations require a decision. If the engine cannot produce a
@@ -579,9 +621,14 @@ note    dependencies: push-pkg keeps an installed package's own (S24-T05) - appl
     a Custom layer on the site for a moved schema (`-e`), and stops from the layer or binding merge.
   - Fold order between the target and moved layers: for a page, each unmerged layer folding between them is checked against
     what the moved layers touch (`diff` `name`/`parentName`, `methods`, overridden string keys, `businessRules`/`rules`
-    element names; Freedom `viewConfigDiff`, `viewModelConfigDiff`/`modelConfigDiff` keys, `handlers`, `converters` and
-    `validators`). Disjoint layers print `note    order` and proceed; any collision stops with the colliding names
-    (`order:<Schema>:<Layer>`, `skip` only, never `accept`). Objects and other kinds keep the layer-level fold-order stop.
+    element names; Freedom: see **Fold order** under the page merge, `handlers`, `converters` and `validators`); for an
+    object, the columns a layer adds or edits (the same `D2` UId or name); for a rule add-on, its own and removed rules by
+    UId and its base-rule lines by path (a rule and a line under it collide, two different lines of one rule do not).
+    Disjoint layers print `note    order` (objects and rules: `note    order   <Schema>: <Layer> folds after the target,
+    disjoint - fine`) and proceed; any collision stops with the colliding names (`order:<Schema>:<Layer>`, `skip` only,
+    never `accept`). A layer the target gains as a dependency from the moved packages folds before the target afterwards,
+    so the target's own layer is compared with it too (`... the target touches - the target gains <Layer> as a dependency
+    and folds after it`). A layer the workspace does not hold (objects, rules) stays the layer-level stop.
   - C# stops on a duplicate qualified type or duplicate `DefaultBinding` target. Shared partial classes and imports
     provided only by the child's dependencies appear as notes.
   - A reference to `Files/<child>/` in a workspace file, including binding values and schema bodies, stops because the path changes.
@@ -594,7 +641,9 @@ note    dependencies: push-pkg keeps an installed package's own (S24-T05) - appl
 
 | Stop ID | Choices |
 |---|---|
-| `element:<Schema>:<Element>`, `method:<Schema>:<Method>` | `upper` or `lower` keeps the selected layer's conflicting operation or method. `skip` leaves that schema in the child. |
+| `element:<Schema>:<Element>`, `method:<Schema>:<Method>` | `upper` or `lower` keeps the selected layer's conflicting operation or method; for a merge over an insert `lower` leaves the merge's conflicting properties out. `skip` leaves the schema layers in place. |
+| `column:<Schema>:<Column>:<key>` | `upper` or `lower` keeps the selected layer's `= MetaData.Schema.D2.[uid].<key>` line and leaves the other layers' out. `skip` leaves the schema layers in place. |
+| `rule:<Schema>:<RuleUId>` | For duplicate definitions, `upper` or `lower` selects a layer's definition. For conflicting edits or removals, the choice selects the layer's operations and keeps the rule's sole definition when it precedes them. `skip` retains the rule in its add-on layers while other rules fold. Over the parent's own add-on, existing conflict decisions support `lower` only. For a single definition with patches that fold automatically, a legacy `upper` entry keeps the normal fold and `lower` keeps the definition without the patches. |
 | `client:<Schema>:unknown-body` | `upper` or `lower` keeps the selected wholesale JS body, with the parent's schema identity. `skip` retains the child copy. |
 | `order:<Schema>:<Layer>`, `<kind>:<Schema>:layer-merge`, `<kind>:<Schema>:name-clash`, `<kind>:<Schema>:unsupported-layer`, `data:<Data/Binding>:binding-merge` | `skip` leaves the schema or binding untouched in the child. |
 | `csharp:*:defined-in-both`, `csharp:*:duplicate-binding`, `files:*:child-path`, `sql:*:reruns-on-install`, `source:*:not-an-assembly`, `source:*:explicit-compile-items`, `<kind>:<Schema>:custom-layer` | `accept` proceeds with the planned move. |
@@ -624,6 +673,11 @@ An explicit `--no-db-backup` records the override in the run log and backup evid
 
 `describe.py merge-run <workspace> <child> --into <parent> -e <env> --evidence <folder> [--decisions <file>] [--no-db-backup] [--keep-app] [--apply] [--continue] [--tests-root <folder>]`
 (MCP `merge_run`, a rehearsal only; library `describe/merge_run.py`): steps 2-8 of the story's procedure, each leaving a file:
+
+Planning reads the child package's schema layers in one SQL round trip for both the Custom-layer
+check and fold order. Apply reuses the same layers within the run. Plan and local apply took about
+1.3 seconds for 100 schemas (98 moves and two folds) with the fixture's fake SQL transport.
+Reference checks and page body reads still make separate site calls when needed.
 
 | Step | Evidence |
 |---|---|
@@ -821,16 +875,21 @@ appears once with the top layer's value at its first occurrence, while array ins
   `viewConfigDiff` a `merge`, `move` or `remove` of an element the merged array itself inserts is folded into that `insert`
   (`absorb`): the Shell does not apply a merge to an element its own array inserts (on the test site the label of the earlier
   insert stayed), and the designer never writes such a pair. An element changed in two layers (the plan's `conflict element`)
-  stops without `-e` and merges with it, in the site's order.
+  stops without `-e` and merges with it, in the site's order; a merge over an insert of the fold (`(insert, merge)`) stops with `-e` too - the site's order is the one that produced the collision.
 - Classic: the `diff` arrays concatenated; `attributes`, `messages`, `details`, `mixins`, `modules`, `rules`, `businessRules`
   by key, the upper winning; a method in one layer moves as it is, a method in two folds **pairwise, bottom up**: the upper body
   with its `this.callParent(arguments);` replaced by the lower body (which keeps its own callParent), so three layers fold in two
   steps. It stops (and says why) on different parameters, no or two callParent calls, a callParent in a callback or with its value
   used, an early `return` of the lower body above upper code after callParent, and a `let` / `const` both bodies declare.
 - **Fold order** (`-e`, S59-T17): when unmerged site layers fold between the target and the moved layers, the check
-  collects every element (`diff` / `viewConfigDiff` `name` and `parentName`), method, overridden string key, business-rule
-  element name, and (Freedom) `viewModelConfigDiff` / `modelConfigDiff` key, handler request, converter and validator each
-  touches. When every intermediate layer is disjoint from the moved layers, the stop becomes an order-independent
+  collects every element (`diff` `name` and `parentName`), method, overridden string key and business-rule element name each
+  Classic layer touches; a Freedom layer touches (S59-T30) an inserted, moved or removed element whole, the `layoutConfig`
+  cells an insert takes in its container (the container whole when the insert has no cell: its order is the index), the
+  properties a `merge` sets, an attribute or data source a `viewModelConfigDiff` / `modelConfigDiff` declares whole and the
+  properties a path below one sets (`dataSources.PDS.config.entitySchemaName`), and its handler requests, converters and
+  validators. Two layers collide on the same element, cell, handler, converter or validator, on an entry one declares and the
+  other touches, or on one property set to different values: a shared container with other cells, or the same `PDS`
+  property with the same value, is disjoint. When every intermediate layer is disjoint from the moved layers, the stop becomes an order-independent
   `note    order` and the merge proceeds; any collision stops with the colliding names (`order:<Schema>:<Layer>`).
 - The `.less` files of the layers, one after another.
 
@@ -839,19 +898,22 @@ Proved on the test site (S24-T05): a Freedom page and a Classic page, each in th
 
 ## Merge of a rules add-on
 
-`describe.py merge <workspace> <Target>BusinessRule [--target <pkg>] [--direction up|down] [-e <env>] [--apply]` (library
+`describe.py merge <workspace> <Target>BusinessRule [--target <pkg>] [--direction up|down] [-e <env>] [--decisions <file>] [--apply]` (library
 `creatio_schemas/rules/merge.py` and `describe/merge.py::merge_rules`) collapses the replacing layers of a business-rule add-on
 (`AddonSchemaManager`) into one replacing add-on layer in the target package, in the same run as `merge_object` and
 `merge_page` (the plan, the stops, `references`, the UId rule, `DependsOn`, resources merged key by key so every rule keeps
 its `AddonConfig.Rules.<uid>.Caption`, the other layers deleted, `--apply` to write). `merge-package` calls it automatically
-when both child and parent carry a replacing layer of the add-on.
+when the child carries a replacing layer of the add-on and the parent a replacing layer or its own add-on (S59-T30).
 
 - **Own rules**: unioned in fold order, preserving untouched rule JSON bytes. The same own rule UId in two layers stops with
   `conflict rule <uid>: <pkgA> and <pkgB>`.
 - **Base-rule edits**: the diff lines of each layer concatenate in fold order (`DiffStorage`: no BOM, CRLF, no final newline;
   `~ MetaData.Schema.AD4.BRS1` order lines combined when present; `B8` takes the highest version across the layers). A base
   rule removed in one layer and edited in another stops with `conflict rule <uid> (removed in <pkgA>, edited in <pkgB>)`. Two
-  layers editing the same line of the same base rule stop with `conflict rule <uid> line <path>: <pkgA> and <pkgB>`.
+  layers editing the same line of a base rule defined outside the fold stop with
+  `conflict rule <uid> line <path>: <pkgA> and <pkgB>`. With one definition in the fold and patches in other layers, the
+  definition stays and patches fold in hierarchy order. The last write to each path wins. The plan notes the defining and
+  patching layers without offering a decision ID for the fold.
 - **Enabled / disabled (`BR4`)**: the upper layer's state wins and is named in a plan line
   (`rule <uid> enabled: <upper>'s state (<state>) wins over <lower> (<state>)`).
 - **Storage and proof**: the merged add-on round-trips byte for byte through `RuleSchema` and passes `rules.py validate`;

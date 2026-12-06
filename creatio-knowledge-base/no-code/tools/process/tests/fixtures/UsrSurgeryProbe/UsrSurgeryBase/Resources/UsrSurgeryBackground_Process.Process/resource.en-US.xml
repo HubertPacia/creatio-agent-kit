@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="BaseElements.AddDataUserTask1.Caption" Value="Create activity" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.ConsiderTimeInFilter.Caption" Value="Consider time in the filter" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.ConsiderTimeInFilter.DisplayValue" Value="true" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.DataSourceFilters.Caption" Value="Data source filters" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.EntitySchemaId.Caption" Value="Object" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.FilterEntitySchemaId.Caption" Value="Object" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.RecordAddMode.Caption" Value="Record adding mode" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.RecordDefValues.Caption" Value="Set column values" />
+			<Item Name="BaseElements.AddDataUserTask1.Parameters.RecordId.Caption" Value="Created record Id" />
+			<Item Name="BaseElements.FormulaTask1.Caption" Value="Set created record id parameter" />
+			<Item Name="BaseElements.SubProcess1.Caption" Value="Add meeting participant" />
+			<Item Name="BaseElements.SubProcess1.Parameters.CompletedIterationsCount.Caption" Value="Number of completed instances" />
+			<Item Name="BaseElements.SubProcess1.Parameters.InputRecordCollection.Caption" Value="Input record collection" />
+			<Item Name="BaseElements.SubProcess1.Parameters.InputRecordCollection.Contact.Caption" Value="Contact" />
+			<Item Name="BaseElements.SubProcess1.Parameters.InputRecordCollection.Contact.DisplayValue" Value="[#Participants:Contact#]" />
+			<Item Name="BaseElements.SubProcess1.Parameters.InputRecordCollection.DisplayValue" Value="[#Participants#]" />
+			<Item Name="BaseElements.SubProcess1.Parameters.InputRecordCollection.MeetingId.Caption" Value="Meeting" />
+			<Item Name="BaseElements.SubProcess1.Parameters.InputRecordCollection.MeetingId.DisplayValue" Value="[#Create meeting.Created record Id#]" />
+			<Item Name="BaseElements.SubProcess1.Parameters.OutputRecordCollection.Caption" Value="Output record collection" />
+			<Item Name="BaseElements.SubProcess1.Parameters.TerminatedIterationsCount.Caption" Value="Number of terminated instances" />
+			<Item Name="BaseElements.SubProcess1.Parameters.TotalIterationsCount.Caption" Value="Total number of instances" />
+			<Item Name="Caption" Value="Create activity" />
+			<Item Name="Description" Value="Create meeting with participants" />
+			<Item Name="LaneSets.LaneSet1.Caption" Value="LaneSet 1" />
+			<Item Name="LaneSets.LaneSet1.Lanes.Lane1.Caption" Value="Lane 1" />
+			<Item Name="NotificationCaption.Caption" Value="Process instance caption" />
+			<Item Name="NotificationCaption.DisplayValue" Value="[#Process name#]" />
+			<Item Name="Parameters.CreatedActivityId.Caption" Value="Created activity" />
+			<Item Name="Parameters.CreatedActivityId.DisplayValue" Value="[#Create activity.Created record Id#]" />
+			<Item Name="Parameters.CreatedActivityId.Sys_Description" Value="Created activity Id" />
+			<Item Name="Parameters.MeetingEndTime.Caption" Value="Meeting end time" />
+			<Item Name="Parameters.MeetingEndTime.Sys_Description" Value="Required. Meeting end date time in current user time zone (not UTC)" />
+			<Item Name="Parameters.MeetingStartTime.Caption" Value="Meeting start time" />
+			<Item Name="Parameters.MeetingStartTime.Sys_Description" Value="Required. Meeting start date time in current user time zone (not UTC)" />
+			<Item Name="Parameters.Participants.Caption" Value="Participants" />
+			<Item Name="Parameters.Participants.Contact.Caption" Value="Contact" />
+			<Item Name="Parameters.Participants.Sys_Description" Value="Participant unique identifiers" />
+			<Item Name="Parameters.Title.Caption" Value="Meeting title" />
+			<Item Name="Parameters.Title.Sys_Description" Value="Required. Short title of the meeting" />
+		</Items>
+	</Group>
+</Resources>

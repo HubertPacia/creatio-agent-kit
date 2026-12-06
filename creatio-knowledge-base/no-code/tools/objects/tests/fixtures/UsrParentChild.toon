@@ -1,0 +1,9 @@
+# object:  Code,Caption,Comment,Parent,Flags
+# column:  Code,Caption,Type,Comment,Flags,Default
+UsrBaseDocument,Base document,[PROJ-1] base document columns
+UsrDocNumber,Document number,text,,rip
+UsrDocDate,Document date,date
+
+UsrInvoiceDocument,Invoice document,[PROJ-1] invoice extending base document,UsrBaseDocument
+UsrTotal,Total,money,,,0
+UsrCustomer,Customer,Account,,i

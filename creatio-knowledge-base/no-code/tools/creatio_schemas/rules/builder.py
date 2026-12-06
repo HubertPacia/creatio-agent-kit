@@ -169,7 +169,7 @@ class RuleBuilder:
         uid = new_uid()
         case = {"JI0": T_CASE, "UId": new_uid()}
         conds = [self.condition(c, scope) for c in spec.get("conditions", []) + when_conditions(spec.get("when", ""))]
-        if conds:
+        if conds or spec.get("conditions") == []:  # "conditions": [] is the designer's empty group (BGC2 [], S62-T08)
             case["BRC1"] = node(T_GROUP, BGC1=LOGIC[spec.get("logic", "and")], BGC2=conds)
         trigger_names = [e["BRX1"].split(".")[0] for c in conds for e in (c["BCO1"], c.get("BCO2")) if e and e["JI0"] == T_ATTR]
         actions, generated = [], []

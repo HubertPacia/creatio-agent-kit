@@ -1,0 +1,30 @@
+{
+  "now:DateTime": {
+    "_comment": "Creatio 8.2.3 designer: Default value -> System variable -> Current Time and Date",
+    "E12": {
+      "FB1": 3,
+      "FB2": "d7c295d3-3146-4ee1-ac49-3a7bd0edc45d"
+    }
+  },
+  "now:Date": {
+    "_comment": "Creatio 8.2.3 designer: Default value -> System variable -> Current Date",
+    "E12": {
+      "FB1": 3,
+      "FB2": "91bd3856-9686-4eb2-9e7c-99f1e6ca0f02"
+    }
+  },
+  "user:Contact": {
+    "_comment": "Creatio 8.2.3 designer: Default value -> System variable -> Current user contact",
+    "E12": {
+      "FB1": 3,
+      "FB2": "4f367ca9-549b-4a1a-b64e-a40123f52ac0"
+    }
+  },
+  "user:SysAdminUnit": {
+    "_comment": "Creatio 8.2.3 designer: Default value -> System variable -> Current user",
+    "E12": {
+      "FB1": 3,
+      "FB2": "b70afa32-18c9-4e69-949e-89ddac35ca98"
+    }
+  }
+}

@@ -41,7 +41,7 @@ def test_describe_reads_stages_steps_conditions_moves_and_filter():
     assert "DcmElement3 'Approval' subprocess" in text and "[optional]" in text
     assert "when NextStage = Stage4" in text and "-> Stage4" in text
     assert "Stage2 'Reopened'" in text and "alternative of Stage1" in text
-    assert "applies to: UsrRequest where UsrCategory = Parent request" in text
+    assert "applies to: UsrRequest where UsrCategory in (Parent request)" in text  # the stored filter is an InFilter with one row (S62-T01)
     assert "Stage1 -> Stage3, Stage4, Stage5, Stage6" in text and "Stage2 -> any" in text
 
 

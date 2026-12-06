@@ -5,6 +5,8 @@ Checks for the page tools. Pure standard library:  python tests/test_pages_tools
 template: viewModelConfigDiff form), with the objects they bind to.
 """
 
+import contextlib
+import io
 import json
 import re
 import shutil
@@ -542,6 +544,21 @@ def _two_packages() -> tuple[Path, Path]:
     desc = read(pkg / "descriptor.json").replace("90ae4ed1-55f1-40c8-b1c1-c22f5beea180", "11111111-2222-4333-8444-555555555555")
     (repl / "descriptor.json").write_text(desc.replace('"UsrPkg"', '"UsrRepl"'), encoding="utf-8")
     return pkg, repl
+
+
+def test_t24_finding_9_add_field_inherits_the_replaced_page_model():
+    pkg, repl = _two_packages()
+    name = "UsrTests_FormPage"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["replace", str(repl), name]) == 0
+            page = PageSchema(repl, name)
+            assert page.section("SCHEMA_MODEL_CONFIG_DIFF").value == []
+            assert page.entity == PageSchema(pkg, name).entity
+            assert main(["add-field", str(repl), name, "UsrNumber"]) == 0
+        assert PageSchema(repl, name).attributes["UsrNumber"] == {"modelConfig": {"path": "PDS.UsrNumber"}}
+    finally:
+        shutil.rmtree(pkg.parent)
 
 
 class FakeSite:
@@ -1170,6 +1187,502 @@ def test_classic_fold_of_site_layers_around_the_fixture_layer():
                                      "parent": "GeneralInfoTab", "tab": "GeneralInfoTab"}
     assert got["Tabs"]["tabs"] == ["Later", "Connected to", "General"]  # `order` places a tab once every insert is applied
     assert got["RelationshipTabContainer"]["conditional"] is True and got["UsrLaterTab"]["label"] == "Later"
+
+
+def test_run_handler_cases_and_errors():
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = Path(tmp) / "UsrPkg"
+        shutil.copytree(FIXTURES, pkg)
+        page = PageSchema(pkg, "UsrOrder_FormPage")
+        marker = b"/**SCHEMA_HANDLERS*/[]/**SCHEMA_HANDLERS*/"
+        handlers = b"""[
+            {request: "UsrCalculateTotal", handler: async () => { throw new Error("UsrTotal unavailable"); }},
+            {request: "UsrCalculateTotal", handler: async (request, next) => {
+                const context = request.$context;
+                context.UsrTotal = (await context.UsrAmount) * context.attributes.UsrRate;
+                const response = await context.executeRequest({
+                    type: "crt.UpdateRecordRequest", value: context.UsrTotal, $context: context
+                });
+                context.UsrUpdated = response?.success === true;
+                context.UsrResponse = response;
+                Ext.create("UsrOrder", {});
+                return next.handle(request);
+            }}
+        ]"""
+        source = page.body_path.read_bytes()
+        assert marker in source
+        page.body_path.write_bytes(source.replace(marker, b"/**SCHEMA_HANDLERS*/" + handlers + b"/**SCHEMA_HANDLERS*/"))
+        fixture = HERE / "fixtures" / "UsrOrder_FormPage.case.json"
+        command = ["run-handler", str(pkg), page.name, "UsrCalculateTotal", "--case", str(fixture)]
+
+        def run(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main([*command, *args])
+            return code, out.getvalue()
+
+        assert run("--position", "2") == (0, "ok calculate total\nok use default response\n")
+        code, out = run("--position", "2", "--json")
+        first, second = json.loads(out)
+        assert code == 0 and first["attributes"]["UsrUpdated"] is True
+        assert first["creates"] == [{"name": "UsrOrder", "args": [{}]}]
+        assert second["attributes"]["UsrUpdated"] is False
+        assert first["requests"] == [{"type": "crt.UpdateRecordRequest", "value": 150}]
+        code, out = run("--json")
+        assert code == 1 and "Error: UsrTotal unavailable" in json.loads(out)[0]["error"]
+        assert "UsrOrder_FormPage.js:" in json.loads(out)[0]["error"]
+        code, out = run("--position", "3")
+        assert code == 1 and "no handler UsrCalculateTotal at position 3" in out
+
+        case = Path(tmp) / "UsrOrder.case.json"
+        cases = json.loads(fixture.read_text(encoding="utf-8"))
+        cases[0]["expect"]["attributes"] = {"UsrTotal": 100, "UsrMissing": None}
+        cases[0]["expect"]["requests"] = [{"type": "UsrUpdate"}]
+        case.write_text(json.dumps(cases), encoding="utf-8")
+        code, out = run("--case", str(case), "--position", "2")
+        assert code == 1 and "UsrTotal expected 100, got 150" in out and out.endswith("ok use default response\n")
+        assert "UsrMissing expected null, got <missing>" in out
+        assert 'requests[0].type expected "UsrUpdate", got "crt.UpdateRecordRequest"' in out
+        case.write_text(json.dumps({
+            "attributes": {"UsrAmount": 10, "UsrRate": 2},
+            "responses": {"crt.UpdateRecordRequest": None},
+            "expect": {"attributes": {"UsrResponse": None, "UsrUpdated": 0}, "requests": []},
+        }), encoding="utf-8")
+        code, out = run("--case", str(case), "--position", "2")
+        assert code == 1 and "UsrUpdated expected 0, got false" in out
+        assert 'requests expected [], got [{"type": "crt.UpdateRecordRequest", "value": 20}]' in out
+
+
+def test_served_body_and_site_layers():
+    import base64
+    import hashlib
+    from unittest.mock import patch
+
+    import pages
+    from creatio_schemas.describe.body import CHUNK
+    from creatio_schemas.environment import Environment, Response
+
+    name = "UsrOrder_FormPage"
+    lower_id = "5d2a1c3e-0000-4000-8000-000000000001"
+    upper_id = "5d2a1c3e-0000-4000-8000-000000000002"
+    insert = {"operation": "insert", "name": "UsrField", "parentName": "UsrPanel", "propertyName": "items"}
+    move = {"operation": "move", "name": "UsrField", "parentName": "UsrTab", "propertyName": "items", "index": 0}
+    handler = '{request: "UsrOpen", handler: function() { return "UsrUpper"; }}'
+
+    def module(operations, handlers, marked=True):
+        ops = json.dumps(operations)
+        if marked:
+            ops = f"/**SCHEMA_VIEW_CONFIG_DIFF*/{ops}/**SCHEMA_VIEW_CONFIG_DIFF*/"
+            handlers = f"/**SCHEMA_HANDLERS*/[{handlers}]/**SCHEMA_HANDLERS*/"
+        else:
+            handlers = f"[{handlers}]"
+        return f'define("{name}", [], function() {{return {{viewConfigDiff: {ops}, handlers: {handlers}}};}});\r\n'
+
+    lower = (module([insert], "") + "// " + "x" * CHUNK).encode("utf-8")
+    upper = module([move], handler).encode("utf-8")
+    actual = "\ufeff" + module([{**insert, **move, "operation": "insert"}], handler, marked=False)
+    layers = {lower_id: lower, upper_id: upper}
+    queries = []
+
+    def clio(args):
+        assert args[:3] == ["execute-sql-script", "-e", "dev"] and args[5:8] == ["-v", "json", "-d"]
+        query = Path(args[4]).read_text(encoding="utf-8")
+        queries.append(query)
+        if 'generate_series' in query:
+            data = next(data for uid, data in layers.items() if uid in query)
+            md5 = hashlib.md5(data).hexdigest()
+            rows = [{"b64": base64.b64encode(data[i:i + CHUNK]).decode("ascii"), "md5": md5}
+                    for i in range(0, len(data), CHUNK)]
+        else:
+            assert f"'{name}'" in query and 'order by s."ExtendParent", p."HierarchyLevel"' in query
+            rows = [
+                {"id": lower_id, "package": "UsrPkg", "level": 2, "modifiedOn": "2026-12-05 01:00:00"},
+                {"id": upper_id, "package": "UsrShipment", "level": 10, "modifiedOn": "2026-12-05 02:00:00"},
+            ]
+        Path(args[8]).write_text(json.dumps(rows), encoding="utf-8")
+        return 0, ""
+
+    env = Environment("https://dev.example.com", "Supervisor", "", clio_name="dev", clio_run=clio)
+
+    def fetch(path):
+        assert path == f"conf/content/{name}.js"
+        return Response(200, actual.removeprefix("\ufeff"), actual.encode("utf-8"))
+
+    def run(*args):
+        out = io.StringIO()
+        with (patch.object(pages, "open_environment", return_value=env),
+              patch.object(env, "login"), patch.object(env, "fetch", side_effect=fetch),
+              contextlib.redirect_stdout(out)):
+            code = main(["served", str(FIXTURES), name, "-e", "dev", *args])
+        return code, out.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        evidence = Path(tmp) / "evidence"
+        saved = evidence / f"{name}.js"
+        code, output = run("--task", tmp, "--find", "UsrUpper", "--layers")
+        data = actual.encode("utf-8")
+        assert code == 0 and saved.read_bytes() == data
+        assert output.splitlines()[0] == f"served {name}: {len(data)} bytes, md5 {hashlib.md5(data).hexdigest()}, 1 handlers / 1 diff ops"
+        assert "found 'UsrUpper' at line 1" in output
+        assert output.index("UsrPkg level 2 modified") < output.index("UsrShipment level 10 modified")
+        assert output.endswith("composed == served (1 elements, 1 handlers)\n")
+        assert (evidence / f"{name}.UsrPkg.js").read_bytes() == lower
+        assert (evidence / f"{name}.UsrShipment.js").read_bytes() == upper
+        assert len(queries) == 3
+        code, output = run("--find", "UsrUpper", "--find", "UsrMissing")
+        assert code == 1 and "found 'UsrUpper' at line 1" in output and "not found 'UsrMissing'" in output
+        assert len(queries) == 3
+        actual = module([insert], handler)
+        assert "UsrField: composed insert at UsrTab.items[0], served insert at UsrPanel.items" in run("--layers")[1]
+        actual = module([{**insert, **move, "operation": "insert"}], "")
+        assert "UsrOpen: composed 1 handlers, served 0 handlers" in run("--layers")[1]
+        actual = module([], "")
+        assert "UsrField: composed insert at UsrTab.items[0], served <missing>" in run("--layers")[1]
+        actual = module([{"operation": "remove", "name": "UsrField"}], handler)
+        assert "UsrField: composed insert at UsrTab.items[0], served remove at <removed>" in run("--layers")[1]
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            assert run("--layers", "--out", str(evidence / f"{name}.UsrPkg.js"))[0] == 2
+        assert "--out must differ from the layer filenames" in errors.getvalue()
+        assert (evidence / f"{name}.UsrPkg.js").read_bytes() == lower
+        with patch.object(pages, "open_environment", return_value=env), patch.object(env, "login"), \
+                patch.object(env, "fetch", return_value=Response(404, "")), contextlib.redirect_stdout(io.StringIO()) as output:
+            assert main(["served", str(FIXTURES), name, "-e", "dev"]) == 1
+        assert output.getvalue() == f"served {name}: no body\n"
+
+
+# -- S62-T05: add-detail (designer export), non-PDS main DS, extend-grid ---------------------------------------------- #
+
+DETAIL_PROBE = HERE / "fixtures" / "UsrDetailProbe"
+
+
+def _copy_detail_probe() -> Path:
+    tmp = Path(tempfile.mkdtemp())
+    shutil.copytree(DETAIL_PROBE, tmp / "UsrDetailProbe")
+    return tmp / "UsrDetailProbe"
+
+
+def test_add_detail_matches_designer_export_panel():
+    # Byte-identical round trip on the real 8.2.3 designer export and its S/M/L mini pages
+    for schema_name in ("UsrOrderDesigner_FormPage", "UsrMiniS_MiniPage", "UsrMiniM_MiniPage", "UsrMiniL_MiniPage"):
+        pg = PageSchema(DETAIL_PROBE, schema_name)
+        for path, (text, bom) in pg.files().items():
+            assert read(path) == ("﻿" if bom else "") + text, f"{schema_name}: {path.name} changed on round trip"
+        assert pg.diff() == ""
+    # The exported S, M, L AppearanceSettings addons carry modalSettings.size = 1, 2, 3
+    for schema_name, expected_size in (("UsrMiniS_MiniPage", 1), ("UsrMiniM_MiniPage", 2), ("UsrMiniL_MiniPage", 3)):
+        meta = json.loads(read(DETAIL_PROBE / "Schemas" / f"{schema_name}AppearanceSettings" / "metadata.json").lstrip("﻿"))
+        assert meta["MetaData"]["Schema"]["AD4"]["modalSettings"]["size"] == expected_size
+
+    pkg = _copy_detail_probe()
+    try:
+        # Build a clean pre-detail copy of UsrOrderDesigner_FormPage (only UsrName and UsrAmount)
+        exported = PageSchema(pkg, "UsrOrderDesigner_FormPage")
+        clean = PageSchema.create(pkg, "UsrOrderClean_FormPage", "UsrOrder", "form", "Order designer form", ["en-US"])
+        for op in exported.view_config_diff[:2]:
+            clean.view_config_diff.append(json.loads(json.dumps(op)))
+        for col in ("UsrName", "UsrAmount"):
+            clean.attributes_w()[col] = {"modelConfig": {"path": f"PDS.{col}"}}
+        clean.save()
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([
+                "add-detail", str(pkg), "UsrOrderClean_FormPage", "UsrItemsList",
+                "--entity", "UsrOrderItem", "--master", "UsrOrder", "--columns", "UsrName,UsrQuantity",
+                "--tab", "GeneralInfoTabContainer", "--editable", "--add-button",
+                "--caption", "en-US=Order items", "uk-UA=Order items uk",
+            ])
+        assert code == 0 and "master UsrOrder -> PDS.Id" in out.getvalue()
+        built = PageSchema(pkg, "UsrOrderClean_FormPage")
+        assert built.errors() == []
+        assert built.resources.get("LocalizableStrings.UsrItemsExpansionPanel_title.Value", "en-US") == "Order items"
+        assert built.resources.get("LocalizableStrings.UsrItemsExpansionPanel_title.Value", "uk-UA") == "Order items uk"
+
+        # Normalize random designer suffixes, column UUIDs, and compare the 7 core panel ops + model against the real export
+        def normalize(ops, name_map):
+            text = json.dumps(ops, sort_keys=True)
+            for old, new in sorted(name_map.items(), key=lambda kv: -len(kv[0])):
+                text = text.replace(old, new)
+            data = json.loads(text)
+            for op in data:
+                vals = op.get("values") or {}
+                for c in vals.get("columns") or []:
+                    if isinstance(c, dict):
+                        c.pop("id", None)
+                if vals.get("type") == "crt.Button" and (vals.get("clicked") or {}).get("request") == "crt.CreateRecordRequest":
+                    vals["clicked"]["params"].pop("defaultValues", None)
+            return json.dumps(data, sort_keys=True)
+
+        export_core_names = {
+            "ExpansionPanel_dmeu1hb": "DETAIL_PANEL",
+            "GridContainer_mth5xxl": "DETAIL_TOOLS",
+            "FlexContainer_fc0n06f": "DETAIL_FLEX",
+            "GridDetailAddBtn_vhshy93": "DETAIL_ADD",
+            "GridDetailRefreshBtn_2kl3iut": "DETAIL_REFRESH",
+            "GridContainer_cav6yi9": "DETAIL_LIST_BOX",
+            "GridDetail_w79bzhv": "DETAIL_GRID",
+        }
+        built_core_names = {
+            "UsrItemsExpansionPanel": "DETAIL_PANEL",
+            "UsrItemsToolsContainer": "DETAIL_TOOLS",
+            "UsrItemsToolsFlexContainer": "DETAIL_FLEX",
+            "UsrItemsAddButton": "DETAIL_ADD",
+            "UsrItemsRefreshButton": "DETAIL_REFRESH",
+            "UsrItemsListContainer": "DETAIL_LIST_BOX",
+            "UsrItemsList": "DETAIL_GRID",
+        }
+        export_ops = [op for op in exported.view_config_diff if op["name"] in export_core_names]
+        built_ops = [op for op in built.view_config_diff if op["name"] in built_core_names]
+        assert normalize(built_ops, built_core_names) == normalize(export_ops, export_core_names)
+
+        # Also compare collection attribute (minus optional SearchFilter), data source, and dependencies
+        exp_attr = json.loads(json.dumps(exported.attributes["GridDetail_w79bzhv"]))
+        exp_attr["modelConfig"].pop("filterAttributes", None)
+        assert normalize([built.attributes["UsrItemsList"]], built_core_names) == normalize([exp_attr], export_core_names)
+        assert normalize([built.data_sources["UsrItemsListDS"]], built_core_names) == normalize([exported.data_sources["GridDetail_w79bzhvDS"]], export_core_names)
+        assert built.dependencies["UsrItemsListDS"] == [{"attributePath": "UsrOrder", "relationPath": "PDS.Id"}]
+
+        # Default parent (no --tab): resolves GeneralInfoTab from the folded page, toolbar has Refresh only without --add-button
+        built.add_detail("UsrMoreItems", "UsrOrderItem", ["UsrName"], master="UsrOrder")
+        assert built.element("UsrMoreItemsExpansionPanel")["parentName"] == "GeneralInfoTab"
+        assert built.element("UsrMoreItemsExpansionPanel")["values"]["layoutConfig"] == {}
+        assert not built.has("UsrMoreItemsAddButton") and built.element("UsrMoreItemsRefreshButton")["index"] == 0
+        assert built.element("UsrMoreItems")["values"]["features"]["editable"] == {"enable": False, "itemsCreation": False}
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_add_detail_stops_without_tab_container_naming_containers():
+    pkg = _copy_detail_probe()
+    try:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main([
+                "add-detail", str(pkg), "UsrMiniS_MiniPage", "UsrItemsList",
+                "--entity", "UsrOrderItem", "--master", "UsrOrder", "--columns", "UsrName",
+            ])
+        assert code == 2
+        msg = err.getvalue()
+        assert "no tab container" in msg and "MainContainer" in msg
+
+        # Also test a page with explicit non-tab containers in its own viewConfigDiff
+        mini = PageSchema(pkg, "UsrMiniM_MiniPage")
+        mini.view_config_diff.append({
+            "operation": "insert", "name": "UsrBodyGrid", "parentName": "MainContainer",
+            "propertyName": "items", "index": 1, "values": {"type": "crt.GridContainer", "items": []},
+        })
+        mini.save()
+        try:
+            PageSchema(pkg, "UsrMiniM_MiniPage").add_detail("UsrItems", "UsrOrderItem", ["UsrName"], master="UsrOrder")
+            raise AssertionError("page without a tab container must stop")
+        except KeyError as exc:
+            assert "no tab container" in str(exc) and "UsrBodyGrid" in str(exc) and "MainContainer" in str(exc)
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_add_detail_and_add_grid_use_non_pds_main_data_source():
+    pkg = _copy_detail_probe()
+    try:
+        # Case 1: explicit primaryDataSourceName = UsrOrderMainDS (not PDS)
+        page = PageSchema.create(pkg, "UsrCustomDS_FormPage", "UsrOrder", "form", "Custom DS", ["en-US"])
+        for op in page.section("SCHEMA_MODEL_CONFIG_DIFF").value:
+            if op.get("path") == []:
+                op["values"]["primaryDataSourceName"] = "UsrOrderMainDS"
+            elif op.get("path") == ["dataSources"] and "PDS" in op["values"]:
+                op["values"]["UsrOrderMainDS"] = op["values"].pop("PDS")
+        page.save()
+
+        p1 = PageSchema(pkg, "UsrCustomDS_FormPage")
+        assert p1.main_data_source() == "UsrOrderMainDS"
+        p1.add_detail("UsrItemsList", "UsrOrderItem", ["UsrName"], master="UsrOrder", editable=True)
+        p1.add_grid("UsrBareGrid", "UsrOrderItem", ["UsrName"], master="UsrOrder")
+        assert p1.dependencies["UsrItemsListDS"] == [{"attributePath": "UsrOrder", "relationPath": "UsrOrderMainDS.Id"}]
+        assert p1.dependencies["UsrBareGridDS"] == [{"attributePath": "UsrOrder", "relationPath": "UsrOrderMainDS.Id"}]
+        p1.save()
+
+        # Case 2: replacing copy in upper package inherits UsrOrderMainDS from lower layer
+        upper = pkg.parent / "UsrDetailUp"
+        upper.mkdir()
+        desc = read(pkg / "descriptor.json").replace('"UsrDetailProbe"', '"UsrDetailUp"')
+        desc = desc.replace(json.loads(read(pkg / "descriptor.json").lstrip("﻿"))["Descriptor"]["UId"], "5d2a1c3e-0000-4000-8000-000000000099")
+        (upper / "descriptor.json").write_text(desc, encoding="utf-8")
+        PageSchema.create_replacing(upper, "UsrCustomDS_FormPage", cultures=["en-US"])
+        repl = PageSchema(upper, "UsrCustomDS_FormPage")
+        assert repl.main_data_source() == "UsrOrderMainDS"
+        repl.add_detail("UsrReplItems", "UsrOrderItem", ["UsrQuantity"], master="UsrOrder")
+        assert repl.dependencies["UsrReplItemsDS"] == [{"attributePath": "UsrOrder", "relationPath": "UsrOrderMainDS.Id"}]
+
+        # Case 3: no primaryDataSourceName, main DS inferred from Id attribute binding (UsrAltDS.Id)
+        alt = PageSchema.create(pkg, "UsrAltDS_FormPage", "UsrOrder", "form", "Alt DS", ["en-US"])
+        alt.section("SCHEMA_MODEL_CONFIG_DIFF").value[:] = [
+            {"operation": "merge", "path": ["dataSources"], "values": {
+                "UsrAltDS": {"type": "crt.EntityDataSource", "scope": "page", "config": {"entitySchemaName": "UsrOrder"}},
+            }},
+        ]
+        alt.attributes_w()["Id"] = {"modelConfig": {"path": "UsrAltDS.Id"}}
+        alt.save()
+        p3 = PageSchema(pkg, "UsrAltDS_FormPage")
+        assert p3.main_data_source() == "UsrAltDS"
+        p3.add_detail("UsrAltItems", "UsrOrderItem", ["UsrName"], master="UsrOrder")
+        assert p3.dependencies["UsrAltItemsDS"] == [{"attributePath": "UsrOrder", "relationPath": "UsrAltDS.Id"}]
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_extend_grid_writes_merge_entries_from_lower_layer():
+    from unittest.mock import patch
+    import pages as pages_mod
+
+    pkg = _copy_detail_probe()
+    try:
+        upper = pkg.parent / "UsrDetailUp"
+        upper.mkdir()
+        base_desc = json.loads(read(pkg / "descriptor.json").lstrip("﻿"))
+        up_desc = {
+            "Descriptor": {
+                "UId": "5d2a1c3e-0000-4000-8000-000000000088",
+                "Name": "UsrDetailUp",
+                "PackageVersion": "7.8.0",
+                "ModifiedOnUtc": "/Date(1796530000000)/",
+                "Maintainer": "Customer",
+                "DependsOn": [{"UId": base_desc["Descriptor"]["UId"], "PackageVersion": "7.8.0", "Name": "UsrDetailProbe"}],
+            }
+        }
+        (upper / "descriptor.json").write_text(json.dumps(up_desc, indent=2), encoding="utf-8")
+        PageSchema.create_replacing(upper, "UsrOrderDesigner_FormPage", cultures=["en-US"])
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([
+                "extend-grid", str(upper), "UsrOrderDesigner_FormPage", "GridDetail_w79bzhv",
+                "--columns", "UsrPrice", "--from-layer", "UsrDetailProbe",
+            ])
+        assert code == 0 and "+1 column(s) (UsrPrice), 3 total" in out.getvalue()
+
+        repl = PageSchema(upper, "UsrOrderDesigner_FormPage")
+        assert repl.validate() == []
+        merge_op = repl.element("GridDetail_w79bzhv")
+        assert merge_op["operation"] == "merge"
+        cols = merge_op["values"]["columns"]
+        assert [c["code"] for c in cols] == [
+            "GridDetail_w79bzhvDS_UsrName",
+            "GridDetail_w79bzhvDS_UsrQuantity",
+            "GridDetail_w79bzhvDS_UsrPrice",
+        ]
+        assert cols[2]["caption"] == "#ResourceString(GridDetail_w79bzhvDS_UsrPrice)#"
+        assert cols[2]["dataValueType"] == 5
+
+        vm_ops = repl.section("SCHEMA_VIEW_MODEL_CONFIG_DIFF").value
+        assert any(
+            op.get("operation") == "merge"
+            and op.get("path") == ["attributes", "GridDetail_w79bzhv", "viewModelConfig", "attributes"]
+            and op.get("values", {}).get("GridDetail_w79bzhvDS_UsrPrice") == {"modelConfig": {"path": "GridDetail_w79bzhvDS.UsrPrice"}}
+            for op in vm_ops
+        ), vm_ops
+
+        mc_ops = repl.section("SCHEMA_MODEL_CONFIG_DIFF").value
+        assert any(
+            op.get("operation") == "merge"
+            and op.get("path") == ["dataSources", "GridDetail_w79bzhvDS", "config", "attributes"]
+            and op.get("values", {}).get("UsrPrice") == {"path": "UsrPrice"}
+            for op in mc_ops
+        ), mc_ops
+
+        # Duplicate column and unknown column are refused
+        try:
+            repl.extend_grid("GridDetail_w79bzhv", ["UsrName"])
+            raise AssertionError("duplicate column must be refused")
+        except ValueError as exc:
+            assert "UsrName" in str(exc)
+        try:
+            repl.extend_grid("GridDetail_w79bzhv", ["UsrNope"])
+            raise AssertionError("unknown column must be refused")
+        except KeyError as exc:
+            assert "UsrNope" in str(exc)
+
+        # Lower layer read from site (-e) when not in workspace
+        site_body = read(pkg / "Schemas" / "UsrOrderDesigner_FormPage" / "UsrOrderDesigner_FormPage.js")
+        shutil.rmtree(pkg / "Schemas" / "UsrOrderDesigner_FormPage")
+        upper2 = pkg.parent / "UsrDetailUp2"
+        upper2.mkdir()
+        (upper2 / "descriptor.json").write_text(json.dumps({
+            "Descriptor": {
+                "UId": "5d2a1c3e-0000-4000-8000-000000000089",
+                "Name": "UsrDetailUp2", "PackageVersion": "7.8.0",
+                "ModifiedOnUtc": "/Date(1796530000000)/", "Maintainer": "Customer", "DependsOn": [],
+            }
+        }), encoding="utf-8")
+        PageSchema.create_replacing(upper2, "UsrOrderDesigner_FormPage",
+                                    parent_uid="54670e7a-8413-4418-936a-4612e3d4628a", cultures=["en-US"])
+        site = ScriptedEnv({
+            "where s.\"Name\" = 'UsrOrderDesigner_FormPage' and not s.\"ExtendParent\"": [{"parent": "PageWithTabsFreedomTemplate"}],
+            "where s.\"Name\" = 'UsrOrderDesigner_FormPage'": lambda q: (
+                [{"id": "s1", "package": "UsrDetailProbe", "manager": "ClientUnitSchemaManager", "modifiedOn": "", "size": "1", "md5": ""}]
+                if "cross join lateral" in q else
+                [{"id": "s1", "package": "UsrDetailProbe", "extendParent": "false", "modifiedOn": "", "modifiedBy": "",
+                  "isChanged": "false", "manager": "ClientUnitSchemaManager", "size": "1", "md5": "", "sl": "0", "pl": "0", "hl": "0"}]
+            ),
+            "where s.\"Id\" = 's1'": [{"i": "0", "b64": __import__("base64").b64encode(site_body.encode("utf-8")).decode(),
+                                       "md5": __import__("hashlib").md5(site_body.encode("utf-8")).hexdigest()}],
+        })
+        with patch.object(pages_mod, "env_of", return_value=site), contextlib.redirect_stdout(io.StringIO()):
+            assert main([
+                "extend-grid", str(upper2), "UsrOrderDesigner_FormPage", "GridDetail_w79bzhv",
+                "--columns", "CreatedBy", "--from-layer", "UsrDetailProbe", "-e", "dev",
+            ]) == 0
+        repl2 = PageSchema(upper2, "UsrOrderDesigner_FormPage")
+        added_col = repl2.element("GridDetail_w79bzhv")["values"]["columns"][-1]
+        assert added_col["code"] == "GridDetail_w79bzhvDS_CreatedBy" and added_col["dataValueType"] == 10
+        assert added_col["referenceSchemaName"] == "Contact"
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
+
+
+def test_add_detail_and_extend_grid_dry_run_write_nothing():
+    pkg = _copy_detail_probe()
+    try:
+        clean = PageSchema.create(pkg, "UsrOrderDry_FormPage", "UsrOrder", "form", "Dry order", ["en-US"])
+        clean.save()
+        dry_dir = pkg / "Schemas" / "UsrOrderDry_FormPage"
+        dry_res = pkg / "Resources" / "UsrOrderDry_FormPage.ClientUnit" / "resource.en-US.xml"
+        before_dry = {p: read(p) for p in (dry_dir / "UsrOrderDry_FormPage.js", dry_dir / "metadata.json", dry_res)}
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([
+                "add-detail", str(pkg), "UsrOrderDry_FormPage", "UsrItemsList",
+                "--entity", "UsrOrderItem", "--master", "UsrOrder", "--columns", "UsrName,UsrQuantity",
+                "--editable", "--add-button", "--caption", "en-US=Items", "--dry-run",
+            ])
+        assert code == 0 and "(dry run" in out.getvalue()
+        for p, text in before_dry.items():
+            assert read(p) == text, f"add-detail --dry-run modified {p.name}"
+
+        upper = pkg.parent / "UsrDetailDryUp"
+        upper.mkdir()
+        (upper / "descriptor.json").write_text(json.dumps({
+            "Descriptor": {
+                "UId": "5d2a1c3e-0000-4000-8000-000000000077",
+                "Name": "UsrDetailDryUp", "PackageVersion": "7.8.0",
+                "ModifiedOnUtc": "/Date(1796530000000)/", "Maintainer": "Customer", "DependsOn": [],
+            }
+        }), encoding="utf-8")
+        PageSchema.create_replacing(upper, "UsrOrderDesigner_FormPage", cultures=["en-US"])
+        up_dir = upper / "Schemas" / "UsrOrderDesigner_FormPage"
+        before_up = {p: read(p) for p in (up_dir / "UsrOrderDesigner_FormPage.js", up_dir / "metadata.json")}
+
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            code2 = main([
+                "extend-grid", str(upper), "UsrOrderDesigner_FormPage", "GridDetail_w79bzhv",
+                "--columns", "UsrPrice", "--from-layer", "UsrDetailProbe", "--dry-run",
+            ])
+        assert code2 == 0 and "(dry run" in out2.getvalue()
+        for p, text in before_up.items():
+            assert read(p) == text, f"extend-grid --dry-run modified {p.name}"
+    finally:
+        shutil.rmtree(pkg.parent, ignore_errors=True)
 
 
 if __name__ == "__main__":

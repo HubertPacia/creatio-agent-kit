@@ -51,9 +51,18 @@ public sealed class TestRunner
         _logger = loggerFactory.CreateLogger<TestRunner>();
     }
 
-    /// <summary>The site a run hits: <c>site: &lt;BaseUrl&gt; (clio &lt;ClioEnvironment&gt;)</c>.</summary>
-    public string SiteLine => "site: " + _configuration.Environment.BaseUrl + " (clio " +
-                              (string.IsNullOrWhiteSpace(_configuration.Environment.ClioEnvironment) ? "none" : _configuration.Environment.ClioEnvironment) + ")";
+    /// <summary>The console's site line: the same as <see cref="ReportSiteLine"/>, so a kept console capture carries no host.</summary>
+    public string SiteLine => ReportSiteLine;
+
+    /// <summary>
+    /// The site as the report files name it: <c>site: &lt;env&gt;</c>, or <c>site: &lt;host&gt;</c> when <c>reportEnvironment</c> is on.
+    /// No alias and no machine name, so a report can enter a task folder.
+    /// </summary>
+    public string ReportSiteLine => ReportSite(_configuration.Environment.BaseUrl, _configuration.RunSettings.ReportEnvironment);
+
+    /// <summary>The report's site line for a base URL.</summary>
+    public static string ReportSite(string? baseUrl, bool reportEnvironment) =>
+        "site: " + (reportEnvironment && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ? uri.Host : "<env>");
 
     /// <summary>Analysis scripts, in the folders configured for them. Empty when none are set up.</summary>
     public IReadOnlyList<string> DiscoverAnalysisFiles() =>
@@ -157,7 +166,7 @@ public sealed class TestRunner
         if (analysisFiles.Count == 0 && testFiles.Count == 0 && processFiles.Count == 0)
         {
             _logger.LogWarning("Nothing to do: no runnable {Extension} files were found.", TestFileExtension);
-            return new RunResult { Cases = Array.Empty<TestCaseResult>(), NotRunnable = notRunnable, Site = SiteLine, Duration = stopwatch.Elapsed };
+            return new RunResult { Cases = Array.Empty<TestCaseResult>(), NotRunnable = notRunnable, Site = ReportSiteLine, Duration = stopwatch.Elapsed };
         }
 
         var analysisResults = new List<TestCaseResult>();
@@ -193,7 +202,7 @@ public sealed class TestRunner
                     Cases = caseResults,
                     AnalysisScripts = analysisResults,
                     NotRunnable = notRunnable,
-                    Site = SiteLine,
+                    Site = ReportSiteLine,
                     Duration = stopwatch.Elapsed,
                 };
             }
@@ -225,7 +234,7 @@ public sealed class TestRunner
             Cases = caseResults,
             AnalysisScripts = analysisResults,
             NotRunnable = notRunnable,
-            Site = SiteLine,
+            Site = ReportSiteLine,
             Duration = stopwatch.Elapsed,
         };
     }

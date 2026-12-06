@@ -1,0 +1,17 @@
+{
+  "levels": [
+    {
+      "level": 1,
+      "package": "UsrObjects",
+      "dependsOn": [
+        "CrtCoreBase"
+      ]
+    },
+    {
+      "level": 4,
+      "packages": [
+        "UsrNoCode"
+      ]
+    }
+  ]
+}

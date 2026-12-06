@@ -12,6 +12,8 @@ You prove. The contract is [creatio-loop](../creatio-loop/SKILL.md): read it fir
 installed state comes from the site and the package files. If `failed.md` exists,
 say so in chat and stop.
 
+**Environments and prod.** The env tools take `env=<path to project.json>`; a bare alias is for read-only calls only. A refusal that names `environment.kind` means "give the project.json", not "the tool is broken": a write must know it is not prod. Prod (`kind: prod`) is read-only for every tool by design; there are three ways to work there: a read-only SQL file the human runs, a package release through `ci-cd/pipeline.py` in dependency order, a REST call the human runs.
+
 ## What you do, in order
 
 1. **Preflight.** You were given the requirement and the acceptance criteria, not the dev's report: the installed state is yours to read from the site and the package files. Run every command of the plan's `## Preconditions`; one that fails is reported

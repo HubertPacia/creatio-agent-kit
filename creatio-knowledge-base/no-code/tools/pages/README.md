@@ -19,6 +19,39 @@ and the UI test utility's `analyse` found all 18 controls with the expected elem
 (Text, Integer, Decimal, Boolean, Date, Time, DateTime, Lookup, RichText, Phone, Email, Link,
 DataGrid). Two pages read from the package render back byte-for-byte.
 
+## Run a handler from the working copy
+
+`pages.py run-handler <package> <Page> <request> --case <file.json>` loads the page's AMD module in
+Node.js. If the page declares the same request more than once, `--position N` selects the Nth match,
+starting at 1. Use trusted working-copy code.
+
+```json
+{
+  "name": "calculate total",
+  "attributes": {"UsrAmount": 100, "UsrRate": 1.5},
+  "request": {"attributeName": "UsrAmount"},
+  "responses": {"crt.UpdateRecordRequest": {"success": true}},
+  "expect": {
+    "attributes": {"UsrTotal": 150},
+    "requests": [{"type": "crt.UpdateRecordRequest"}]
+  }
+}
+```
+
+Use one case object or a list of cases. Only `expect` is required. The request starts with the
+selected type, takes the supplied request fields, and receives the simulated `$context`. Read or
+write attributes as `$context.UsrAmount` or `$context.attributes.UsrAmount`. Expectation maps for
+`attributes` match the named keys. An expected `requests` list matches the recorded count and
+order, and each entry checks only its named keys. Expect `result` to check a return value.
+
+Each case prints `ok` or `FAIL`. Any failed expectation or thrown error exits with code 1.
+`--json` prints an array of raw case outputs, including the stack on errors. Recorded and returned
+requests omit `$context`. An undefined return value omits `result`.
+
+There is no DOM or server connection. `executeRequest` records the payload and resolves to the
+entry in `responses` keyed by request type, or `{}` if omitted. `next.handle` resolves to the
+request it receives. `Ext.create` records the name and arguments and returns an empty object.
+
 ## A page for an object that exists
 
 `pages.py new <package> <Page> --entity <Object> [--fields A,B] [--caption ..] [--template form|list] [--project project.json]` writes the template page and one field per column (default: every own column of the object), validated in a scratch copy first; an existing page is refused, `--dry-run` lists the files.
@@ -34,18 +67,27 @@ replacing copy (D64): `descriptor.json` with `Parent` = the page and `ExtendPare
 (`viewConfigDiff: []`, `viewModelConfigDiff: []`, `modelConfigDiff: []`, `handlers: []`, every marker the parser reads). The page's UId:
 `--parent-uid`, a copy in another package of the workspace, `BASE_PAGES` in `creatio_schemas/page/catalog.py`, else the site's
 `SysSchema` row (`--env`). `add-grid`, `grid-caption`, `set-value` and `validate` then work on it as on an own page; `set-value` on an
-element of the replaced page appends a `merge` op for it; `inspect` and `audit` say the counts cover this layer only. `add-field` needs
-the object's columns in the workspace (the replaced page's object usually is not).
+element of the replaced page appends a `merge` op for it; `inspect` and `audit` say the counts cover this layer only. `add-field`
+resolves an inherited primary data source through the workspace's page descriptors and needs the object's columns in the workspace.
 
 ## A detail as the designer makes it
 
+`pages.py add-detail <package> <Page> <Name> --entity UsrOrderItem --master UsrOrder --columns UsrName,UsrQuantity [--tab <Tab>]
+[--before <Element>] [--editable] [--add-button] [--caption en-US=".." ..] [--env <env>]` writes the 8.2.3 designer's
+`Expanded list` detail (fixture `tests/fixtures/UsrDetailProbe/`): `<P>ExpansionPanel` (title resource `<P>ExpansionPanel_title`
+in every `--caption` culture), tools `<P>ToolsContainer` > `<P>ToolsFlexContainer` > optional `<P>AddButton` (`--add-button`) and
+`<P>RefreshButton` (`icon: "reload-icon"`), `<P>ListContainer` > `crt.DataGrid` (`editable.itemsCreation: true` with `--editable`,
+`false` without), collection attribute and `viewElement` data source with `dependencies` pointing to `<MainDS>.Id` (read from the
+page's primary data source, `Id` binding, page-scoped DS, or lower layers - not hardcoded to `PDS`). Parent: `--tab`, else the
+first tab container in the folded page (none found stops and names the containers the page has).
+
+`pages.py extend-grid <package> <Page> <Grid> --columns UsrPrice [--from-layer <Package>] [-e <env>]` extends a grid defined by a
+lower layer (workspace or site with `-e`): appends the new column(s) onto a `merge` of the lower layer's `columns` array, merges
+the attribute paths under `["attributes", <Grid>, "viewModelConfig", "attributes"]`, and merges the data source attributes under
+`["dataSources", <GridDS>, "config", "attributes"]`.
+
 `add-grid <package> <Page> <Name> --entity <E> --columns .. --master <Column> --panel "Title" [--no-add-button] [--before <Element>]
-[--editable]` writes the detail the 8.3.2 designer writes (read off a designer-made detail of a base page): `<P>ExpansionPanel`
-(`crt.ExpansionPanel`, `title` a page string `<P>ExpansionPanel_title`) whose `tools` hold `<P>ToolsContainer` > `<P>ToolsFlexContainer`
-> `<P>AddButton` (`crt.CreateRecordRequest`, the master column preset to `$Id`; left out with `--no-add-button`) and `<P>RefreshButton`
-(`crt.LoadDataRequest` reload of `<Name>DS`), whose `items` hold `<P>ListContainer` > the `crt.DataGrid` (columns with `path` and a
-lookup's `referenceSchemaName`, `features.editable` with `itemsCreation: false`); the data source and the collection attribute as for
-any grid, and the dependency on `PDS.Id` in a root `merge` of `modelConfigDiff`. `<P>` is `<Name>` less a `List` suffix. `--before X`
+[--editable]` stays for the bare grid (and the 8.3.2 `--panel` shape) and resolves the main data source the same way. `<P>` is `<Name>` less a `List` suffix. `--before X`
 puts the grid (or its panel) at X's index in X's parent: X from this body, else from the replaced page - its copies in the workspace,
 else on the site (`--env`); two different places are refused with the list. The settings menu, export, import and search of the
 designer's detail are not written. The writers append their operations: the body's operations keep every byte, only the items an
@@ -112,15 +154,20 @@ python pages.py new       <package> <Page> --entity UsrOrder [--fields UsrName,U
                           [--cultures en-US,ru-RU] [--dry-run]
 python pages.py inspect   <package> <Page>
 python pages.py layout    <package> <Page> --container <Name> [--env <env>]
+python pages.py served <package> <Page> -e <env> [--out file | --task folder] [--find TEXT ...] [--layers]
 python pages.py add-field <package> <Page> <Column> [--parent SideAreaProfileContainer] [--row N] [--col N] [--span N]
 python pages.py replace   <package> <Page> [--env <env>] [--parent-uid <UId>] [--caption ..] [--cultures en-US,uk-UA]
 python pages.py add-grid  <package> <Page> <Name> --entity UsrOrder --columns UsrName,UsrAmount [--parent GeneralInfoTabContainer] [--rows 6] [--editable]
                           [--master UsrOrder] [--add-button] [--page UsrOrderItem_FormPage] [--literal-captions]
                           [--panel "Items" [--no-add-button]] [--before <Element>] [--env <env>]
+python pages.py add-detail <package> <Page> <Name> --entity UsrOrderItem --master UsrOrder --columns UsrName,UsrQuantity
+                           [--tab <Tab>] [--before <Element>] [--editable] [--add-button] [--caption en-US="Order items" ..] [--env <env>]
+python pages.py extend-grid <package> <Page> <Grid> --columns UsrPrice [--from-layer <Package>] [-e <env>]
 python pages.py grid-caption <package> <Page> <Grid> <Column> en-US="Amount" [uk-UA=".."]
 python pages.py set-value <package> <Page> <Element> <Property|a.b.c> <Value> [--text "Caption"] [--culture en-US]
 python pages.py remove    <package> <Page> <Element>
 python pages.py validate  <package> <Page>
+python pages.py run-handler <package> <Page> <request> --case <file.json> [--position N] [--json]
 python pages.py audit     <package> <Page> [--all]
 python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Configuration/pages/UsrOrderForm.json] [--compare <page file>]
                             [--culture en-US] [--env <env>] [--workspace <ws>] [--project <project.json>]
@@ -132,9 +179,13 @@ python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Config
 | `replace` | a replacing copy of a base Freedom page: descriptor, diff metadata, properties, resources, empty body |
 | `layout` | a grid container over every layer (site copies with --env): the element in each cell, free cells |
 | `inspect` | elements, attributes, data sources and problems |
+| `served` | inspect the served JavaScript and compare its structure with the site's layers |
 | `validate` | problems; exit code 1 on errors or a JavaScript syntax error |
+| `run-handler` | run a Freedom UI handler from the working copy in Node |
 | `add-field` | a field bound to a column of the page's object |
 | `add-grid` | a grid listing another object's records |
+| `add-detail` | the Freedom designer's detail: ExpansionPanel, toolbar, DataGrid and main-DS dependency |
+| `extend-grid` | add columns to a grid defined by a lower layer (merge columns, attributes and DS paths) |
 | `grid-caption` | a grid column's caption as a page string, in each culture given |
 | `set-value` | one property of an element; a #ResourceString(Key)# value gets its B2 entry and string |
 | `remove` | drop an element with its attribute and data source |

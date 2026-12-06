@@ -1,0 +1,18 @@
+[
+  {
+    "name": "calculate total",
+    "attributes": {"UsrAmount": 100, "UsrRate": 1.5},
+    "request": {"attributeName": "UsrAmount"},
+    "responses": {"crt.UpdateRecordRequest": {"success": true}},
+    "expect": {
+      "attributes": {"UsrTotal": 150.0},
+      "requests": [{"type": "crt.UpdateRecordRequest"}],
+      "result": {"type": "UsrCalculateTotal", "attributeName": "UsrAmount"}
+    }
+  },
+  {
+    "name": "use default response",
+    "attributes": {"UsrAmount": 10, "UsrRate": 2},
+    "expect": {"attributes": {"UsrTotal": 20, "UsrUpdated": false}}
+  }
+]

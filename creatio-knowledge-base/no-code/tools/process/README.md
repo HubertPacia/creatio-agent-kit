@@ -35,6 +35,11 @@ is matched as written; the workspace's data bindings are read only to caption a 
 `--captions` matches the captions too (it reads every binding first). On a cold disk the bindings were most of the
 time: the 61 processes of the stock CrtBase package took 273 s before (230 s of them the bindings), 47 s after (S48-T13).
 
+On the local six-process fixture, a default no-match search took about 0.3 seconds per 100 processes
+when extrapolated from repeated scans with a warm disk cache. The search reuses one workspace index
+per packages folder. Cold storage, larger process bodies, and loading bindings for captions can
+increase that time.
+
 A lookup row the workspace holds no binding for (a base package's status or stage, a row filled by hand on the site) is named from the site with `env=` (S33-T10):
 `describe.py schema <package> <Process> --env dev` (MCP `describe_schema(..., env="dev")`) and `describe.py item <package> <Process> "element ReadOrders env=dev"`
 (MCP `describe_item` with `env=dev` inside the query; `element` then also prints the decoded `filter:` / `values:` line) print `UsrStatus = Cancelled (0042909f-...)`
@@ -50,6 +55,8 @@ is the one above, unchanged.
 python proc.py inspect   <package> <Process>
 python proc.py find      <workspace|package> "<text|regex>" [--limit N] [--offset N] [--captions]   the decoded text of every process: scripts, conditions, filters, values
 python proc.py new       <package> <Process> --caption "..." [--cultures en-US ru-RU]
+python proc.py new-version <package> <Process> [--activate]   the next version of the family, copied from its latest, into <package>
+python proc.py apply     <package> <file> [--dry-run] [-e <env>] [--project <project.json>]
 python proc.py caption   <package> <Process> <target> en-US="..." [ru-RU="..."]   target: Process | Element | Element.Param | Parameter:Name
 python proc.py captions  <package> <Process> [--missing] [--from en-US]
 python proc.py fill-captions <package> <Process> [--from en-US]
@@ -57,11 +64,15 @@ python proc.py param     <package> <Process> add <Name> --type Text [--direction
 python proc.py param     <package> <Process> rename <Old> <New> | remove <Name>
 python proc.py element   <package> <Process> add <Name> --kind readData --after X [--before Y] [--caption ..] [--entity UsrOrder [--env dev]] [--set Param=value ..]
 python proc.py element   <package> <Process> add <Name> --kind startTimer --cron "0 0 0 * * ? *"   a timer start; the CRON expression
-python proc.py element   <package> <Process> rename <Old> <New> | remove <Name> | set <Name> Param=value .. [--expr]
+python proc.py element   <package> <Process> add <Name> --kind readData --entity UsrOrder --collection [N]   read a collection (the first N records)
+python proc.py element   <package> <Process> add <Name> --kind foreach --collection "{Element:Read.Parameter:ResultCompositeObjectList}" --calls <Process>
+python proc.py element   <package> <Process> retarget <Name> --calls <Process>   a sub-process or for-each calls another process
+python proc.py element   <package> <Process> background <Name> on|off   run in background (IL3)
+python proc.py element   <package> <Process> rename <Old> <New> | remove <Name> | set <Name> Param=value .. [--expr] [--env dev]
 python proc.py element   <package> <Process> formula <Name> "<expression>" --result <ProcessParam>
 python proc.py element   <package> <Process> values <Name> Column=value .. [--expr]     Add / Modify data: the columns it writes
 python proc.py element   <package> <Process> map <Name> Param=value .. [--expr]        sub-process: the called process's parameters
-python proc.py element   <package> <Process> filter <Name> "<Column> = {Parameter:X}; <Column> is not null"   Read / Modify / Delete data
+python proc.py element   <package> <Process> filter <Name> "<Column> = {Parameter:X} and (<A> in (X, Y) or <Lookup>.<Column> > 1)" [-e dev]   Read / Modify / Delete data
 python proc.py element   <package> <Process> count <Name> [--into <IntegerParam>]   Read data: count the records, ResultCount into a parameter (a formula task)
 python proc.py element   <package> <Process> buttons <Name> add <Code> --caption "Save" [--to <Next>] [--style ..] | remove <Code>   page tasks
 python proc.py element   <package> <Process> signal <Name> [--entity ..] [--on ..] [--columns A,B] [--filter "<Column> = ..; .."] [--env dev]   start / catch signal
@@ -75,6 +86,8 @@ python proc.py validate  <package> <Process>
 | command | what it does |
 | --- | --- |
 | `new` | create a process: one lane, start -> terminate |
+| `new-version` | the next version of a process family in <package>: a copy of the latest version |
+| `apply` | apply processes from a dev DSL file |
 | `inspect` | elements, parameters, flows and problems, with decoded names |
 | `validate` | problems only; exit code 1 when there are any |
 | `test-config` | write the process's parameters as a Configuration/processes file of the UI test utility |
@@ -87,6 +100,58 @@ python proc.py validate  <package> <Process>
 | `flow` | sequence and conditional flows |
 | `script` | script task bodies |
 <!-- commands:end -->
+
+## The dev DSL file
+
+`proc.py apply <package> <file> [--dry-run] [-e <env>] [--project <project.json>]` builds or updates a process from CSV rows (`--project` stamps the platform version of a new process, as `new` does).
+Blank lines separate process blocks and lines beginning with `#` are comments. Quote a CSV cell
+that contains a comma or a double quote, doubling embedded double quotes.
+See [the contract approval fixture](tests/fixtures/UsrContractApproval.process.toon) for a complete example.
+
+- The head is `Code,Caption,Comment,Flags`. Begin the comment with a task key such as `[PROJ-1]` or `[S62-T07]`.
+  Leave flags empty.
+- Parameters use `param,Name,Type,Direction,Default` and the types and directions of `param add`. A default is stored as
+  `param add --default` stores it (see "Parameter defaults"): a reference such as `{Element:Read.Parameter:ResultRowsCount}`
+  is an expression and may name an element of a later row; a text constant goes to the resources.
+- Elements use `Code,Kind,Caption,Next,Params`. Write `Next` as a target code or as
+  `A?<condition> | B`, where the final branch is the default. Leave it empty on an `end` row.
+  The condition is C#. Use `==`, `!=`, `<`, `>`, `&&`, `||`, `!` and put strings in double quotes.
+  For example, `Title?{Element:ReadRequest.Parameter:ResultEntity.EntityColumn:UsrUrgent} == true || {Element:ReadRequest.Parameter:ResultEntity.EntityColumn:UsrAmount} > 50000 | MarkSmall`.
+  An `end` row with an empty caption gets the caption `End`.
+- Separate `Params` assignments with semicolons. Quote values containing semicolons.
+  Use toolkit references such as `{Element:Start.Parameter:RecordId}` and
+  `{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAmount}`. Captions are constant text.
+
+| Kind | Params |
+| --- | --- |
+| `start`, `if`, `end` | None |
+| `signal` | `entity`, `on`, `columns`, `filter` |
+| `timer` | `cron` |
+| `read`, `delete` | `entity`, `filter`; `read` also `collection=N` (read a collection, the first N records; `collection=` reads all) |
+| `add`, `modify` | `entity` and column assignments. `modify` also accepts `filter`. |
+| `formula` | `expr`, `result` |
+| `task` | `task` and user task parameter assignments |
+| `sub` | `calls` and called process parameter assignments |
+| `foreach` | `collection`, `calls` and the per-item values of the called process's parameters, e.g. `Loop,foreach,For each item,Next,collection={Element:Read.Parameter:ResultCompositeObjectList};calls=UsrChild_Process;Name={Element:Read.Parameter:ResultCompositeObjectList.Parameter:UsrName}` over a `read` row with `collection=N` |
+| `script` | `file`, relative to the DSL file |
+
+For `add` and `modify` on a stock object outside the workspace, use the package's base cache
+from `objects.py base <package> Activity --env dev` or pass `-e dev` to fetch and cache its columns.
+A `task` row accepts only parameters declared by the user task. `task=` names either a custom user
+task in the workspace (create a waiting one with `usertask.py new ... --interactive`, which sets
+`FK4: true` and returns `false` from `InternalExecute`; complete the waiting step with
+`ProcessEngineService.svc/CompleteExecuting` passing `{"processElementUId": "<element id>"}`) or a
+stock user task / alias such as `task=performTask` (`ActivityUserTask`, which creates an `Activity`
+and a notification-panel item for `OwnerId` and waits until that activity completes). On an
+interactive task (`FK4: true` or a stock interactive task), the element clears `IL3`
+(`UseBackgroundMode`) and keeps `BO2: true` (`SerializeToDB`).
+To include a quoted string in a formula, double each embedded quote inside the quoted CSV cell,
+as in `"expr=""Review request "" + {Element:ReadRequest.Parameter:ResultEntity.EntityColumn:UsrNumber};result=ActivityTitle"`.
+
+The output marks additions with `+`, updates with `~`, and matching rows with `=`.
+Existing elements omitted from the file are reported as notes. For each listed element, `Next`
+sets its outgoing flows. Use `--dry-run` to review the
+changes before writing. A stop exits with status 1 and leaves package files untouched.
 
 ## The loop
 
@@ -168,6 +233,36 @@ A stored filter's `comparisonType` is the platform's `FilterComparisonType`: 1 i
 6 <=, 7 >, 8 >=, 15 exists, 16 not exists. Before S40-T07 the toolkit wrote `>` as 5 and read 5 back as `>` (and the null
 pair as 15 / 16): a signal or data filter it wrote with `>` or `<` runs the other way on the site. Re-write such a filter
 (`proc.py element ... filter` again) after updating; describe shows the stored operator truthfully now.
+
+### Record filter grammar (S62-T01)
+
+`element filter`, `--filter`, the dev DSL's `filter=` cell and `describe` speak one text (`filters.parse_filter` /
+`filters.summarize`); every filter shape of the designer's export (`process/tests/fixtures/UsrFilterProbe/`, its README)
+reads back to this text and builds again to the same JSON (equal but for the item keys, captions and display values each
+build makes afresh). Example: `UsrState in (Open, Paid) and UsrClient.UsrRegion = {Parameter:Region} and exists
+UsrOrderItem where (UsrOrderItem.UsrOrder = Id and UsrOrderItem.UsrDone = false)`.
+
+| Text | Stored (designer form) | Source |
+|---|---|---|
+| `a and b`, `a; b` / `a or b` | one `Terrasoft.FilterGroup`, `logicalOperation` 0 / 1; `and` binds first: `a or b and c` is `a or (b and c)` | export |
+| `( ... )` | a nested `FilterGroup` item (`filterType` 6, `key` = its item key) | export |
+| `C = v`, `!=`, `<`, `<=`, `>=` | `CompareFilter`, `filterType` 1, `comparisonType` 3, 4, 5, 6, 8 | export |
+| `C > v` | `CompareFilter`, `comparisonType` 7 | derived, proved by the live step |
+| `C contains v`, `C starts with v`, `C ends with v` (`not contains`) | `CompareFilter`, `comparisonType` 11, 9, 13 (12) | derived, proved by the live step |
+| `C between a and b` | `Terrasoft.BetweenFilter`, `filterType` 3, `comparisonType` 0, `rightLessExpression` / `rightGreaterExpression` | derived, proved by the live step |
+| `C is null`, `C is not null` | `IsNullFilter`, `filterType` 2, `comparisonType` 1 / 2, `isNull` | export |
+| `C in (A, B, C)`, `C not in (A)` | `InFilter`, `filterType` 4, `comparisonType` 3 / 4, `rightExpressions` a list; a lookup row by name (the bindings, `workspace.lookup_value`) or Id is `{"Name","Id","value","displayValue"}` (runtime: the bare Id); a parameter item carries its own `Id` | export |
+| `A.B.C = v` | a forward path: `columnPath` `A.B.C`, the type and `referenceSchemaName` of the last column; each hop's object from the workspace, the base cache (`objects.py base`) or `-e`; a hop none knows stops, naming it (`UsrClient (hop 2) has no column UsrNope`) | export |
+| `exists O where (O.L = Id and <conditions>)`, `not exists ...` | `ExistsFilter`, `filterType` 5, `comparisonType` 15 / 16, `columnPath` `[O:L].Id`, `isAggregative` true, `dataValueType` 0, `subFilters` a `FilterGroup` on `O`; `O.L1.L2 = Id` is the two-hop back reference `[X:L2].[O:L1].Id`; the conditions name `O.<Column>` (stored bare); the link is required. Without parentheses the sub-filter runs to the end of the enclosing group | export |
+| `{Parameter:X}`, `{Element:E.Parameter:P[.EntityColumn:C]}` on the right | `dataValueType` 26, `{"value": <meta path>, "displayValue": X}` (runtime: `{"value": ...}`) | export |
+| a DateTime / Date column | the outer `dataValueType` 7 / 8 (the column's); an ISO constant `2026-01-31[T10:00]` is stored `"\"2026-01-31T10:00:00.000\""` (Terrasoft.encodeDate) | parameter: export; constant: derived, proved by the live step |
+| `... (date only)` / `... (disabled)` after a condition | `trimDateTimeParameterToDate` true / `isEnabled` false | export |
+
+A value holding `,` `;` ` and ` ` or ` or a leading quote is quoted (`"a, b"`); a value with the words `and` / `or`
+must be quoted now (before S62-T01 only `;` separated). The derived codes are the client's `Terrasoft.ComparisonType` /
+`Terrasoft.FilterType` and `Terrasoft.BetweenFilter` (`Resources/ui/Terrasoft/core/enums/sysenums.js`,
+`data/filters/betweenfilter.js` of the 8.3.2 install), no stock process holds them. `describe item <pkg> <Process>
+"element <Name>"` prints `DataSourceFilters = <the text>` whole; `detail=true` prints the stored JSON uncut.
 
 ## Formula functions
 
@@ -256,9 +351,39 @@ expression.
 **Sub-process** (`CK4` the called process): the element carries a copy of each parameter of the
 called process (`A3` = the called UId) and one mapping per copy (`GT5` the called parameter,
 `GT4` the called process); the value sits in the copy's `L8`. `element map` adds the copies the
-element lacks, as the designer does on choosing the process, and sets the values. A sub-process
-that runs once per record of a collection (`InputRecordCollection`, with the called parameters
-nested in its `L18`; 68 of the 87 calls seen) is refused.
+element lacks, as the designer does on choosing the process, and sets the values. `element retarget <Name> --calls
+<Other>` re-points it: the copies of the old callee's parameters and their mappings go (the next `map` copies the new
+ones); whatever referred to the old outputs is then reported by `validate`.
+
+**For-each sub-process** (S62-T07; `UsrSurgeryForEach_Process.SubProcess1` of `tests/fixtures/UsrSurgeryProbe`): a
+sub-process whose `BP6` (MultiInstanceOptions) names five parameters of its `BP2` - `JE2` `InputRecordCollection`
+(`L12` 0, `L1` the collection type, `L8` an expression naming the collection), `JE3` `OutputRecordCollection` and the
+counters `JE5` `CompletedIterationsCount`, `JE6` `TerminatedIterationsCount`, `JE7` `TotalIterationsCount` (`L12` 1, `L8`
+empty). The called process's parameters are the items: nested in `InputRecordCollection.L18` (`A3` = the callee), each with
+a mapping row; the per-item value sits in the item's `L8` and the mapping row keeps the designer's empty `GT1`.
+`element add <Name> --kind foreach --collection <reference> --calls <Process>` builds it; `map` sets item values as on a
+plain call; `retarget` replaces the items with the new callee's (unmapped). A field of a collection *parameter* is
+`{Parameter:<Collection>.Parameter:<Field>}` (the designer's `[Parameter:{field}]`), as `inspect` prints it:
+`for each of {Parameter:Contacts}: calls UsrChild_Process with Name = {Parameter:Contacts.Parameter:Name}`.
+
+**Read data in collection mode** (S62-T13; `UsrSurgeryReadEach_Process` of the fixture, designer-made): a for-each over a
+Read data needs the Read to read a collection, or the platform cannot generate the process (`Value for argument "name" must
+be specified`, the install fails). `element add <Read> --kind readData --entity X --collection [N]` (DSL `collection=N`)
+writes `ResultType` 2 and, with N, `ReadSomeTopRecords` true and `NumberOfRecords` N. Each column read is a nested parameter
+in `ResultCompositeObjectList.L18` (`UId` and `L17` = the column's UId, `A2` its name, `A3`/`A4` the process, `IL2` the Read,
+`L1` its type, `L9` the referenced object of a lookup, `L12` 1) listed in `EntityColumnMetaPathes` (the column UIds joined
+by `;`) and captioned `BaseElements.<Read>.Parameters.ResultCompositeObjectList.<Column>.Caption`. The per-item value of a
+column is `{Element:Read.Parameter:ResultCompositeObjectList.Parameter:<Column>}`, stored as the designer stores it,
+`[Element:{read}].[Parameter:{column}]` (`GS1` 3); naming a column the Read does not list yet adds its nested parameter. The
+`.EntityColumn:` form on `ResultCompositeObjectList` is refused (the platform does not read it), and any `{Element:..}` /
+`{Parameter:..}` text `map` cannot encode stops instead of being stored as a constant.
+
+```bash
+python proc.py element UsrPkg UsrOrder_Process add ReadItems --kind readData --after Start --entity UsrItem --collection 50
+python proc.py element UsrPkg UsrOrder_Process add Loop --kind foreach --after ReadItems --calls UsrChild_Process     --collection "{Element:ReadItems.Parameter:ResultCompositeObjectList}"
+python proc.py element UsrPkg UsrOrder_Process map Loop "Name={Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrName}"
+python proc.py element UsrPkg UsrOrder_Process retarget Loop --calls UsrOtherChild_Process
+```
 
 ```bash
 python proc.py element UsrPkg UsrOrder_Process add AddTask --kind addData --entity UsrTask --after StartEvent1
@@ -274,12 +399,12 @@ processes: 434 Add / Modify elements with 1065 values, 87 sub-process calls; eve
 re-serialises byte for byte. Not yet run on an environment.
 
 **Record filters** of Read data, Modify data and Delete data are the `DataSourceFilters` parameter: the same outer
-filter object a signal stores (designer form + runtime form, compact JSON). `element filter` writes it from ANDed
-conditions over the element's object (`--entity` first); a right side that is one `{Parameter:X}` or
+filter object a signal stores (designer form + runtime form, compact JSON). `element filter` writes it from the record filter grammar
+(see "Record filter grammar" above) over the element's object (`--entity` first); a right side that is one `{Parameter:X}` or
 `{Element:E.Parameter:P[.EntityColumn:C]}` reference becomes the designer's parameter form - `dataValueType` 26, the
 value `{"value": "<meta path without [# #]>", "displayValue": "X"}` (runtime form: `{"value": ...}` only), as 1200 of
 1200 designer-written filters of the local workspaces hold it. Modify data also gets `IsMatchConditions` true (318 of
-318 designer ones have it). `inspect` prints `filter: UsrOrder where Id = OrderId and UsrAmount > 100`.
+318 designer ones have it). `inspect` prints `filter: UsrOrder where Id = {Parameter:OrderId} and UsrAmount > 100`.
 
 **Read data counts rows** with `ResultType` 1 (Function) and `FunctionType` 0 (Count); the count lands in `ResultCount` (platform fact P-1.16).
 
@@ -341,6 +466,36 @@ add data that does not hold on 8.2.3. Modify data alone was not re-checked. On 8
 package needs no `compile-configuration` at all: `push.py` (push-pkg, then `compile-package`) left a
 script-task process that ran clean at once (P-2.28); the trap stands for 8.2.3 and non-assembly packages.
 
+## Parameter defaults
+
+`param add --default <value>` (and the `Default` cell of a `param` row) stores what the designer stores (S62-T07,
+`tests/fixtures/UsrSurgeryProbe`):
+
+- a text with a `{Parameter:X}` / `{Element:E.Parameter:P[.EntityColumn:C]}` reference: an expression, `L8 {"GS1": 3, "GS2":
+  <meta paths>, "GS5": <process UId>}` (the designer also writes a readable `Parameters.<Name>.DisplayValue`; the toolkit does not);
+- a constant of a text type (`Text`, `ShortText`, `MediumText`, `LongText`, `MaxSizeText`): `L8 {"GS1": 1, "GS5": <process UId>}`
+  with no value, the text in the resources `Parameters.<Name>.Value` and `.DisplayValue` of every culture of the process
+  (the runtime ignores a value in the metadata copy); `inspect` prints it as `default=Const: <text>`;
+- any other constant: `L8 {"GS1": 1, "GS2": <value>, "GS5": <process UId>}`.
+
+## Run in background
+
+`element background <Name> on|off`: `IL3` (UseBackgroundMode) `true` written right after `IL2`, as the designer places it
+(`UsrSurgeryBackground_Process.SubProcess1`), or removed - the designer leaves the key out when the flag is off.
+
+## Versions of a process
+
+`new-version <package> <Process> [--activate]` (S62-T07) copies the latest version of the family of `<Process>` (the root
+or any version, found in the workspace) into `<package>` with the designer's spelling of a version
+(`UsrSurgeryFamily_Process` and `UsrSurgeryFamilyV2_Process` of `tests/fixtures/UsrSurgeryProbe`): a new UId and the name
+`<Root>V<n+1>_Process`; `descriptor.json` `"Parent": {"UId": <root>, "Name": <root>}`; `properties.json` `Version` n (the
+root is 0) and `IsActiveVersion`; `metadata.json` `BK8` (ParentSchemaUId) = the root, `IJ9` (Version) = n, `B6` = the
+package, `IJ7` / `IJ8` left out; the old UId replaced wherever the copy repeats it (`A3` / `A4` / `GS5` ...); element UIds
+and the resources kept. `--activate` sets `IsActiveVersion` `True` on the copy and `False` on every other version of the
+family; without it the copy is `False`. The package depends on the root's (in the export `UsrSurgeryNext` on `UsrSurgeryBase`). `push.py` does nothing of its own with
+the active version: it pushes the files as they are, so which version the site runs after the push is the install's answer
+to `properties.json` (the T07 live proof checks it).
+
 ## Keep the schema UId
 
 Never delete and re-create a process to change it: `new` mints a fresh UId, and pushing a
@@ -392,8 +547,7 @@ the ESQ recipes: `search_recipes("EntitySchemaQuery")`).
 
 ## Not covered yet
 
-Date and localizable-text constants in Add/Modify data values, sub-processes that run per
-record of a collection, OR groups and nested groups in signal and data element filters (only
+Date and localizable-text constants in Add/Modify data values, OR groups and nested groups in signal and data element filters (only
 ANDed conditions are built; any filter is read), script tasks on an environment whose
 configuration does not compile, lanes beyond the first, diagram layout (positions are a
 plain left-to-right row; the designer re-arranges on save). Each is a `set` with a raw

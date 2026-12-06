@@ -19,6 +19,8 @@
 // MINI PAGE
 //   properties.json -> "SchemaType": "EditViewModelSchema" (same as a page).
 //   Naming: <Entity>MiniPage.
+//   A mini page opened in EDIT mode closes itself unless "MiniPageModes" holds
+//   EDIT: BaseMiniPage defaults it to VIEW only. Add EDIT to the list.
 //   Layout differences from a full page:
 //     - the root container is "MiniPage", not "Header"
 //     - every inserted control needs "layoutName": "MiniPage" and

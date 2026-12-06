@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "19d539ec-4796-49eb-94a6-168b7d6adade",
+    "Name": "UsrMiniS_MiniPage",
+    "ModifiedOnUtc": "\/Date(1796530004000)\/",
+    "Parent": {
+      "UId": "ecdcc8ff-272c-4957-9381-7d74ce17e140",
+      "Name": "BaseMiniPageTemplate"
+    },
+    "ManagerName": "ClientUnitSchemaManager",
+    "Caption": "Mini S",
+    "DependsOn": []
+  }
+}

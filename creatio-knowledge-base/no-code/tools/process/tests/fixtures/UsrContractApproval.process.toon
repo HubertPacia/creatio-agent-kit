@@ -1,0 +1,9 @@
+# process:   Code,Caption,Comment,Flags
+# parameter: param,Name,Type,Direction,Default
+# element:   Code,Kind,Caption,Next,Params
+UsrContractApproval_Process,Contract approval,[PROJ-1] approval of big contracts
+Start,signal,Contract added,ReadContract,entity=UsrContract;on=added;filter=UsrAmount > 1000
+ReadContract,read,Read the contract,Decide,entity=UsrContract;filter=Id = {Element:Start.Parameter:RecordId}
+Decide,if,Big contract?,Approve?{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAmount} > 10000 | Done
+Approve,task,Approve the contract,Done,task=UsrApprove_UserTask;Caption=Approve the contract
+Done,end

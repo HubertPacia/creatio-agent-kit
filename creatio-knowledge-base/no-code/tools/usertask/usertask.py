@@ -93,7 +93,7 @@ def build() -> CommandLine:
     p = c.command("new", new, "a user task with a C# skeleton")
     p.add_argument("--caption", required=True)
     p.add_argument("--param", action="append", default=[], metavar="NAME:TYPE[:DIRECTION[:required[:REFOBJECT]]]")
-    p.add_argument("--interactive", action="store_true")
+    p.add_argument("--interactive", action="store_true", help="wait for completion: writes FK4 (SerializeToDB) and InternalExecute returning false")
     p.add_argument("--cultures", default="en-US")
     p.add_argument("--env", help="a Lookup parameter's platform object: look it up on this environment")
     p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")

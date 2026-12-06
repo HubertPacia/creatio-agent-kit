@@ -331,9 +331,12 @@ class DataBinding(PackageItem):
 
     @classmethod
     def create(cls, package: Path, name: str, schema_name: str, key_columns: list[str], rows: list[dict],
-               cultures: list[str] | None = None, columns: list[str] | None = None, env: str | None = None, all_columns: bool = False) -> "DataBinding":
+               cultures: list[str] | None = None, columns: list[str] | None = None, env: str | None = None, all_columns: bool = False,
+               by_uid: bool = False, force_update: bool = False) -> "DataBinding":
         """A binding of `schema_name` with the key columns, `columns` and the columns the rows use, as the designer writes it.
-        The columns come from the object in the workspace, else from the site (`env`), else from the platform catalog."""
+        The columns come from the object in the workspace, else from the site (`env`), else from the platform catalog.
+        `by_uid` orders the columns by their UId and `force_update` marks every column but Id, as the designer writes a Lookup or
+        an operation-right binding (S62-T08)."""
         package = Path(package)
         if not NAME_RE.fullmatch(name):
             raise ValueError(f"{name!r} is not a valid binding name")
@@ -355,8 +358,8 @@ class DataBinding(PackageItem):
         missing = [n for n in used if n not in known]
         if missing:
             raise KeyError(f"{schema_name} has no column(s) {missing}; have {sorted(known)}")
-        used.sort(key=lambda n: n == "Id")  # the site returns the key column Id last in Columns (S55-T06, gap 104)
-        columns = [{"ColumnUId": known[n]["UId"], "IsForceUpdate": False, "IsKey": n in key_columns, "ColumnName": n,
+        used.sort(key=(lambda n: known[n]["UId"].lower()) if by_uid else (lambda n: n == "Id"))  # the site returns the key column Id last in Columns (S55-T06, gap 104)
+        columns = [{"ColumnUId": known[n]["UId"], "IsForceUpdate": force_update and n != "Id", "IsKey": n in key_columns, "ColumnName": n,
                     "DataTypeValueUId": known[n]["S2"]} for n in used]
         desc = Descriptor.new(ddir / "descriptor.json", {"UId": new_uid(), "Name": name, "ModifiedOnUtc": "", "InstallType": 0,
                                                           "Schema": {"UId": table["uid"] if table else workspace.uid_of(schema_name, "EntitySchemaManager"),

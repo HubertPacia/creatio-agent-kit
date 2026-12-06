@@ -274,6 +274,25 @@ public sealed class WritingCaseTests
     }
 
     [Test]
+    public async Task Delete_record_starts_with_deletes_by_prefix()
+    {
+        var filters = new List<string>();
+        var session = new FakeExecutionSession
+        {
+            OnQuery = (entity, select, filter, top) =>
+            {
+                filters.Add(filter);
+                return Rows("Id", new Guid(1, 0, 0, new byte[8]).ToString());
+            },
+        };
+
+        var passed = await Run(session, "use Supervisor", "delete-record UsrOrder UsrName starts with UsrTest_");
+        Assert.That(passed.Success, Is.True, passed.FailureSummary);
+        Assert.That(filters, Is.EqualTo(new[] { "startswith(UsrName,'UsrTest_')" }));
+        Assert.That(session.Writes, Has.Count.EqualTo(1));
+    }
+
+    [Test]
     public async Task Console_errors_are_checked_and_reported_when_captured()
     {
         var session = new FakeExecutionSession { Settings = new RunSettings { CaptureConsole = true, ContinueOnFailure = true } };

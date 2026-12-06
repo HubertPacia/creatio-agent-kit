@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000018",
+    "Name": "UsrSurgeryReadEach_Process",
+    "ModifiedOnUtc": "\/Date(1768427947000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Account News And Insights Schedule Executor",
+    "DependsOn": []
+  }
+}

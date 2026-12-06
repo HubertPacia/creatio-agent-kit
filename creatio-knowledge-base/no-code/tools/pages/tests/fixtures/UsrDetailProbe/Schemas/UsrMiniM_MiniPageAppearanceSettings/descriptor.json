@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "dbe9e6fb-6ccf-411d-b010-5c1168fe517e",
+    "Name": "UsrMiniM_MiniPageAppearanceSettings",
+    "ModifiedOnUtc": "\/Date(1796532000000)\/",
+    "ManagerName": "AddonSchemaManager",
+    "Caption": "UsrMiniM_MiniPageAppearanceSettings",
+    "DependsOn": []
+  }
+}

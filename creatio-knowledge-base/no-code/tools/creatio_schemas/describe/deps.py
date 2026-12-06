@@ -20,6 +20,7 @@ Reverse edges (who depends on X) are not stored: the index answers them by scann
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -537,6 +538,11 @@ def impact(path: Path | str, schemas: list[str], tasks: Path | str | None = None
         if not (Path(path) / "packages").is_dir() and Path(path).name != "packages":
             raise
         ws = _NoPackages()  # a workspace that holds no package yet: every schema is new, nothing depends on it
+    if tasks and current and ("/" in current or "\\" in current):
+        if os.name == "nt":
+            current = re.sub(r"^/([a-zA-Z])/", r"\1:/", current)
+        folder = Path(current).resolve()
+        current = folder.name if folder.parent == Path(tasks).resolve() else None
     changes, affects = active_locks(tasks, current) if tasks else ({}, {})
     rows, conflicts, all_dependents = [], 0, []
     for schema in schemas:

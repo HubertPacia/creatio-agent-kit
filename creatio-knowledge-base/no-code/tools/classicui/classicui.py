@@ -5,8 +5,10 @@
     python classicui.py validate <package> <Schema>
     python classicui.py methods  <package> <Schema>
     python classicui.py method   <package> <Schema> <name>
+    python classicui.py run-method <package> <Schema> <method> --case <file.json> [--json]
     python classicui.py diff     <package> <Schema> [--op insert] [--parent Header]
     python classicui.py layout   <package> <Schema> [--container Header] [-e env]
+    python classicui.py served <package> <Schema> -e <env> [--out file | --task folder] [--find TEXT ...] [--layers]
     python classicui.py rules    <package> <Schema> [--rule <UId>] [-e env]
     python classicui.py diff add <package> <Schema> --op insert|merge|remove|move --name X [--parent Header] [--bind-to X]
                                  [--row 1 --col 0 --col-span 12] [--index N] [--values key=value ..]   [--dry-run]
@@ -29,6 +31,7 @@ Freedom UI pages are read by ../pages.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -37,13 +40,84 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas.classicui import ClassicSchema  # noqa: E402
 from creatio_schemas.classicui.write import DIFF_OPS  # noqa: E402
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
+from creatio_schemas.data import DataBinding  # noqa: E402
 from creatio_schemas.environment import open_environment  # noqa: E402
+from creatio_schemas.records import quote  # noqa: E402
+from creatio_schemas.workspace import Workspace  # noqa: E402
+from creatio_schemas.verify import served_command  # noqa: E402
 from creatio_schemas import jscheck  # noqa: E402
+from creatio_schemas.jsrun.runner import run_cases  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
-from creatio_schemas.files import read_text  # noqa: E402
+from creatio_schemas.files import new_uid, read_text  # noqa: E402
 
-CREATE = {"replace", "adopt", "new"}
-OVER_LAYERS = {"layout", "rules"}  # read every copy in the workspace (and the site's): the package names the workspace only
+CREATE = {"replace", "adopt", "new", "section-register"}
+OVER_LAYERS = {"layout", "rules", "served"}  # read every copy in the workspace (and the site's): the package names the workspace only
+
+# SectionModuleV2 is the platform's section host module.
+SECTION_MODULE_V2_UID = "df58589e-26a6-44d1-b8d4-edf1734d02b4"
+# CardModuleV2 is the platform's edit-page host module.
+CARD_MODULE_V2_UID = "4e1670dc-10db-4217-929a-669f906e5d75"
+
+
+def section_register(_, a):
+    package = Path(a.package)
+    workspace = Workspace(package)
+    env = None
+
+    def schema(name: str, manager: str) -> tuple[str, str]:
+        nonlocal env
+        hits = workspace.find(name, manager)
+        if hits:
+            return hits[0]["uid"], hits[0]["caption"] or name
+        if a.env:
+            if env is None:
+                env = open_environment(a.env)
+            rows = env.sql(f'select "UId"::text uid, "Caption" caption from "SysSchema" where "Name" = {quote(name)} '
+                           f'and "ManagerName" = {quote(manager)} and not "ExtendParent" limit 1')
+            if rows:
+                return rows[0]["uid"].lower(), rows[0].get("caption") or name
+        raise ValueError(f"missing {manager} schema {name}; make it available in the workspace or use --env <env>")
+
+    entity_uid, entity_caption = schema(a.object, "EntitySchemaManager")
+    section_uid, _ = schema(a.section or f"{a.object}Section", "ClientUnitSchemaManager")
+    page_uid, _ = schema(a.page, "ClientUnitSchemaManager")
+    prefix = re.match(r"[A-Z]?[a-z]+(?=[A-Z])", a.object)
+    prefix = prefix.group() if prefix else "Usr"
+
+    tables = ("SysModuleEntity", "SysModule", "SysModuleEdit")
+    bindings = {table: [] for table in tables}
+    for binding in DataBinding.all(package):
+        if binding.schema_name in bindings:
+            bindings[binding.schema_name].extend(binding.rows())
+    entity = next((r for r in bindings["SysModuleEntity"] if r.get("SysEntitySchemaUId") == entity_uid), None)
+    entity_id = entity["Id"] if entity else new_uid()
+    module = any(r.get("SysModuleEntity") == entity_id and r.get("SectionSchemaUId") == section_uid
+                 for r in bindings["SysModule"])
+    edit = any(r.get("SysModuleEntity") == entity_id and r.get("CardSchemaUId") == page_uid
+               for r in bindings["SysModuleEdit"])
+    specs = [
+        (entity, "SysModuleEntity", {"SysEntitySchemaUId": entity_uid, "Id": entity_id}),
+        (module, "SysModule", {
+            "Caption": a.caption if a.caption is not None else a.object,
+            "SysModuleEntity": entity_id, "FolderMode": "b659d704-3955-e011-981f-00155d043204",
+            "GlobalSearchAvailable": False, "HasAnalytics": False, "HasActions": True, "HasRecent": False,
+            "Code": a.object, "ModuleHeader": "", "Attribute": "", "SectionModuleSchemaUId": SECTION_MODULE_V2_UID,
+            "SectionSchemaUId": section_uid, "CardModuleUId": CARD_MODULE_V2_UID, "IsSystem": False,
+            "Type": 0, "IconBackground": "#7848EE",
+        }),
+        (edit, "SysModuleEdit", {
+            "SysModuleEntity": entity_id, "UseModuleDetails": True, "Position": 0, "CardSchemaUId": page_uid,
+            "ActionKindCaption": f"New {entity_caption[0].lower()}{entity_caption[1:]}",
+            "ActionKindName": a.object, "PageCaption": entity_caption,
+        }),
+    ]
+    pending = [(f"{prefix}{table[3:]}_{a.object}", table, row) for exists, table, row in specs if not exists]
+    for name, _, _ in pending:
+        if (package / "Data" / name).exists():
+            raise ValueError(f"binding {name} already exists with different section registration")
+    for name, table, row in pending:
+        DataBinding.create(package, name, table, ["Id"], [row])
+    print(f"{'+' if pending else '='} {a.object} section registration")
 
 
 def env_of(a):
@@ -145,11 +219,25 @@ def add_method(s, a):
 
 def build() -> CommandLine:
     c = CommandLine(__doc__, "schema")
+    p = c.command("section-register", section_register, "register a Classic section and its edit page in three data bindings",
+                  target=False)
+    p.add_argument("package")
+    p.add_argument("object")
+    p.add_argument("--page", required=True)
+    p.add_argument("--section", help="section schema (default: <Object>Section)")
+    p.add_argument("--caption", help="section caption (default: object name)")
+    p.add_argument("-e", "--env", help="read missing schema UIds from this environment")
     c.command("inspect", lambda s, a: print(s.describe()), "kind, object, parent, sections with sizes, diff elements, warnings")
+    served_command(c, "schema", open_environment, classic=True)
     c.command("validate", validate, "warnings; exit code 1 on a JavaScript syntax error")
     c.command("methods", methods, "one line per method: name, line, size")
     p = c.command("method", lambda s, a: print(s.method(a.name)), "one method's source")
     p.add_argument("name")
+    p = c.command("run-method", lambda s, a: run_cases(s.body_path, "method", a.method, a.case, a.json),
+                  "run a Classic UI method from the working copy in Node")
+    p.add_argument("method")
+    p.add_argument("--case", required=True, type=Path)
+    p.add_argument("--json", action="store_true", help="print raw results as a JSON array")
     p = c.command("diff", diff, "one line per diff operation")
     p.add_argument("--op", choices=["insert", "merge", "remove", "move"])
     p.add_argument("--parent", help="only operations under this parentName")

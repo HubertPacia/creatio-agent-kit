@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000014",
+    "Name": "UsrSurgeryOther_Process",
+    "ModifiedOnUtc": "\/Date(1750880637000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Find Contact duplicates",
+    "DependsOn": []
+  }
+}

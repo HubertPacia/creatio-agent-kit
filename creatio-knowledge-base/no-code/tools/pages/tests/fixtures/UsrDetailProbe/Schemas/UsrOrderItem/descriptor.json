@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "1463006e-08e2-44bf-9206-72a56206a48e",
+    "Name": "UsrOrderItem",
+    "ModifiedOnUtc": "\/Date(1796529977000)\/",
+    "Parent": {
+      "UId": "1bab9dcf-17d5-49f8-9536-8e0064f1dce0",
+      "Name": "BaseEntity"
+    },
+    "ManagerName": "EntitySchemaManager",
+    "Caption": "Order item",
+    "DependsOn": []
+  }
+}

@@ -30,10 +30,14 @@ def test_dry_run_uses_the_library_without_starting_processes():
         shutil.copytree(source, pkg)
         add_process(pkg)
         fake = FakeClio()
+        def only_git(args, **kwargs):  # a dry run reads git for the drift (S62-T04); any other process is a failure
+            if args and args[0] == "git":  # the fixture is no repository: the drift is skipped, not failed
+                return push_module.subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: not a git repository")
+            raise AssertionError(f"dry run started a process: {args}")
         with patch.object(push_module, "Clio", return_value=fake), \
-             patch.object(push_module.subprocess, "run", side_effect=AssertionError("dry run started a process")):
+             patch.object(push_module.subprocess, "run", side_effect=only_git):
             output = server.push_package(str(pkg), "dev", dry_run=True)
-        assert not fake.calls
+        assert all(call[0][0] == "sql-rows" for call in fake.calls), fake.calls  # a dry run reads (the drift query), never writes
         for cmd in ("execute-sql-script", "push-pkg", "last-compilation-log"):
             assert "clio " + cmd in output, output
         assert "compile-configuration" not in output, output
@@ -673,7 +677,8 @@ def test_merge_run_is_a_registered_rehearsal_that_names_an_unknown_environment()
     import server
 
     assert server._call("merge_run").split("(")[0] in {t.name for t in server.mcp._tool_manager.list_tools()}  # merge_run, or the family merge
-    out = server.merge_run(".", "UsrChild", "UsrBase", "nosuchenv", "evidence")
+    with tempfile.TemporaryDirectory() as tmp:  # the run log names every clio environment: never in the repo
+        out = server.merge_run(".", "UsrChild", "UsrBase", "nosuchenv", str(Path(tmp) / "evidence"))
     assert out.startswith("stop: clio has no environment") and "nosuchenv" in out and out.endswith("exit code 1"), out  # S59-T09: every failure is a stop line in run.log
 
 
@@ -693,6 +698,33 @@ def test_page_audit_answers_with_the_last_line():
     assert server.page_audit(pkg, "UsrOrder_FormPage") == "UsrOrder_FormPage: 0 finding(s)"
     assert server.page_audit(pkg, "UsrTests_FormPage").splitlines()[0].startswith("grid ")
     assert server.page_audit(pkg, "NoSuchPage").startswith("error:")
+
+
+def test_page_audit_resolves_workspace_copies_and_skips_missing_descriptors():
+    import server
+
+    ws = TOOLS / "describe" / "tests" / "fixtures" / "UsrClientShaped"
+    page = "UsrOrder_FormPage"
+    lines = server.page_audit(str(ws), page).splitlines()
+    assert lines[0] == f"{page}: folded layers in UsrPkgA, UsrPkgB, UsrPkgC", lines
+    assert lines[-1].startswith(f"{page}: ") and lines[-1].endswith(" finding(s)")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "packages"
+        shutil.copytree(ws, root, ignore=shutil.ignore_patterns(".creatio-index"))
+        body = root / "UsrPkgC" / "Schemas" / page / f"{page}.js"
+        marker = b"/**SCHEMA_VIEW_CONFIG_DIFF*/"
+        insert = b'[{"operation":"insert","name":"UsrStatus","values":{"type":"crt.ComboBox"}}]'
+        body.write_bytes(body.read_bytes().replace(marker + b"[]" + marker, marker + insert + marker))
+        assert "comboboxes 1" in server.page_audit(tmp, page, all=True).splitlines()
+
+        body.unlink()
+        fallback = server.page_audit(tmp, page).splitlines()
+        assert fallback[0] == f"{page}: could not fold all layers; auditing lowest layer in UsrPkgA"
+        assert fallback[1:] == server.page_audit(str(root / "UsrPkgA"), page).splitlines()
+
+    scratch = ws / "UsrScratch"
+    assert server.page_audit(str(scratch), page) == f"skipped {scratch / 'Schemas' / page}: no descriptor.json"
 
 
 def test_process_text_tools_answer_and_refuse_a_bad_target():
@@ -1609,6 +1641,33 @@ def test_detail_lifts_the_cap_of_the_site_answers_and_a_cut_names_its_file():
     dispatch = server._family_tool("records", server.FAMILIES["records"])
     with patch.object(server, "lookup_values", lambda env, lookup, limit=40, offset=0, detail=False: f"detail={detail}"):
         assert dispatch("lookup", "dev", "UsrOrderStatus", detail=True) == "detail=True" and dispatch("lookup", "dev", "UsrOrderStatus") == "detail=False"
+
+
+def test_merge_options_are_optional_in_both_tool_lists():
+    code = """
+tools = {tool.name: tool.input_schema for tool in asyncio.run(server.mcp.list_tools())}
+name = "merge" if server.TOOLS == "families" else "merge_layers"
+schema = tools[name]
+print(json.dumps(schema))
+"""
+    for mode in ("families", "flat"):
+        schema = json.loads(_families_run(mode, code)[0])
+        assert schema["properties"]["decisions"]["type"] == "string", schema
+        assert schema["properties"]["across_branches"]["type"] == "boolean", schema
+        assert schema["properties"]["order"]["type"] == "string", schema
+        assert schema["properties"]["only"]["type"] == "string", schema
+        assert not {"decisions", "across_branches", "order", "only"} & set(schema.get("required", [])), schema
+
+    from unittest.mock import patch
+
+    layers = server._family_tool("merge", server.FAMILIES["merge"])
+    with patch("creatio_schemas.describe.merge.merge_schema", return_value=("ok", 0)) as merge:
+        assert layers("layers", path=".", schema="UsrOrderPage", decisions="decisions.json",
+                      across_branches=True, order="hierarchy", only="UsrA, UsrB") == "ok\nexit code 0"
+        assert merge.call_args.kwargs["across_branches"] is True
+        assert merge.call_args.kwargs["order"] == "hierarchy"
+        assert merge.call_args.kwargs["decisions"] == "decisions.json"
+        assert merge.call_args.kwargs["only"] == {"UsrA", "UsrB"}
 
 
 if __name__ == "__main__":

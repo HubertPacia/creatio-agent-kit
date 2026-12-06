@@ -1,0 +1,12 @@
+# object:  Code,Caption,Comment,Parent,Flags
+# column:  Code,Caption,Type,Comment,Flags,Default
+UsrContractType,Contract type,[PROJ-1] contract kinds,lookup
+
+UsrContract,Contract,[PROJ-1] contracts register,,t
+UsrNumber,Number,text,,rip
+UsrType,Type,UsrContractType,,i
+UsrAccount,Account,Account,,i
+UsrOwner,Owner,Contact
+UsrStartDate,Start date,date
+UsrAmount,Amount,dec2,,,0
+UsrActive,Active,bool,,,true

@@ -27,8 +27,23 @@ public sealed class ReportWriterTests
     [Test]
     public void The_text_report_names_the_site_on_its_first_line()
     {
-        var report = TextReportWriter.Render(new RunResult { Cases = Array.Empty<TestCaseResult>(), Site = "site: https://dev.example.com (clio dev)" });
-        Assert.That(report.Split('\n')[0].TrimEnd(), Is.EqualTo("site: https://dev.example.com (clio dev)"));
+        var report = TextReportWriter.Render(new RunResult { Cases = Array.Empty<TestCaseResult>(), Site = TestRunner.ReportSite("https://dev.example.com", reportEnvironment: true) });
+        Assert.That(report.Split('\n')[0].TrimEnd(), Is.EqualTo("site: dev.example.com"));
+    }
+
+    [Test]
+    public void The_report_header_names_neither_the_machine_nor_the_alias_and_the_host_only_when_asked()
+    {
+        var result = new RunResult { Cases = Array.Empty<TestCaseResult>(), Site = TestRunner.ReportSite("https://dev.example.com", reportEnvironment: false) };
+        var header = TextReportWriter.Render(result);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(header, Does.Not.Contain(Environment.MachineName).IgnoreCase);
+            Assert.That(header, Does.Not.Contain("clio"));
+            Assert.That(header, Does.Not.Contain("example.com"));
+            Assert.That(header.Split('\n')[0].TrimEnd(), Is.EqualTo("site: <env>"));
+        });
     }
 
     [Test]

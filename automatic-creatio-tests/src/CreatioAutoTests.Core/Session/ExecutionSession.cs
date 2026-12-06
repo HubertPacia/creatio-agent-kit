@@ -163,6 +163,10 @@ public sealed class ExecutionSession : IExecutionSession, IAsyncDisposable
         return LastProcess;
     }
 
+    /// <summary>Cancels the runs as the Process Log does (<c>end cancel-runs</c>).</summary>
+    public Task CancelProcessRunsAsync(IReadOnlyList<string> runIds, CancellationToken cancellationToken = default) =>
+        Backend.CancelExecutionAsync(runIds, cancellationToken);
+
     /// <summary>Reads at most one row of the object with the filter over OData.</summary>
     public async Task<bool> RecordExistsAsync(string entity, string filter, CancellationToken cancellationToken = default)
     {
@@ -192,6 +196,10 @@ public sealed class ExecutionSession : IExecutionSession, IAsyncDisposable
         _logger.LogDebug("Inserted {Entity} {Id}{Keep}.", entity, id, keep ? " (kept)" : string.Empty);
         return id.ToString();
     }
+
+    /// <summary>Writes a file record's content over OData.</summary>
+    public Task PutRecordDataAsync(string entity, string id, byte[] content, CancellationToken cancellationToken = default) =>
+        Backend.PutDataAsync(entity, ParseId(id), content, cancellationToken);
 
     /// <summary>Changes columns of one record over OData; a record the PATCH created (an upsert of a new id) joins the cleanup list.</summary>
     public async Task UpdateRecordAsync(string entity, string id, IReadOnlyList<RecordAssignment> values, CancellationToken cancellationToken = default)
@@ -621,6 +629,31 @@ public sealed class ExecutionSession : IExecutionSession, IAsyncDisposable
         }
 
         await AdoptPageAsync(pageName, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Binds a page shown in the newest dialog; none within the page check timeout fails naming the page (S62-T06 row 2).</summary>
+    public async Task AdoptPageInDialogAsync(string pageName, CancellationToken cancellationToken = default)
+    {
+        if (_page is null)
+        {
+            throw new InvalidOperationException("Nothing is open, so there is no dialog to adopt a page in.");
+        }
+
+        if (Catalog.TryGetPage(pageName, out var page) && page.Generation == UiGeneration.ClassicUI)
+        {
+            await AdoptPageAsync(pageName, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await PageProbe.AnyPresentAsync(Probes(pageName, DialogScope), Settings.PageCheckTimeoutMs, cancellationToken).ConfigureAwait(false))
+        {
+            throw new CommandFailedException("no dialog shows page " + pageName + ": none of its elements appeared in a dialog within " + Settings.PageCheckTimeoutMs + " ms.");
+        }
+
+        ActiveTabCode = null;
+        CurrentPage = pageName;
+        CurrentTab!.Scope = DialogScope;
+        _logger.LogDebug("Current page is now {Page}, in its dialog.", pageName);
     }
 
     private IExistable[] Probes(string pageName, string? scope)

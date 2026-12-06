@@ -15,10 +15,11 @@ def test_numbered_site_names_become_placeholders():
 
 
 def test_the_real_hosts_of_the_upstream_examples_become_placeholders():
-    bundle, identity, ghe = "123" + "-crm-bundle", "c-dev" + "-is", "creatio" + ".ghe.com"  # built, as above
-    text = f"{bundle}.creatio.com becomes {bundle}-is.creatio.com; --url https://{identity}.creatio.com; https://{ghe}/team/fb"
+    # the same shapes as the upstream examples (a numbered host, a `-is` identity host, a GHE link), made-up names
+    text = "42-foo-bar.creatio.com becomes 42-foo-bar-is.creatio.com; --url https://q-dev-is.creatio.com; https://corp.ghe.com/team/fb"
     assert placeholder_sites(text) == ("mysite.creatio.com becomes mysite-is.creatio.com; --url https://mysite-is.creatio.com;"
                                        " https://github.com/your-org/clio-feedback")
+    assert placeholder_sites("mysite-is.creatio.com and academy.creatio.com stay") == "mysite-is.creatio.com and academy.creatio.com stay"
 
 
 if __name__ == "__main__":

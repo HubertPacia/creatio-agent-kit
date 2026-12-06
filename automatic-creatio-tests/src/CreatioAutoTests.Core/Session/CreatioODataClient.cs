@@ -256,6 +256,17 @@ public sealed class CreatioODataClient : IDisposable
         return ProcessRunResult.Parse(schemaName, body);
     }
 
+    /// <summary>Cancels process runs: <c>ProcessEngineService.svc/CancelExecution</c> with the ids joined by ';', the call of the Process Log's cancel.</summary>
+    /// <param name="runIds">The <c>SysProcessLog</c> ids of the runs.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    public async Task CancelExecutionAsync(IReadOnlyList<string> runIds, CancellationToken cancellationToken = default)
+    {
+        await AuthenticateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var payload = JsonSerializer.Serialize(new { processDataIds = string.Join(";", runIds) });
+        await SendAsync(HttpMethod.Post, "/0/ServiceModel/ProcessEngineService.svc/CancelExecution", payload, "CancelExecution of " + runIds.Count + " run(s)", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Inserts a record and returns its <c>Id</c>. The body is typed by <see cref="Execution.ODataValues"/>,
     /// as the filters of the checks are, so a value is written the way it is later compared.
@@ -288,6 +299,20 @@ public sealed class CreatioODataClient : IDisposable
         await SendAsync(HttpMethod.Patch, EntityPath(entity) + "(" + id + ")", JsonSerializer.Serialize(values), "update of '" + entity + "' " + id, cancellationToken)
             .ConfigureAwait(false);
         return !existed;
+    }
+
+    /// <summary>Writes the content of a file record (<c>PUT &lt;entity&gt;(id)/Data</c>, octet stream); the platform sets <c>Size</c> and the storage.</summary>
+    /// <param name="entity">Entity set of a file object, for example <c>UsrOrderFile</c>.</param>
+    /// <param name="id">The record.</param>
+    /// <param name="content">The bytes of the file.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    public async Task PutDataAsync(string entity, Guid id, byte[] content, CancellationToken cancellationToken = default)
+    {
+        await AuthenticateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var body = new ByteArrayContent(content);
+        body.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        await SendContentAsync(HttpMethod.Put, EntityPath(entity) + "(" + id + ")/Data", body, "upload of the content of '" + entity + "' " + id, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Deletes one record.</summary>
@@ -342,15 +367,15 @@ public sealed class CreatioODataClient : IDisposable
     /// OData writes need. A non-2xx answer throws with the first 400 characters of the body - what Creatio says
     /// about a refused write.
     /// </summary>
-    private async Task<string> SendAsync(HttpMethod method, string path, string? json, string what, CancellationToken cancellationToken)
+    private Task<string> SendAsync(HttpMethod method, string path, string? json, string what, CancellationToken cancellationToken) =>
+        SendContentAsync(method, path, json is null ? null : new StringContent(json, System.Text.Encoding.UTF8, "application/json"), what, cancellationToken);
+
+    private async Task<string> SendContentAsync(HttpMethod method, string path, HttpContent? content, string what, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(method, BaseUrl + path);
         request.Headers.Add("Accept", "application/json");
         request.Headers.Add("ForceUseSession", "true");
-        if (json is not null)
-        {
-            request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
-        }
+        request.Content = content;
 
         var csrf = _cookies.GetCookies(new Uri(BaseUrl))["BPMCSRF"]?.Value ?? _csrf;
         if (!string.IsNullOrEmpty(csrf))

@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000012",
+    "Name": "UsrSurgeryForEach_Process",
+    "ModifiedOnUtc": "\/Date(1753362535000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Add contacts to account",
+    "DependsOn": []
+  }
+}

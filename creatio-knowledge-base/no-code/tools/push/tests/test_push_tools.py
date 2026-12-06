@@ -57,6 +57,7 @@ class FakeClio:
         self.summary = summary
         self.calls = []
         self.rows = []
+        self.site_packages = [{"Name": "UsrPkg"}]
         self.site_schemas = []  # the package's schemas on the site (the partial-package check)
         self.sources = [{"Name": "UsrProcess.cs", "Source": base64.b64encode(CLEAN.encode()).decode(), "fresh": True}]
 
@@ -68,6 +69,8 @@ class FakeClio:
 
     def execute_sql_rows(self, sql):
         self.calls.append((["sql-rows", sql], None))
+        if sql.startswith('select "Name" from "SysPackage" where "Name"'):
+            return self.site_packages
         if 's."Name" "Schema"' in sql:
             return self.site_schemas
         return self.sources if '"SysSchemaSource"' in sql else self.rows
@@ -99,14 +102,15 @@ def test_sequence_has_no_compile_configuration():
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, log=logs.append) == 0
         assert fake.calls == [
-            (["sql-rows", fake.calls[0][0][1]], None),
+            (["sql-rows", push_module.SITE_PACKAGE_SQL.format(name="UsrPkg")], None),
+            (["sql-rows", fake.calls[1][0][1]], None),
             *[(["execute-sql-script", sql, "-e", "dev"], None) for sql in CLEARS],
             (["push-pkg", "UsrPkg", "-e", "dev"], pkg.parent),
-            (["sql-rows", fake.calls[6][0][1]], None),
+            (["sql-rows", fake.calls[7][0][1]], None),
             (["last-compilation-log", "-e", "dev"], None),
         ]  # a script task process: no compile-configuration (S52), the push's own build and compile-package are the compile
         assert not any(line.startswith("publish") for line in logs)
-        assert '"SysSchemaSource"' in fake.calls[6][0][1] and "'UsrProcess.cs'" in fake.calls[6][0][1]
+        assert '"SysSchemaSource"' in fake.calls[7][0][1] and "'UsrProcess.cs'" in fake.calls[7][0][1]
         assert "  process UsrProcess: script compile not checked (no binaries)" in logs
         assert "script compile: ok (0 compiled, 1 not checked)" in logs
 
@@ -139,7 +143,7 @@ def test_clear_isChanged_retries_once_on_a_web_timeout():
 
 def test_process_fixture_copy_ends_with_compile_package():
     fixtures = HERE.parent.parent / "process" / "tests" / "fixtures"
-    source = next(p for p in fixtures.iterdir() if (p / "descriptor.json").is_file())
+    source = fixtures / "UsrPkg"
     with tempfile.TemporaryDirectory() as tmp:
         pkg = Path(tmp) / "UsrPkg"
         shutil.copytree(source, pkg)
@@ -155,7 +159,7 @@ def test_compilation_failure_stops():
         add_process(pkg)
         fake, logs = FakeClio(summary="Finished building project: Succeeded: False. Errors: 2. Warnings: 0."), []
         assert push(pkg, "dev", fake, log=logs.append) == 1
-        assert [args[0] for args, _ in fake.calls] == ["sql-rows"] + ["execute-sql-script"] * 4 + ["push-pkg", "sql-rows", "last-compilation-log"]
+        assert [args[0] for args, _ in fake.calls] == ["sql-rows"] * 2 + ["execute-sql-script"] * 4 + ["push-pkg", "sql-rows", "last-compilation-log"]
         assert any("FAILED" in line and "Errors: 2" in line for line in logs)
 
 
@@ -164,7 +168,7 @@ def test_missing_summary_stops():
         pkg = package(Path(tmp))
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, log=logs.append) == 0
-        assert len(fake.calls) == 7
+        assert len(fake.calls) == 8
         fake, logs = FakeClio(summary="unexpected"), []
         assert push(pkg, "dev", fake, log=logs.append) == 1
         assert any("summary not found" in line for line in logs)
@@ -202,16 +206,17 @@ def test_dry_run_and_non_process_metadata():
         add_process(pkg)
         logs.clear()
         assert push(pkg, "dev", fake, dry_run=True, log=logs.append) == 0
-        assert not fake.calls
+        assert [args[0] for args, _ in fake.calls] == ["sql-rows", "sql-rows"]
         for cmd in ("execute-sql-script", "push-pkg", "last-compilation-log"):
             assert any("clio " + cmd in line and "-e dev" in line for line in logs)
         assert not any("compile-configuration" in line for line in logs)
         for table in TABLES:
             assert any(table in line for line in logs)
-        sent = ("drift", "dependencies", "clear IsChanged", "push-pkg", "compilation log")
+        assert "drift: skipped (no git)" in logs
+        sent = ("dependencies", "clear IsChanged", "push-pkg", "compilation log")
         steps = [line for line in logs if line.split(":")[0] in sent]
         assert len(steps) == len(sent) and all(line.endswith("dry run") for line in steps)
-        assert logs[-1] == "dry run of UsrPkg -> dev: 12 of 14 steps would run, nothing sent" and not any("pushed" in line for line in logs)  # foreign files and baseline are skipped, not counted
+        assert logs[-1] == "dry run of UsrPkg -> dev: 11 of 14 steps selected, no writes"
 
 
 def test_clio_run_and_sql_errors():
@@ -260,7 +265,7 @@ def test_probes_select_items_and_surface_failures():
             assert any("FAILED" in line and "bad probe" in line for line in logs)
         with patch("creatio_schemas.push.subprocess.run") as run:
             logs.clear()
-            assert push(pkg, "dev", FakeClio(), probe=True, dry_run=True, log=logs.append) == 0
+            assert push(pkg, "dev", FakeClio(), probe=True, dry_run=True, skip_drift=True, log=logs.append) == 0
             assert not run.called and any("UsrEntity" in line for line in logs)
 
 
@@ -304,10 +309,10 @@ def fake_git(root, status="", head=None):
         if args[:2] == ["rev-parse", "--show-toplevel"]:
             return str(root)
         if args[0] == "log":
-            return "2026-01-02T03:04:05+00:00\n"
+            return "2026-01-02T05:04:05+02:00\n"  # the same instant as 03:04:05 UTC, zoned
         if args[0] == "status":
             return status
-        if args[:2] == ["rev-parse", "--verify"]:
+        if args[0] == "rev-parse":
             return "abc\n"
         if args[0] == "show":  # HEAD:./<file>: what the test says was committed, otherwise nothing
             name = args[1][len("HEAD:./"):]
@@ -319,6 +324,46 @@ def fake_git(root, status="", head=None):
             return "".join(f"{folder}{name[len(folder):].split('/')[0]}\n" for name in head if name.startswith(folder))
         raise AssertionError(args)
     return run
+
+
+def test_drift_skips_a_package_missing_from_the_site():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = package(root)
+        fake, logs = FakeClio(), []
+        fake.site_packages = []
+        fake.rows = [{"Name": "UsrOrder"}]
+        with patch("creatio_schemas.push._git", side_effect=fake_git(root)):
+            assert push(pkg, "dev", fake, log=logs.append) == 0, logs
+        assert "drift: skipped - the site has no UsrPkg yet" in logs
+        queries = [args[1] for args, _ in fake.calls if args[0] == "sql-rows"]
+        assert sum(q.startswith('select "Name" from "SysPackage"') for q in queries) == 1
+        assert all('"ModifiedOn" >' not in q for q in queries)
+
+
+def test_sql_dates_skip_a_package_without_a_committed_base():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = package(root)
+        script = pkg / "SqlScripts" / "UsrScript"
+        script.mkdir(parents=True)
+        descriptor = script / "descriptor.json"
+        contents = b'{"SqlScript":{"ModifiedOnUtc":"/Date(1)/"}}'
+        descriptor.write_bytes(contents)
+        read_git = fake_git(root, "?? UsrPkg/SqlScripts/UsrScript/descriptor.json\0")
+        for missing in ("log", "rev-parse"):
+            def no_base(package_path, args, **kwargs):
+                if (missing == "log" and args[0] == "log") or (
+                    missing == "rev-parse" and args[:2] == ["rev-parse", "--revs-only"]
+                ):
+                    return ""
+                return read_git(package_path, args, **kwargs)
+
+            logs = []
+            with patch("creatio_schemas.push._git", side_effect=no_base):
+                assert push(pkg, "dev", FakeClio(), log=logs.append, skip_drift=True) == 0, logs
+            assert "sql dates: skipped - no committed base for UsrPkg" in logs
+            assert descriptor.read_bytes() == contents
 
 
 def test_drift_and_foreign_task_stop_before_push():
@@ -337,8 +382,10 @@ def test_drift_and_foreign_task_stop_before_push():
         fake.rows = [{"Name": "UsrDrift"}]
         with patch("creatio_schemas.push._git", side_effect=fake_git(root)):
             assert push(pkg, "dev", fake, log=logs.append) == 1
-        assert fake.calls[0][0][0] == "sql-rows" and "2026-01-02T03:04:05+00:00" in fake.calls[0][0][1]
-        query = fake.calls[0][0][1]
+        assert fake.calls[0][0][1] == push_module.SITE_PACKAGE_SQL.format(name="UsrPkg")
+        assert fake.calls[1][0][0] == "sql-rows" and "'2026-01-02T03:04:05'" in fake.calls[1][0][1]
+        assert "+02:00" not in fake.calls[1][0][1]  # the commit stamp is compared in UTC, zone stripped
+        query = fake.calls[1][0][1]
         assert 'join "SysPackage" p on p."Id" = s."SysPackageId"' in query and "PackageUId" not in query
         assert "p.\"UId\" = '00000000-0000-0000-0000-000000000001'" in query and any("UsrDrift" in line for line in logs)
         status = " M UsrPkg/Schemas/UsrOther/metadata.json\0"
@@ -402,7 +449,9 @@ def test_baseline_accepts_old_errors_and_rejects_new():
 def test_a_failed_drift_query_stops_the_push():
     class Broken(FakeClio):
         def execute_sql_rows(self, sql):
-            raise RuntimeError('sql: 42703: column s."PackageUId" does not exist')
+            if '"ModifiedOn" >' in sql:
+                raise RuntimeError('sql: 42703: column s."PackageUId" does not exist')
+            return super().execute_sql_rows(sql)
 
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
@@ -410,7 +459,7 @@ def test_a_failed_drift_query_stops_the_push():
         with patch("creatio_schemas.push._git", side_effect=fake_git(Path(tmp))):
             assert push(pkg, "dev", fake, log=logs.append) == 1
         assert any(line.startswith("drift: FAILED sql: 42703") for line in logs) and logs[-1] == "push FAILED at drift"
-        assert not fake.calls
+        assert fake.calls == [(["sql-rows", push_module.SITE_PACKAGE_SQL.format(name="UsrPkg")], None)]  # only the site lookup
 
 
 def test_clio_sql_reads_a_sqlstate_line_as_an_error():
@@ -488,14 +537,28 @@ def test_a_package_is_found_by_name_or_refused_with_the_hint():
             os.chdir(before)
 
 
-def test_dry_run_never_executes_git_or_clio():
+def test_dry_run_reads_drift_without_executing_writes():
     with tempfile.TemporaryDirectory() as tmp:
         pkg = package(Path(tmp))
         logs, fake = [], FakeClio()
-        with patch("creatio_schemas.push.subprocess.run", side_effect=AssertionError("unexpected process")):
+        with patch("creatio_schemas.push._git", side_effect=fake_git(Path(tmp))), \
+                patch("creatio_schemas.push.subprocess.run", side_effect=AssertionError("unexpected process")):
             assert push(pkg, "dev", fake, dry_run=True, log=logs.append, baseline=Path(tmp) / "baseline") == 0
-        assert not fake.calls and any("git log" in line for line in logs)
+        assert [args[0] for args, _ in fake.calls] == ["sql-rows", "sql-rows"]
+        assert '"ModifiedOn" >' in fake.calls[-1][0][1] and "drift: ok" in logs
         assert any("git status" in line for line in logs) and not (Path(tmp) / "baseline").exists()
+
+
+def test_drift_skips_a_package_with_no_git_commit():
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        logs, fake, git = [], FakeClio(), fake_git(Path(tmp))
+
+        def uncommitted(package_path, args, allow_not_repo=False):
+            return "" if args[0] in ("log", "rev-parse") and args[:2] != ["rev-parse", "--show-toplevel"] else git(package_path, args, allow_not_repo)
+        with patch("creatio_schemas.push._git", side_effect=uncommitted):
+            assert push(pkg, "dev", fake, dry_run=True, log=logs.append, baseline=Path(tmp) / "baseline") == 0
+        assert "drift: skipped (no git commit)" in logs and not any("FAILED" in line for line in logs)
 
 
 def test_task_ownership_includes_files_and_ignores_completed_tasks():
@@ -647,7 +710,7 @@ def test_a_script_process_without_a_fresh_generated_source_stops_the_push():
             assert any(l.startswith("push FAILED at script compile") for l in logs)
         fake, logs = FakeClio(), []
         assert push(pkg, "dev", fake, log=logs.append, dry_run=True) == 0 and "script compile: dry run" in logs
-        assert not any(args[0] == "sql-rows" for args, _ in fake.calls)
+        assert not any(args[0] == "sql-rows" and '"SysSchemaSource"' in args[1] for args, _ in fake.calls)
     with tempfile.TemporaryDirectory() as tmp:  # no script task: no query, no compile
         fake, logs = FakeClio(), []
         assert push(package(Path(tmp)), "dev", fake, log=logs.append) == 0 and "script compile: not needed" in logs
@@ -1064,21 +1127,24 @@ def test_drift_lets_a_site_schema_equal_to_the_working_copy_pass_and_names_a_rea
         (page / "metadata.json").write_bytes(b'{"MetaData": {}}\r\n')
         (page / "UsrOrderPage.js").write_bytes(b"define('UsrOrderPage', [], function() {});\r\n")
         md5 = lambda b: hashlib.md5(b).hexdigest()  # noqa: E731
-        ours = {"Name": "UsrOrderPage", "modifiedOn": "2026-11-26 10:12:33.1", "modifiedBy": "Supervisor", "isChanged": "false",
+        ours = {"Name": "UsrOrderPage", "modifiedOn": "2026-11-26 10:12:33.1", "modifiedBy": None, "isChanged": "false",
                 "meta": md5(b'{"MetaData": {}}\n'), "content": md5((page / "UsrOrderPage.js").read_bytes())}  # metadata with LF
         fake, logs = FakeClio(), []
         fake.rows = [ours]
         with patch("creatio_schemas.push._git", side_effect=fake_git(root)):
             assert push(pkg, "dev", fake, log=logs.append) == 0, logs
         assert "drift: ok (1 newer than the commit, dated before the folder or same as the working copy)" in logs, logs
-        assert 'md5(s."MetaData")' in fake.calls[0][0][1] and '"IsChanged"' in fake.calls[0][0][1]
+        assert "  UsrOrderPage: same body, later date: not drift" in logs
+        assert 'md5(s."MetaData")' in fake.calls[1][0][1] and '"IsChanged"' in fake.calls[1][0][1]
         fake.rows, logs = [dict(ours, isChanged="true")], []  # the same body, but a designer save since: not ours
         with patch("creatio_schemas.push._git", side_effect=fake_git(root)):
             assert push(pkg, "dev", fake, log=logs.append) == 1, logs
-        fake.rows, logs = [dict(ours, content=md5(b"changed on the site"), isChanged="true")], []
+        assert "  UsrOrderPage: modified by another user at 2026-11-26 10:12:33.1" in logs
+        fake.rows, logs = [dict(ours, content=md5(b"changed on the site"), modifiedBy="Supervisor", isChanged="true")], []
         with patch("creatio_schemas.push._git", side_effect=fake_git(root)):
             assert push(pkg, "dev", fake, log=logs.append) == 1
         assert "drift: FAILED UsrOrderPage (changed on the site 2026-11-26 10:12 by Supervisor, IsChanged)" in logs, logs
+        assert any(f"differs from the working copy (site md5 {fake.rows[0]['content']}, local md5 {ours['content']})" in line for line in logs)
         from datetime import datetime, timezone
         site_ms = int(datetime(2026, 11, 26, 10, 12, 33, tzinfo=timezone.utc).timestamp()) * 1000
         for ms, exit_code in ((site_ms, 0), (site_ms - 1000, 1)):  # downloaded from that state of the site, edited here: ours; a second older: foreign
@@ -1134,6 +1200,7 @@ def test_a_wrong_task_name_lists_the_task_folders():
             _task_conflicts(tasks, tasks / "001", [])
             raise AssertionError("a wrong name passed")
         except RuntimeError as exc:  # E13: a bare name that is no folder there
+            assert "--task accepts a folder name or path" in str(exc)
             assert str(exc).endswith("no '001' there; pass one of: 001-usr-order, 002-usr-shipment"), exc
         assert _task_conflicts(tasks, tasks / "001-usr-order", []) == []
 
@@ -2074,6 +2141,145 @@ def test_bump_date_advances_only_the_named_descriptor():
             assert bumped != original
             assert re.sub(rb"Date\(\d+\)", b"Date(1)", bumped) == original
             assert main(args + ["--bump-date", "../UsrOrder"]) == 2
+
+
+def test_foreign_files_ignores_only_descriptor_dates():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = package(root)
+        current, other = root / "tasks" / "UsrTask", root / "tasks" / "UsrOther"
+        current.mkdir(parents=True)
+        other.mkdir()
+        (other / "schemas.json").write_text('{"schemas": [], "files": ["descriptor.json"]}', encoding="utf-8")
+        path = pkg / "descriptor.json"
+        before = json.loads(path.read_bytes())
+        before["Descriptor"]["ModifiedOnUtc"] = "/Date(1760000000000)/"
+        head = {"descriptor.json": json.dumps(before)}
+        before["Descriptor"]["ModifiedOnUtc"] = "/Date(1760000001000)/"
+        path.write_text(json.dumps(before), encoding="utf-8-sig")
+        with patch.object(push_module, "_git", side_effect=fake_git(root, " M UsrPkg/descriptor.json\0", head)):
+            logs = []
+            assert push(pkg, "dev", FakeClio(), tasks=current.parent, task=current, log=logs.append) == 0
+            assert "  1 descriptors differ by date only: ignored" in logs
+            before["Descriptor"]["Type"] = 1
+            path.write_text(json.dumps(before), encoding="utf-8-sig")
+            logs.clear()
+            assert push(pkg, "dev", FakeClio(), tasks=current.parent, task=current, log=logs.append) == 1
+            assert "foreign files: FAILED UsrOther: descriptor.json" in logs
+
+
+def test_deps_preserves_existing_keys_and_uid():
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        path = pkg / "descriptor.json"
+        uid = "5d2a1c3e-0000-4000-8000-000000000001"
+        descriptor = json.loads(path.read_bytes())
+        descriptor["Descriptor"]["DependsOn"] = [{"Type": 1, "Name": "UsrBase", "UId": uid}]
+        path.write_bytes(b"\xef\xbb\xbf" + json.dumps(descriptor, indent=2).replace("\n", "\r\n").encode())
+        rows = lambda _: [{"Name": "UsrBase", "UId": "5d2a1c3e-0000-4000-8000-000000000002", "Version": "1.0"}]
+        assert push_module.fill_dependencies(pkg, rows, ["UsrBase"])[1]
+        descriptor["Descriptor"]["DependsOn"][0]["PackageVersion"] = "1.0"
+        data = path.read_bytes()
+        assert data.startswith(b"\xef\xbb\xbf") and b"\n" not in data.replace(b"\r\n", b"")
+        assert json.loads(data) == descriptor
+        push_module.fill_dependencies(pkg, rows)
+        assert path.read_bytes() == data
+
+
+def test_zero_byte_binding_becomes_empty_before_install():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = package(root)
+        binding = pkg / "Data" / "UsrBinding"
+        binding.mkdir(parents=True)
+        (binding / "descriptor.json").write_text(
+            '{"Descriptor": {"Schema": {"Name": "UsrOrder"}, "Columns": []}}', encoding="utf-8"
+        )
+        path = binding / "data.json"
+        path.write_bytes(b"")
+        logs = []
+        assert push(pkg, "dev", FakeClio(), dry_run=True, skip_drift=True, log=logs.append) == 0
+        assert path.read_bytes() == b""
+        assert "  UsrBinding: zero-byte data.json would be written as an empty binding" in logs
+        current, other = root / "tasks" / "UsrTask", root / "tasks" / "UsrOther"
+        current.mkdir(parents=True)
+        other.mkdir()
+        (other / "schemas.json").write_text('{"schemas": ["UsrBinding"]}', encoding="utf-8")
+        with patch.object(push_module, "_git", side_effect=fake_git(root)):
+            assert push(pkg, "dev", FakeClio(), skip_drift=True, skip_sql_dates=True,
+                        task=current, tasks=current.parent, log=logs.append) == 1
+        assert path.read_bytes() == b""
+        assert "foreign files: FAILED UsrOther: Data/UsrBinding/data.json" in logs
+        logs.clear()
+        assert push(pkg, "dev", FakeClio(), skip_drift=True, skip_sql_dates=True, log=logs.append) == 0
+        assert path.read_bytes() == b'\xef\xbb\xbf{\r\n  "PackageData": []\r\n}'
+        assert "  UsrBinding: zero-byte data.json written as an empty binding" in logs
+
+
+def test_verify_reports_a_local_process_script_edit():
+    from creatio_schemas import verify as verify_module
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        add_process(pkg)
+        folder = pkg / "Schemas" / "UsrProcess"
+        path = folder / "metadata.json"
+        previous = path.read_bytes()
+        proc = ProcessSchema(pkg, "UsrProcess")
+        proc.set_script("Script", "return false;")
+        proc.save()
+        row = {"name": "UsrProcess", "manager": "ProcessSchemaManager", "meta": verify_module._md5(previous), "content": ""}
+        site = SimpleNamespace(sql=lambda _: [row])
+        head = {"Schemas/UsrProcess/metadata.json": previous.decode("utf-8")}
+        with patch.object(verify_module, "_git", side_effect=fake_git(Path(tmp), head=head)):
+            (name, status), = verify_module.verify(pkg, site)
+            row["meta"] = verify_module._md5(b"an earlier uncommitted push")
+            (_, after_uncommitted_push), = verify_module.verify(pkg, site)
+        assert name == "UsrProcess" and status.startswith("differs locally (not pushed) (metadata:")
+        assert after_uncommitted_push.startswith("differs locally (not pushed) (metadata:")
+
+
+def test_an_empty_replacing_entity_layer_needs_no_publish():
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        folder = pkg / "Schemas" / "UsrOrder"
+        folder.mkdir(parents=True)
+        (folder / "descriptor.json").write_text(
+            '{"Descriptor": {"Name": "UsrOrder", "ManagerName": "EntitySchemaManager", '
+            '"ParentUId": "5d2a1c3e-0000-4000-8000-000000000003"}}', encoding="utf-8"
+        )
+        (folder / "metadata.json").write_text('{"MetaData": {}}', encoding="utf-8")
+        fake, logs = FakeClio(), []
+        assert push(pkg, "dev", fake, log=logs.append) == 0
+        assert "script compile: not needed" in logs and "compile-package: not needed" in logs
+        assert not any(args[0] == "compile-configuration" for args, _ in fake.calls)
+
+
+def test_verify_compares_the_metadata_of_a_schema_without_a_body():
+    """S62-T14: an entity with an empty .cs stub is `same` by its metadata, `differs locally` / `differs` by what differs."""
+    import hashlib
+    from creatio_schemas.verify import verify
+
+    class Site:
+        def __init__(self, meta):
+            self.meta = meta
+
+        def sql(self, text):
+            # the site's content for an entity is not empty, but the working copy has no body to hold against it
+            return [{"name": "UsrEntity", "manager": "EntitySchemaManager", "meta": self.meta, "content": "0" * 32}]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = package(Path(tmp))
+        folder = pkg / "Schemas" / "UsrEntity"
+        folder.mkdir(parents=True)
+        (folder / "descriptor.json").write_text(json.dumps({"Descriptor": {"Name": "UsrEntity"}}), encoding="utf-8")
+        (folder / "metadata.json").write_bytes(b'{"a": 1}\r\n')
+        (folder / "UsrEntity.cs").write_bytes(b"")
+        same = hashlib.md5(b'{"a": 1}\r\n').hexdigest()
+        assert verify(pkg, Site(same)) == [("UsrEntity", "same")]
+        (folder / "metadata.json").write_bytes(b'{"a": 2}\r\n')
+        status = verify(pkg, Site(same))[0][1]
+        assert status.startswith("differs (metadata: site ") and "body" not in status, status
 
 
 if __name__ == "__main__":

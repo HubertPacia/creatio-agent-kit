@@ -76,12 +76,26 @@ public static class DialogProbe
     /// <c>WindowShown</c> is false when there is no dialog at all.
     /// </summary>
     public static async Task<(bool WindowShown, IReadOnlyList<string> Missing, IReadOnlyList<string> Rows)?> TickRowsAsync(
-        IPage page, IReadOnlyList<string> wanted, int timeoutMs, CancellationToken cancellationToken)
+        IPage page, IReadOnlyList<string> wanted, int timeoutMs, CancellationToken cancellationToken, string? search = null)
     {
         var until = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         string? lastRows = null;
+        var searched = search is null;
         while (true)
         {
+            if (!searched)
+            {
+                // a window of thousands of rows loads twenty: its search box narrows the list to the wanted ones (S62-T06 row 3)
+                searched = await page.EvaluateAsync<bool>(SearchMarkScript, new { selector = Selector, mark = SearchMark }).ConfigureAwait(false);
+                if (searched)
+                {
+                    var box = page.Locator("[" + SearchMark + "]").First;
+                    await box.FillAsync(search!, new LocatorFillOptions { Timeout = timeoutMs }).ConfigureAwait(false);
+                    await box.PressAsync("Enter", new LocatorPressOptions { Timeout = timeoutMs }).ConfigureAwait(false);
+                    lastRows = null;
+                }
+            }
+
             var read = await page.EvaluateAsync<System.Text.Json.JsonElement>(TickScript, new { selector = Selector, mark = TickMark, wanted }).ConfigureAwait(false);
             var shown = read.GetProperty("dialog").GetBoolean();
             var rows = read.GetProperty("rows").EnumerateArray().Select(r => r.GetString() ?? string.Empty).ToArray();
@@ -92,12 +106,24 @@ public static class DialogProbe
             var snapshot = string.Join("|", rows);
             var steady = snapshot == lastRows;
             lastRows = snapshot;
-            if (shown && missing.Length == 0 && steady)
+            if (shown && missing.Length == 0 && steady && searched)
             {
                 // the checkbox of a row is rendered while the row is hovered only: hover, then tick it unless it is ticked
                 foreach (var row in await page.Locator("[" + TickMark + "]").AllAsync().ConfigureAwait(false))
                 {
                     await row.HoverAsync(new LocatorHoverOptions { Timeout = timeoutMs }).ConfigureAwait(false);
+                    if (await row.Locator("mat-checkbox").CountAsync().ConfigureAwait(false) == 0)
+                    {
+                        // a single-select window has no checkboxes: the row is picked by a click on it
+                        if (wanted.Count > 1)
+                        {
+                            throw new Execution.CommandFailedException("'select-in-dialog': the window picks one row (no checkboxes); name one value.");
+                        }
+
+                        await row.Locator("td").First.ClickAsync(new LocatorClickOptions { Timeout = timeoutMs }).ConfigureAwait(false);
+                        continue;
+                    }
+
                     var box = row.Locator("mat-checkbox").First;
                     if (!await IsTickedAsync(box).ConfigureAwait(false))
                     {
@@ -115,12 +141,33 @@ public static class DialogProbe
 
             if (DateTime.UtcNow >= until)
             {
+                if (shown && !searched)
+                {
+                    throw new Execution.CommandFailedException("'select-in-dialog': the window has no search box (no text input) to search \"" + search + "\" in.");
+                }
+
                 return (shown, missing, rows);
             }
 
             await Task.Delay(PollMs, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private const string SearchMark = "data-act-search";
+
+    // Marks the first visible text input of the topmost dialog: the search box of a record selection window.
+    private const string SearchMarkScript = @"(args) => {
+        const visible = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+            return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+        document.querySelectorAll('[' + args.mark + ']').forEach(e => e.removeAttribute(args.mark));
+        const all = [...document.querySelectorAll(args.selector)].filter(visible);
+        const top = all.filter(e => !all.some(o => o !== e && o.contains(e)));
+        const dialog = top[top.length - 1];
+        const box = dialog && [...dialog.querySelectorAll('input[type=text], input[type=search], input:not([type])')].find(visible);
+        if (!box) return false;
+        box.setAttribute(args.mark, '1');
+        return true;
+    }";
 
     private static async Task<bool> IsTickedAsync(ILocator checkbox) =>
         (await checkbox.GetAttributeAsync("class").ConfigureAwait(false) ?? string.Empty).Contains("mat-checkbox-checked", StringComparison.Ordinal);

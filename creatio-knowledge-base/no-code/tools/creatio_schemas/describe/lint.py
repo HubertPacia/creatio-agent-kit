@@ -21,7 +21,8 @@ ESQ = r"(?:\b\w+\s*\.\s*)*\bEntitySchemaQuery"
 NEW_ESQ = rf"\bnew\s+{ESQ}\s*\("
 COLLECTION = r"\.\s*GetEntityCollection\s*\("
 PROCESS_SUFFIXES = ("_IntProcess", "_SignalProcess", "_ManualProcess", "_TimerProcess", "_SubProcess")
-TASK_KEY = re.compile(r"^\[[A-Z][A-Z0-9]+-\d+(, [A-Z][A-Z0-9]+-\d+)*\]")
+TASK_KEY = re.compile(r"^\[[A-Z][A-Z0-9]*-[A-Z]*\d+(, [A-Z][A-Z0-9]*-[A-Z]*\d+)*\]")
+TASK_KEY_FORMS = "[PROJ-1] or [S62-T07]"
 
 
 def schema_descriptor(text: str) -> dict:

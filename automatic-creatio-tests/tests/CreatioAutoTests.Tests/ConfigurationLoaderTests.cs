@@ -94,6 +94,25 @@ public sealed class ConfigurationLoaderTests
         Assert.That(File.Exists(strayDirectory), Is.EqualTo(strayExisted));
     }
 
+    [TestCase("analyse \"/0/Shell/#CardModuleV2/UsrOrder_Page/edit/$O\"", "/0/Shell/#CardModuleV2/UsrOrder_Page", false)]
+    [TestCase("analyse \"/0/Shell/#CardModuleV2/UsrOrder_Page/edit/$O\"", "/0/Shell/#CardModuleV2/UsrOrder_Page/edit/5d2a1c3e-0000-4000-8000-000000000001", true)]
+    public void The_analyse_address_resolves_its_variables_or_drops_them(string line, string expected, bool hasVariable)
+    {
+        var session = new FakeExecutionSession();
+        if (hasVariable)
+        {
+            session.Variables["O"] = "5d2a1c3e-0000-4000-8000-000000000001";
+        }
+
+        var parsed = new CreatioAutoTests.Execution.ScriptParser().Parse(new[] { line }).Single();
+        var step = new CreatioAutoTests.Execution.ExecutionStep(parsed,
+            new CreatioAutoTests.Commands.CommandRegistration("analyse", typeof(CreatioAutoTests.Commands.AnalyseCommand), typeof(CreatioAutoTests.Validation.Validators.NoArgumentsValidator), Array.Empty<Type>(), null),
+            Array.Empty<CreatioAutoTests.Validation.ResolvedTarget>());
+        var context = new CreatioAutoTests.Commands.CommandContext(step, Array.Empty<CreatioAutoTests.Frontend.IUiElement>(), session, NullLogger.Instance);
+
+        Assert.That(CreatioAutoTests.Commands.AnalyseCommand.ResolveAddress(context), Is.EqualTo(expected));
+    }
+
     /// <summary>A page that answers every call with an empty result: enough for the analyser to run to the end offline.</summary>
     private class PageStub : System.Reflection.DispatchProxy
     {

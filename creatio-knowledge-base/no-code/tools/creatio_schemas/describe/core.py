@@ -105,6 +105,68 @@ def open_item(package: Path | str, name: str):
     return item
 
 
+def require_package(package: Path) -> None:
+    """Name the package folders a workspace caller can pass."""
+    from .index import packages_of
+
+    if (package / "descriptor.json").is_file():
+        return
+    try:
+        packages = packages_of(package)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"{package} is not a package folder (no descriptor.json)") from None
+    raise FileNotFoundError(f"not a package folder: pass one of {', '.join(p.name for p in packages)} "
+                            f"({len(packages)} packages found)")
+
+
+def missing_schema_descriptor(package: Path, name: str) -> str:
+    """A diagnostic for a schema folder that cannot be opened."""
+    folder = package / "Schemas" / name
+    return f"skipped {folder}: no descriptor.json" if folder.is_dir() and not (folder / "descriptor.json").is_file() else ""
+
+
+def resolve_package(path: Path | str, name: str) -> tuple[list[Path], list[str]]:
+    """The packages holding an item, lowest first, and any skipped schema folders."""
+    from .index import packages_of
+    from .merge import layers_in_order
+
+    path = Path(path)
+    try:
+        packages = packages_of(path)
+    except FileNotFoundError:
+        packages = [path]  # retain explicit folder lookup, including an incomplete export
+
+    copies, skipped = [], []
+    for package in packages:
+        folder = package / "Schemas" / name
+        if note := missing_schema_descriptor(package, name):
+            skipped.append(note)
+        elif (folder / "descriptor.json").is_file() or len(packages) == 1:
+            copies.append(package)
+        else:
+            try:
+                open_item(package, name)
+            except FileNotFoundError:
+                continue
+            copies.append(package)
+    if len(copies) > 1:
+        ordered = [layer.folder.parent.parent for layer in layers_in_order(path, name)]
+        copies = ordered + [package for package in copies if package not in ordered]
+    return copies, skipped
+
+
+def _describe_target(path: Path | str, name: str) -> tuple[Path | None, list[str]]:
+    copies, notes = resolve_package(path, name)
+    if len(copies) > 1:
+        notes.append(f"{name} in {', '.join(p.name for p in copies)} "
+                     f"({len(copies)} layers; describe one with <package path>)")
+    if copies:
+        return copies[0], notes
+    if notes:
+        return None, notes
+    raise FileNotFoundError(f"{path} has no schema, SQL script, data binding or C# file named {name}")
+
+
 def kind_of(item) -> str:
     from .registry import kind_name
 
@@ -132,8 +194,7 @@ def describe_package(package: Path | str, kind: str = "", limit: int = DEFAULT_L
     from .index import PackageIndex
 
     package = Path(package)
-    if not (package / "descriptor.json").is_file():
-        raise FileNotFoundError(f"{package} is not a package folder (no descriptor.json)")
+    require_package(package)
     idx = PackageIndex(package)
     stale = []
     try:
@@ -205,6 +266,9 @@ def describe_schema(package: Path | str, name: str, limit: int = DEFAULT_LIMIT, 
     set values that no data binding of the workspace holds (`UsrStatus = Done (0042909f-...)`), read from the site."""
     from .queries import topics_of
 
+    package, notes = _describe_target(package, name)
+    if package is None:
+        return "\n".join(notes)
     item = open_item(package, name)
     note = _attach_site(item, env)
     lines = item.describe().splitlines()
@@ -213,7 +277,7 @@ def describe_schema(package: Path | str, name: str, limit: int = DEFAULT_LIMIT, 
     from .sections import schema_lines
 
     lines += schema_lines(item)  # S31-T07: the section that opens a page, the pages of an object (after today's lines)
-    return "\n".join(cut(lines, limit, f"this is the summary - ask describe_item for one part (topics: {', '.join(sorted(topics_of(item)))})", offset))
+    return "\n".join(notes + cut(lines, limit, f"this is the summary - ask describe_item for one part (topics: {', '.join(sorted(topics_of(item)))})", offset))
 
 
 def parse_query(query: str) -> tuple[str, str | None, dict[str, str]]:
@@ -237,8 +301,11 @@ def describe_item(package: Path | str, name: str, query: str) -> str:
     """One part of a schema, chosen by the query. `topics` lists what the schema can answer."""
     from .queries import answer
 
+    package, notes = _describe_target(package, name)
+    if package is None:
+        return "\n".join(notes)
     item = open_item(package, name)
     topic, arg, filters = parse_query(query)
     note = _attach_site(item, filters.get("env"))  # a process: `elements ... env=<name>` names site-only lookup rows (S33-T10)
     result = answer(item, topic, arg, filters)
-    return f"{note}\n{result}" if note else result
+    return "\n".join(notes + ([note] if note else []) + [result])

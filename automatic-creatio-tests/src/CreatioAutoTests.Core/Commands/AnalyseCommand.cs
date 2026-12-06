@@ -40,7 +40,7 @@ public sealed class AnalyseCommand : ICommand
     public async Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default)
     {
         var session = context.Session;
-        var address = context.Command.ArgumentCount > 0 ? context.ResolveValue(0) : null;
+        var address = context.Command.ArgumentCount > 0 ? ResolveAddress(context) : null;
 
         string pageName;
         string url;
@@ -84,6 +84,36 @@ public sealed class AnalyseCommand : ICommand
         var result = _writer.Write(analysis, _configuration.PagesDirectoryPath, keepMissing: true);
 
         Report(context, analysis, result);
+    }
+
+    /// <summary>
+    /// The address, quoted or not, with its <c>$name</c> references replaced. A name the case does not hold is cut out together with
+    /// the <c>/edit/</c> it followed, so the page file never stores a literal variable.
+    /// </summary>
+    internal static string ResolveAddress(CommandContext context)
+    {
+        var raw = context.Command.ArgumentAt(0)!.Value;
+        var variables = context.Session.Variables;
+        var missing = new List<string>();
+        var address = CaseVariables.Reference.Replace(raw, m =>
+        {
+            if (variables.ContainsKey(m.Groups[1].Value))
+            {
+                return CaseVariables.Substitute(m.Value, variables);
+            }
+
+            missing.Add("$" + m.Groups[1].Value);
+            return string.Empty;
+        });
+
+        if (missing.Count == 0)
+        {
+            return context.Command.ArgumentAt(0)!.IsQuoted ? address : context.ResolveValue(0);
+        }
+
+        address = System.Text.RegularExpressions.Regex.Replace(address, @"/edit/?$", string.Empty);
+        context.Logger.LogWarning("address kept without {Variables}: give --address", string.Join(", ", missing));
+        return address;
     }
 
     private static void Report(CommandContext context, PageAnalysis analysis, PageConfigWriteResult result)

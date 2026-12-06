@@ -81,6 +81,12 @@ public sealed class ProcessStartValidator : ICommandValidator
             return "'" + parameter.Code + "' is an output parameter and cannot be passed in";
         }
 
+        // A $name has its value at run time only; the script validator checks it is defined above (S62-T06 row 9).
+        if (CaseVariables.Reference.IsMatch(assignment.Value))
+        {
+            return null;
+        }
+
         // A bare name may be a static value, the same way 'set' reads one.
         var literal = context.StaticValues.TryGetValue(assignment.Value, out var staticValue) ? staticValue : assignment.Value;
 

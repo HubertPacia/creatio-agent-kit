@@ -26,6 +26,26 @@ public static class ODataValues
     public static string FilterLiteral(string value, bool quoted = false) =>
         !quoted && IsUnquoted(value) ? value : "'" + value.Replace("'", "''") + "'";
 
+    /// <summary>An OData date stamp (<c>2026-12-06T10:00:00.5Z</c>) cut to the DSL's date form (<c>2026-12-06T10:00:00</c>); any other text unchanged.</summary>
+    public static string DateOrSame(string value) =>
+        System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$") ? value[..19] : value;
+
+    /// <summary>
+    /// A filter condition on a path column (<c>UsrBy/Name</c>): the operator as OData writes it, the value typed like a filter literal.
+    /// A date literal is a date (<c>gt 2026-01-01T00:00:00Z</c>), the text operators are the functions.
+    /// </summary>
+    public static string PathCondition(string path, string op, string value, bool quoted = false)
+    {
+        var literal = !quoted && System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?$")
+            ? (value.EndsWith('Z') ? value : value + "Z")
+            : FilterLiteral(value, quoted);
+        return op switch
+        {
+            "contains" or "startswith" or "endswith" => op + "(" + path + "," + literal + ")",
+            _ => path + " " + op + " " + literal,
+        };
+    }
+
     /// <summary>The value as a JSON body value: a GUID stays a string, a boolean and a number are not quoted.</summary>
     public static object? JsonValue(string value, bool quoted = false)
     {

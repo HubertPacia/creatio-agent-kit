@@ -19,11 +19,13 @@ import json
 import re
 import sys
 import time
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas.clio import Clio  # noqa: E402
 from creatio_schemas.environment import open_environment  # noqa: E402
+from creatio_schemas.records import quote  # noqa: E402
 from creatio_schemas.transport import open_transport, transport_kind  # noqa: E402
 
 SERVICE = "ServiceModel/ProcessEngineService.svc/"
@@ -56,6 +58,57 @@ def switch(env, name: str, off: bool) -> tuple[bool, str]:
         raise RuntimeError(f"{'DisableProcess' if off else 'EnableProcess'}: {r.error}")
     n = int(env.sql(f"""select count(*) as "n" from "SysProcessDisabled" where "SysSchemaId" = '{schema_id}'""")[0]["n"])
     return (n > 0) == off, f"{name} {'off' if off else 'on'} (SysProcessDisabled rows: {n})"
+
+
+def _dependency_levels(env, package: str, action: str, names: set[str]) -> dict[str, tuple[int, int]]:
+    """Calculate changed levels for the proposed dependency graph before writing it."""
+    rows = env.sql(
+        'select p."Name" as "Package", p."Id" as "Id", p."HierarchyLevel" as "Level", '
+        'd."Name" as "Dependency", x."DependOnPackageId" as "DependencyId" '
+        'from "SysPackage" p left join "SysPackageDependency" x on p."Id" = x."SysPackageId" '
+        'left join "SysPackage" d on d."Id" = x."DependOnPackageId"'
+    )
+    graph, dependents, levels, ids = {}, {}, {}, {}
+    for row in rows:
+        name, dependency = row["Package"], row["Dependency"]
+        if ids.setdefault(name, row["Id"]) != row["Id"]:
+            raise ValueError(f"cannot recalculate HierarchyLevel: ambiguous package {name}")
+        graph.setdefault(name, set())
+        levels[name] = row["Level"]
+        if dependency is not None:
+            graph[name].add(dependency)
+            dependents.setdefault(dependency, set()).add(name)
+        elif row["DependencyId"] is not None:
+            raise ValueError(f"cannot recalculate HierarchyLevel: {name} has a missing dependency")
+
+    missing = (names | {package}) - graph.keys()
+    if missing:
+        raise ValueError(f"cannot recalculate HierarchyLevel: missing packages {', '.join(sorted(missing))}")
+    if action == "add":
+        graph[package].update(names)
+    else:
+        graph[package].difference_update(names)
+
+    affected, pending = {package}, [package]
+    while pending:
+        above = dependents.get(pending.pop(), set()) - affected
+        affected.update(above)
+        pending.extend(above)
+
+    changes = {}
+    try:
+        order = TopologicalSorter({name: graph[name] & affected for name in sorted(affected)}).static_order()
+        for name in order:
+            old = int(levels[name])
+            new = 1 + max((int(levels[dependency]) for dependency in graph[name]), default=-1)
+            levels[name] = new
+            if old != new:
+                changes[name] = (old, new)
+    except CycleError as exc:
+        raise ValueError(f"cannot recalculate HierarchyLevel: dependency cycle involving {', '.join(exc.args[1])}") from exc
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"cannot recalculate HierarchyLevel for {name}: invalid existing level") from exc
+    return changes
 
 
 def apply_dependencies(env, package: str, descriptor: Path, clio_run=None) -> tuple[bool, str]:
@@ -113,8 +166,20 @@ def apply_dependencies(env, package: str, descriptor: Path, clio_run=None) -> tu
                             'and "DependOnPackageId" in '
                             f'(select "Id" from "SysPackage" where "Name" in ({names_sql}))'
                         )
+                    changes = _dependency_levels(env, package, action, names)
+                    if changes:
+                        values = ", ".join(f"({quote(name)}, {new})" for name, (_, new) in sorted(changes.items()))
+                        statement = (
+                            f'with dependency_change as ({statement}) '
+                            'update "SysPackage" p set "HierarchyLevel" = levels.level '
+                            f'from (values {values}) levels(name, level) where p."Name" = levels.name'
+                        )
                     env.sql_exec(statement)
                     messages.append(f"sql fallback: {action} {package}: {', '.join(sorted(names))}")
+                    if changes:
+                        messages.append("HierarchyLevel changed: " + ", ".join(
+                            f"{name} {old} -> {new}" for name, (old, new) in sorted(changes.items())
+                        ))
         after = read()
     summary = json.dumps({"package": package, "before": sorted(before), "after": sorted(after)})
     return after == wanted, "\n".join([*messages, summary])

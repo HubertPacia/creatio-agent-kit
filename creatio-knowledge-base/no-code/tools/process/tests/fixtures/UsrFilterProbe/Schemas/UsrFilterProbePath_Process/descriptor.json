@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000003",
+    "Name": "UsrFilterProbePath_Process",
+    "ModifiedOnUtc": "\/Date(1696534884000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Set lead transfer to final state date",
+    "DependsOn": []
+  }
+}

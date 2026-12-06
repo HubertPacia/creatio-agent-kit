@@ -2,6 +2,7 @@
 
     same                                  the site's bytes are the working copy's
     same (line endings)                   equal once CRLF / LF are swapped (a git checkout converted them)
+    differs locally (not pushed)          the differing part also has working copy edits against HEAD
     differs (<part>: site <md5> repo <md5>)   metadata (SysSchema.MetaData) or body (the largest SysSchemaContent: the .js / .cs)
     not on the site                       no SysSchema row of that name in the package
     not published: <why>                  a script process whose generated source is missing or older than its schema
@@ -17,10 +18,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from pathlib import Path
 
-from .push import SOURCES_SQL, _source_text, compile_script, creatio_bin, script_processes
+from .push import SOURCES_SQL, _git, _source_text, compile_script, creatio_bin, script_processes
 from .records import quote
+from .text import mask
 
 _DEFINE_RE = re.compile(r"define\(\s*'([^']*)'")
 
@@ -53,14 +56,143 @@ def _body_file(folder: Path, name: str) -> Path | None:
     return next((p for p in (folder / f"{name}.js", folder / f"{name}.cs") if p.is_file()), None)
 
 
-def served(env, name: str) -> str | None:
-    """The text the site serves for a client schema (conf/content/<Schema>.js), None when it does not serve it."""
+def _edited_locally(package: Path, path: Path, data: bytes) -> bool:
+    """Whether the working copy differs from the committed schema part."""
+    try:
+        previous = _git(package, ["show", f"HEAD:./{path.relative_to(package).as_posix()}"], allow_not_repo=True)
+    except (RuntimeError, UnicodeError):
+        return False
+    return previous is not None and _compare(_md5(previous.encode("utf-8")), data) not in (None, "line endings")
+
+
+def _served_response(env, name: str):
+    """Fetch a client schema from conf/content."""
     env.login()  # a refused login raises, it is not "not served"
     try:
         r = env.fetch(f"conf/content/{name}.js")  # fetch puts `0/` before it on .NET Framework
     except RuntimeError:  # the site cannot be reached
         return None
-    return r.text if r.ok else None
+    return r if r.ok else None
+
+
+def served(env, name: str) -> str | None:
+    """The text the site serves for a client schema, or None when it does not serve it."""
+    response = _served_response(env, name)
+    return response.text if response is not None else None
+
+
+def _client_structure(body: str, name: str, classic: bool) -> tuple[list[dict], list[str]]:
+    """The layout operations and handler or method names of one client body."""
+    from .classicui.methods import view
+    from .page.schema import PageSchema
+
+    if classic:
+        # the site serves the layers' modules one after another: read every define(...), not the first
+        starts = [m.start() for m in re.finditer(r"\bdefine\s*\(", mask(body))] or [0]
+        operations, names = [], []
+        for begin, end in zip(starts, starts[1:] + [len(body)]):
+            schema = view(body[begin:end], name)
+            operations += schema.diff_operations()
+            names += [m["name"] for m in schema.methods()]
+        return operations, names
+    page = PageSchema.__new__(PageSchema)
+    page.body = body
+    # Served modules can expose the sections directly on the returned object.
+    if "/**SCHEMA_VIEW_CONFIG_DIFF*/" not in body or "/**SCHEMA_HANDLERS*/" not in body:
+        sections = view(body, name).sections
+        for key, marker in (("viewConfigDiff", "SCHEMA_VIEW_CONFIG_DIFF"), ("handlers", "SCHEMA_HANDLERS")):
+            if f"/**{marker}*/" not in body and key in sections:
+                start, end = sections[key]
+                page.body += f"\n/**{marker}*/{body[start:end]}/**{marker}*/"
+    return PageSchema._ops_of(page.body), [request for request, _ in page.handlers()]
+
+
+def _element_location(element: dict) -> str:
+    if not element:
+        return "<missing>"
+    if element.get("removed"):
+        return "remove at <removed>"
+    operation = "merge" if element["base"] else "insert"
+    path = ".".join(str(part) for part in (element["parent"], element["property"]) if part)
+    index = element["index"]
+    return f"{operation} at {path or '<root>'}" + (f"[{index}]" if index is not None else "")
+
+
+def _compare_client(composed, actual, classic: bool) -> None:
+    """Print the first structural difference, or the matching counts."""
+    from .page.fold import fold
+
+    expected_ops, expected_names = composed
+    actual_ops, actual_names = actual
+    expected, got = fold(expected_ops), fold(actual_ops)
+    for name in dict.fromkeys((*expected, *got)):
+        left = _element_location(expected.get(name, {}))
+        right = _element_location(got.get(name, {}))
+        if left != right:
+            print(f"{name}: composed {left}, served {right}")
+            return
+    expected_counts = Counter(list(dict.fromkeys(expected_names)) if classic else expected_names)
+    actual_counts = Counter(list(dict.fromkeys(actual_names)) if classic else actual_names)
+    for name in dict.fromkeys((*expected_counts, *actual_counts)):
+        if expected_counts[name] != actual_counts[name]:
+            print(f"{name}: composed {expected_counts[name]} handlers, served {actual_counts[name]} handlers")
+            return
+    print(f"composed == served ({len(got)} elements, {actual_counts.total()} handlers)")
+
+
+def served_command(cli, target: str, open_environment, *, classic: bool = False) -> None:
+    """Register the served inspection shared by both client toolkits."""
+    from .page.fold import layers_on_site
+
+    def run(_, args):
+        name = getattr(args, target)
+        env = open_environment(args.env)
+        response = _served_response(env, name)
+        if response is None:
+            print(f"served {name}: no body")
+            return 1
+        body = response.content
+        actual = _client_structure(response.text, name, classic)
+        print(f"served {name}: {len(body)} bytes, md5 {_md5(body)}, {len(actual[1])} handlers / {len(actual[0])} diff ops")
+        out = args.out or (args.task / "evidence" / f"{name}.js" if args.task else None)
+        layers = layers_on_site(env, name) if args.layers else []
+        if out:
+            if any(out.name == f"{name}.{layer['package']}.js" for layer in layers):
+                raise ValueError("--out must differ from the layer filenames")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(body)
+        lines = response.text.splitlines()
+        result = 0
+        for needle in args.find:
+            line = next((i for i, text in enumerate(lines, 1) if needle in text), None)
+            if line is None:
+                print(f"not found {needle!r}")
+                result = 1
+            else:
+                print(f"found {needle!r} at line {line}")
+        if args.layers:
+            operations, handlers = [], []
+            for layer in layers:
+                package, text = layer["package"], layer["body"]
+                data = text.encode("utf-8")
+                print(f"{package} level {layer['level']} modified {layer['modifiedOn']} {len(data)} bytes")
+                if out:
+                    out.with_name(f"{name}.{package}.js").write_bytes(data)
+                ops, names = _client_structure(text, name, classic)
+                if classic:
+                    for op in ops:
+                        print(f"  {op['name']}: {op['operation']}")
+                operations.extend(ops)
+                handlers.extend(names)
+            _compare_client((operations, handlers), actual, classic)
+        return result
+
+    parser = cli.command("served", run, "inspect the served JavaScript and compare its structure with the site's layers")
+    parser.add_argument("-e", "--env", required=True, help="clio environment name")
+    parser.add_argument("--out", type=Path, help="save the served JavaScript and place layer files beside it")
+    parser.add_argument("--task", type=Path, help="task folder whose evidence directory receives the JavaScript by default")
+    parser.add_argument("--find", action="append", default=[], metavar="TEXT", help="find a literal string and print its line number (repeatable)")
+    parser.add_argument("--layers", action="store_true", help="read and compare the layers on the site")
 
 
 def members(body: str, name: str) -> list[str]:
@@ -130,14 +262,17 @@ def verify(package: Path, env, names: list[str] | None = None, bin_dir: Path | N
         status = "same"
         parts = [("metadata", row["meta"], d / "metadata.json")]
         body = _body_file(d, name)
-        if body is not None and row["content"]:
+        if body is not None and body.stat().st_size:  # an entity keeps an empty .cs stub: it has no body to compare
             parts.append(("body", row["content"], body))
         for part, site_md5, path in parts:
-            got = _compare(site_md5, path.read_bytes()) if path.is_file() else _md5(b"")
+            data = path.read_bytes() if path.is_file() else b""
+            got = _compare(site_md5, data)
             if got == "line endings":
                 status = "same (line endings)"
             elif got is not None:
                 status = f"differs ({part}: site {site_md5[:8]} repo {got[:8]})"
+                if _edited_locally(package, path, data):
+                    status = f"differs locally (not pushed) ({part}: site {site_md5[:8]} repo {got[:8]})"
                 break
         if status.startswith("same") and name in scripts:
             status = _process(package, env, name, bin_dir, project) or status

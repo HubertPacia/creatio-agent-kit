@@ -1,0 +1,1 @@
+UsrTest S62-T06: a file record with real content, written by insert ... file=.

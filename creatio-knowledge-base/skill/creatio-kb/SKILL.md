@@ -31,6 +31,8 @@ use `recipe("api")` instead: it tells you which recipe demonstrates that exact A
 
 `recipe("overview")` maps the areas and topics when you are unsure what is covered.
 
+**Environments and prod.** The env tools take `env=<path to project.json>`; a bare alias is for read-only calls only. A refusal that names `environment.kind` means "give the project.json", not "the tool is broken": a write must know it is not prod. Prod (`kind: prod`) is read-only for every tool by design; there are three ways to work there: a read-only SQL file the human runs, a package release through `ci-cd/pipeline.py` in dependency order, a REST call the human runs.
+
 For anything done through the **clio CLI** - installing packages, running SQL, adding
 columns, editing Freedom UI pages, rights, builds - search with `area="Clio"`:
 `recipe("get", "clio-sql-and-data")` is the block's workflow with verified traps, and
@@ -43,7 +45,7 @@ For **no-code artifacts built as package files** - business processes, business 
 of objects and Freedom UI pages, objects and their columns, fields and grids on Freedom UI
 pages, package SQL scripts - use the toolkits under `no-code/tools/` instead of the designer
 or clio's write commands: `recipe("get", "tools/process")`, `recipe("get", "tools/rules")`,
-`python no-code/tools/creatio.py` lists them all (`creatio.py <tool> --help`); `recipe("get", "tools/objects")`, `recipe("get", "tools/pages")`,
+`python no-code/tools/creatio.py` lists them all (`creatio.py <tool> --help`); `recipe("get", "tools/objects")` (`apply` (a dev DSL file)), `recipe("get", "tools/pages")`,
 `recipe("get", "tools/sqlscripts")`, `recipe("get", "tools/dcm")`, `recipe("get", "tools/usertask")`,
 `recipe("get", "tools/data")` (data bindings), `recipe("get", "tools/classicui")` (7.x client schemas, read),
 `recipe("get", "tools/resources")` (captions across a package), `recipe("get", "tools/scaffold")` (object + lookup +

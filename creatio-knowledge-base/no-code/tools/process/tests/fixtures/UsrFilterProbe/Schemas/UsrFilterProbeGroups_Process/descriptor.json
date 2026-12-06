@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000001",
+    "Name": "UsrFilterProbeGroups_Process",
+    "ModifiedOnUtc": "\/Date(1740063525000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Get user meetings",
+    "DependsOn": []
+  }
+}

@@ -41,8 +41,7 @@ SOURCE_TEMPLATE = """namespace Terrasoft.Core.Process.Configuration
 \t\t#region Methods: Protected
 
 \t\tprotected override bool InternalExecute(ProcessExecutingContext context) {{
-\t\t\t// TODO: the task's work; the parameters are properties of this class
-\t\t\treturn true;
+{execute_body}
 \t\t}}
 
 \t\t#endregion
@@ -354,13 +353,15 @@ class UserTaskSchema(Schema):
         pkg_uid = Package(package).uid
         uid = new_uid()
         schema = {"ManagerName": "ProcessUserTaskSchemaManager", "UId": uid, "A2": name, "A5": pkg_uid, "B1": [], "B2": [], "B3": [], "B6": pkg_uid,
-                  "B8": version, "FJ1": [], "FK7": True, "FK12": DEFAULT_COLOR, "FK16": True}
+                  "B8": version, "FJ1": [], **({"FK4": True} if interactive else {}), "FK7": True, "FK12": DEFAULT_COLOR, "FK16": True}
         write_text(sdir / "metadata.json", dump_json({"MetaData": {"Schema": schema}}), True)
         desc = Descriptor.new(sdir / "descriptor.json", {"UId": uid, "Name": name, "ModifiedOnUtc": "", "ManagerName": "ProcessUserTaskSchemaManager",
                                                           "Caption": caption, "DependsOn": []})
         write_text(desc.path, desc.text, True)
         write_text(sdir / "properties.json", dump_json({"Properties": {"CreatedInVersion": version, "IsInteractive": "True" if interactive else "False"}}), True)
-        write_text(sdir / f"{name}.cs", SOURCE_TEMPLATE.format(name=name), False)
+        execute_body = ("\t\t\t// Return false so the process waits at this task until CompleteExecuting is called\n\t\t\treturn false;"
+                        if interactive else "\t\t\t// TODO: the task's work; the parameters are properties of this class\n\t\t\treturn true;")
+        write_text(sdir / f"{name}.cs", SOURCE_TEMPLATE.format(name=name, execute_body=execute_body), False)
         task = cls(package, name)
         task.resources = Resources.empty(task.resources.folder, cultures or ["en-US"])
         task.resources.set("Caption", caption)

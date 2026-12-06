@@ -12,7 +12,7 @@ namespace CreatioAutoTests.Commands;
 ///   insert UsrOrder as Order set UsrName=Listener bed;UsrAmount=500
 /// With <c>expect error "text"</c> the write must be refused, with the text in the error; no alias is bound.
 /// </summary>
-[Command("insert", Validator = typeof(InsertValidator), Usage = "insert <object> as <alias> [keep] set Column=Value;... [expect error \"<text>\"]")]
+[Command("insert", Validator = typeof(InsertValidator), Usage = "insert <object> as <alias> [keep] set Column=Value;...[;file=<path under TestData>] [expect error \"<text>\"]")]
 public sealed class InsertCommand : ICommand
 {
     /// <summary>Inserts the record and binds its Id to the alias.</summary>
@@ -22,7 +22,26 @@ public sealed class InsertCommand : ICommand
         var expect = DataShapes.ExpectError(context.Command);
         var skip = keep ? 5 : 4;
         var values = context.Assignments(context.Command.Arguments.Skip(skip).Take(expect.Count - skip));
-        var write = () => context.Session.InsertRecordAsync(context.Command.ValueAt(0)!, Resolve(context, values), keep, cancellationToken);
+        var file = values.FirstOrDefault(v => v.Column == InsertCommandFile.Key);
+        if (file.Column is not null)
+        {
+            values = WithFileDefaults(values.Where(v => v.Column != InsertCommandFile.Key).ToList(), file.Value);
+        }
+
+        var entity = context.Command.ValueAt(0)!;
+        var write = async () =>
+        {
+            var id = await context.Session.InsertRecordAsync(entity, Resolve(context, values), keep, cancellationToken).ConfigureAwait(false);
+            if (file.Column is not null)
+            {
+                // the content goes the way the platform stores it: Data, Size and the storage are set by the PUT of Data (8.3.2, S62-T06 row 10)
+                var path = UploadValidator.Resolve(context.Session.Settings.TestDataDirectory, file.Value, out _)!;
+                await context.Session.PutRecordDataAsync(entity, id, await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return id;
+        };
         if (expect.Expected)
         {
             await ExpectRefusal(write, expect.Text).ConfigureAwait(false);
@@ -56,6 +75,22 @@ public sealed class InsertCommand : ICommand
         }
 
         throw new CommandFailedException("expected an error" + (text is null ? string.Empty : " containing \"" + text + "\"") + " but the record was " + outcome + ": " + saved);
+    }
+
+    /// <summary>A file record without <c>Type</c> is of the type File, and without <c>Name</c> it is named after the file.</summary>
+    private static IReadOnlyList<RecordAssignment> WithFileDefaults(List<RecordAssignment> values, string path)
+    {
+        if (!values.Any(v => v.Column is "Type" or "TypeId"))
+        {
+            values.Add(new RecordAssignment("TypeId", InsertCommandFile.FileTypeId));
+        }
+
+        if (!values.Any(v => v.Column == "Name"))
+        {
+            values.Add(new RecordAssignment("Name", Path.GetFileName(path), Quoted: true));
+        }
+
+        return values;
     }
 
     /// <summary>A value naming a static value is written as that value, as in the filters.</summary>
@@ -120,9 +155,10 @@ public sealed class DeleteCommand : ICommand
 /// has no alias for. Refuses a filter matching more than <see cref="DataShapes.DeleteLimit"/> records and one
 /// matching none.
 ///   delete-record UsrOrder UsrName=Bed 1
+///   delete-record UsrOrder UsrName starts with UsrTest_
 /// With <c>expect error "text"</c> every matching delete must be refused.
 /// </summary>
-[Command("delete-record", Validator = typeof(DeleteRecordValidator), Usage = "delete-record <object> Column=Value;... [expect error \"<text>\"]")]
+[Command("delete-record", Validator = typeof(DeleteRecordValidator), Usage = "delete-record <object> Column=Value;...|<Column> starts with <prefix> [expect error \"<text>\"]")]
 public sealed class DeleteRecordCommand : ICommand
 {
     /// <summary>Reads the matching Ids and deletes each.</summary>
@@ -130,7 +166,10 @@ public sealed class DeleteRecordCommand : ICommand
     {
         var entity = context.Command.ValueAt(0)!;
         var expect = DataShapes.ExpectError(context.Command);
-        var filter = CheckRecordCommand.BuildFilter(context.Assignments(context.Command.Arguments.Skip(1).Take(expect.Count - 1)), context.Session.StaticValues);
+        var filter = DataShapes.IsStartsWith(context.Command, expect.Count)
+            ? "startswith(" + context.Command.ValueAt(1) + ",'" +
+              (context.Command.ArgumentAt(4)!.IsQuoted ? context.Command.ValueAt(4) : context.Substitute(context.Command.ValueAt(4)!))!.Replace("'", "''") + "')"
+            : CheckRecordCommand.BuildFilter(context.Assignments(context.Command.Arguments.Skip(1).Take(expect.Count - 1)), context.Session.StaticValues);
         var rows = await context.Session.QueryRecordsAsync(entity, new[] { "Id" }, filter, DataShapes.DeleteLimit + 1, cancellationToken)
             .ConfigureAwait(false);
 

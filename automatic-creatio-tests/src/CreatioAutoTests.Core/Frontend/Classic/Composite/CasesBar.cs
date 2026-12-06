@@ -211,7 +211,9 @@ public sealed class CasesBar : ClassicElementBase, IValueElement, IConfirmationA
             throw NotFound();
         }
 
-        var stage = value.Trim();
+        // "<stage> > <item>": an item of the menu under a stage (S62-T06 row 5); a sub-stage or an action that is no stage
+        var path = MenuPath(value);
+        var stage = path?.Item ?? value.Trim();
         var current = await GetValueAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (string.Equals(current, stage, StringComparison.OrdinalIgnoreCase))
         {
@@ -219,7 +221,15 @@ public sealed class CasesBar : ClassicElementBase, IValueElement, IConfirmationA
             return;
         }
 
-        var parent = await FindParentStageAsync(stage).ConfigureAwait(false);
+        var parent = path?.Stage ?? await FindParentStageAsync(stage).ConfigureAwait(false);
+        if (path is not null && !(await GetAvailableStagesAsync().ConfigureAwait(false)).Contains(stage, StringComparer.OrdinalIgnoreCase))
+        {
+            // an action of the menu, not a stage: the stage column says nothing, so what the page shows is left for 'check dialog' / 'answer'
+            await ClickSubStageAsync(parent!, stage).ConfigureAwait(false);
+            await WaitForSaveAsync().ConfigureAwait(false);
+            return;
+        }
+
         if (parent is null)
         {
             await ClickStageAsync(stage).ConfigureAwait(false);
@@ -255,6 +265,15 @@ public sealed class CasesBar : ClassicElementBase, IValueElement, IConfirmationA
         throw new InvalidOperationException(
             "Stage bar '" + Code + "' holds '" + committed + "' after switching to '" + stage + "'" +
             (dialog is null ? "." : ": the page answered \"" + dialog + "\"."));
+    }
+
+    /// <summary>The stage and the menu item of a <c>"Stage > Item"</c> value; null for a plain stage.</summary>
+    internal static (string Stage, string Item)? MenuPath(string value)
+    {
+        var at = value.IndexOf(" > ", StringComparison.Ordinal);
+        return at <= 0 || value[(at + 3)..].Trim().Length == 0
+            ? null
+            : (value[..at].Trim(), value[(at + 3)..].Trim());
     }
 
     /// <summary>Text of a dialog left open by the page, with the dialog then dismissed; null when there is none.</summary>
@@ -369,8 +388,11 @@ public sealed class CasesBar : ClassicElementBase, IValueElement, IConfirmationA
         }
         catch (TimeoutException)
         {
+            var shown = await Page.Locator(".menu-item[data-item-marker]:visible").EvaluateAllAsync<string[]>("els => els.map(e => e.getAttribute('data-item-marker'))")
+                .ConfigureAwait(false);
             throw new InvalidOperationException(
-                "Sub-stage '" + stage + "' did not appear in the menu of '" + parent + "' on bar '" + Code + "'.");
+                "Item '" + stage + "' did not appear in the menu of '" + parent + "' on bar '" + Code + "'. The menu shows: " +
+                (shown.Length == 0 ? "(nothing)" : string.Join(", ", shown)) + ".");
         }
 
         await menuItem.First.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);

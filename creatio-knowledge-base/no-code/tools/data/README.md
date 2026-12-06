@@ -30,6 +30,8 @@ python data.py validate   <package> <Binding>
 python data.py rows       <package> <Binding> [--limit 20] [--culture en-US]
 python data.py new        <package> <Binding> --table UsrOrderStatus [--key Id] [--columns Name,Description]
                           [--cultures en-US,ru-RU] [--rows rows.json] [--env dev] [--dry-run]
+python data.py lookup-register <package> <Object> [--caption ..] [--page <PageSchema>] [--cultures en-US] [--dry-run]
+python data.py rights     <package> <Object> --role "All employees" [--role ..] [--read] [--append] [--edit] [--delete] [--env dev] [--dry-run]
 python data.py set        <package> <Binding> <key> <Column> <value> [--culture ru-RU]
 python data.py add-row    <package> <Binding> Column=value ...           (prints the new row's key)
 python data.py remove-row <package> <Binding> <key>
@@ -43,6 +45,8 @@ python data.py duplicates <Object> <Column> -e <env> | --project <project.json>
 | `validate` | problems; exit code 1 on errors |
 | `rows` | the rows, one line each, key first |
 | `new` | a binding of an object of the workspace or a platform table |
+| `lookup-register` | register an object in the Lookups section: the Lookup_<Object> binding |
+| `rights` | operation rights of an object for roles: the SysEntitySchemaOperationRight_<Object> binding |
 | `set` | one value of one row |
 | `add-row` | a new row |
 | `remove-row` | drop a row and its translations |
@@ -122,12 +126,17 @@ on an object (`SubjectSchemaUId`); `SysSettings` + `SysSettingsValue` carry a se
 make a section. Not every platform table belongs in a binding: disabling a process is not a
 `SysProcessDisabled` row (the platform facts say how a process is disabled).
 
+Two verbs write the two recipes as the designer exports them (S62-T08); they replace the hand-made `new` + `add-row` recipe:
+
 ```bash
-python data.py new     UsrPkg UsrLookup_UsrOrderStatus --table Lookup --columns Name,Description,SysEntitySchemaUId --env dev
-python data.py add-row UsrPkg UsrLookup_UsrOrderStatus Name="Order statuses" SysEntitySchemaUId=<object UId>
-python data.py new     UsrPkg UsrOrderRights --table SysEntitySchemaOperationRight --columns SysAdminUnit,SubjectSchemaUId,CanRead,CanAppend,CanEdit,CanDelete,Position --env dev
-python data.py add-row UsrPkg UsrOrderRights SysAdminUnit=a29a3ba5-4b0d-de11-9a51-005056c00008 SubjectSchemaUId=<object UId> CanRead=true CanAppend=true CanEdit=true CanDelete=false Position=0
+python data.py lookup-register UsrPkg UsrOrderStatus --caption "Order status" [--page UsrOrderStatus_FormPage]   # Data/Lookup_UsrOrderStatus
+python data.py rights UsrPkg UsrOrderStatus --role "All employees" --read --append [--edit] [--delete]            # Data/SysEntitySchemaOperationRight_UsrOrderStatus
 ```
+
+`lookup-register` writes one `Lookup` row (Name and Description per culture, the object's UId, the page's UId or `null`). `rights` writes the binding
+on its first call and adds one row per role to it later (`--role` repeats; a role is a GUID, All employees / All portal users / System administrators,
+or with `--env` a `SysAdminUnit` name on the site); `Position` is the row's index. Both columns are ordered by UId and `rights` marks every column
+but `Id` force-update, as the exports under `tests/fixtures/UsrExport/` show. The two verbs need the object in the workspace.
 
 ## Duplicates on an environment
 

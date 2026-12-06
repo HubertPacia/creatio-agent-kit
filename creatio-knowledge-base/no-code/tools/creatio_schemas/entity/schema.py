@@ -23,8 +23,8 @@ from ..diff import SchemaDiff, path_of
 from ..files import ALL_DATA_VALUE_TYPES, ONLY_83, dump_json, is_uid, new_uid, read_text, write_text
 from ..resources import Resources
 from ..schema import WARNING, Descriptor, Schema
-from ..workspace import Package
-from .hierarchy import load_base
+from ..workspace import Package, Workspace
+from .hierarchy import fetch_base, load_base, save_base
 from .catalog import (BASE_ENTITY_UID, BASE_LOOKUP_UID, COLUMN_FLAGS, OBJECT_FLAGS, PARENT_NAMES, STOCK_ENTITIES, column_flags,
                       ordered_column, stock_parent, template)
 
@@ -32,6 +32,46 @@ COLUMNS = "MetaData.Schema.D2"
 NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 TEXT_WIDTH = {"ShortText": 50, "MediumText": 250, "LongText": 500, "MaxSizeText": 10 ** 9}  # a type may only grow along this
 DEFAULT_VERSION = "8.2.3.1351"
+
+# Designer-exported E12 blocks for system-variable defaults (objects/tests/fixtures/system_defaults.json)
+SYSTEM_DEFAULT_BLOCKS: dict[tuple[str, str], dict] = {
+    ("now", "DateTime"): {"FB1": 3, "FB2": "d7c295d3-3146-4ee1-ac49-3a7bd0edc45d"},
+    ("now", "Date"): {"FB1": 3, "FB2": "91bd3856-9686-4eb2-9e7c-99f1e6ca0f02"},
+    ("user", "Contact"): {"FB1": 3, "FB2": "4f367ca9-549b-4a1a-b64e-a40123f52ac0"},
+    ("user", "SysAdminUnit"): {"FB1": 3, "FB2": "b70afa32-18c9-4e69-949e-89ddac35ca98"},
+}
+_USER_DEFAULT_REFS: dict[str, str] = {
+    STOCK_ENTITIES["Contact"].lower(): "Contact",
+    STOCK_ENTITIES["SysAdminUnit"].lower(): "SysAdminUnit",
+}
+_SYSTEM_DEFAULT_BY_FB2: dict[str, str] = {
+    block["FB2"].lower(): word for (word, _), block in SYSTEM_DEFAULT_BLOCKS.items()
+}
+
+
+def system_default_word(e12: dict) -> str | None:
+    """Return 'now' or 'user' when `e12` matches one of the four system-variable default blocks, else None."""
+    if not isinstance(e12, dict) or e12.get("FB1") != 3 or set(e12) != {"FB1", "FB2"}:
+        return None
+    return _SYSTEM_DEFAULT_BY_FB2.get(str(e12.get("FB2", "")).lower())
+
+
+def default_block(col: dict, value) -> dict | None:
+    """Build the E12 default dict for `col` from `value` (None removes, 'now'/'user' -> system variable, else constant)."""
+    if value is None:
+        return None
+    if value == "now":
+        col_type = ALL_DATA_VALUE_TYPES.get(col.get("S2"))
+        if col_type not in ("DateTime", "Date"):
+            raise ValueError("now needs a date or date-time column")
+        return dict(SYSTEM_DEFAULT_BLOCKS[("now", col_type)])
+    if value == "user":
+        col_type = ALL_DATA_VALUE_TYPES.get(col.get("S2"))
+        target = _USER_DEFAULT_REFS.get((col.get("S4") or "").lower()) if col_type == "Lookup" else None
+        if target is None:
+            raise ValueError("user needs a Contact or SysAdminUnit lookup")
+        return dict(SYSTEM_DEFAULT_BLOCKS[("user", target)])
+    return {"FB1": 1, "FB2": str(value)}  # booleans as "True" / "False", the designer's spelling
 
 
 def entity_uid(workspace, ref: str, env: str | None = None) -> str:
@@ -52,6 +92,46 @@ def entity_uid(workspace, ref: str, env: str | None = None) -> str:
             return rows[0]["uid"].lower()
     raise KeyError(f"object {ref!r} is neither in the workspace nor a stock object"
                    + (f" nor on {env}" if env else "; pass its UId or --env <env>"))
+
+
+def resolve_own_parent(package: Path, parent: str) -> tuple["EntitySchema", Path]:
+    """Resolve an own parent object in `package` or its workspace; check DependsOn when in another package."""
+    target = Path(package)
+    pkg = Package(target)
+    parent_pkg: Path | None = None
+    parent_name = parent
+    pkg_sdir = target / "Schemas" / parent
+    if (pkg_sdir / "metadata.json").is_file() and (pkg_sdir / "descriptor.json").is_file():
+        cand = EntitySchema(target, parent)
+        if not cand.replacing and cand.descriptor.data.get("ManagerName") == "EntitySchemaManager":
+            parent_pkg, parent_name = target, cand.name
+    if parent_pkg is None:
+        ws = Workspace(target)
+        own_hits = [s for s in ws.find(parent, "EntitySchemaManager") if s["uid"] == s["base"]]
+        hit = next((s for s in own_hits if s["name"] == parent), own_hits[0] if own_hits else None)
+        if hit is not None:
+            parent_pkg, parent_name = hit["dir"].parent.parent, hit["name"]
+    if parent_pkg is None:
+        if parent in STOCK_ENTITIES:
+            raise ValueError(f"parent {parent}: objects.py new knows BaseEntity and BaseLookup templates; "
+                             "other parents need an offline asset or --env <env> (also see objects.py base)")
+        raise ValueError(f"parent {parent}: not an object of the package or its workspace; "
+                         "use an offline stock asset or fetch the parent with --env <env> (also see objects.py base)")
+    if parent_pkg.resolve() != target.resolve():
+        parent_pkg_name = Package(parent_pkg).name
+        deps = {d.get("Name") for d in (pkg.descriptor.get("DependsOn") or [])}
+        if parent_pkg_name not in deps:
+            raise ValueError(
+                f"stop: parent {parent_name} lives in {parent_pkg_name}: "
+                f"run push.py deps {target.name} -e <env> --add {parent_pkg_name} first"
+            )
+    parent_ent = EntitySchema(parent_pkg, parent_name)
+    if parent_ent.effective is None:
+        raise ValueError(
+            f"parent {parent_name}: base {parent_ent.parent_name} is not known here; "
+            f"fetch it first: objects.py base {parent_pkg} {parent_name} --env <env>"
+        )
+    return parent_ent, parent_pkg
 
 
 class EntitySchema(Schema):
@@ -110,7 +190,7 @@ class EntitySchema(Schema):
     def parent(self) -> dict | None:
         """The effective parent schema, when it can be known here."""
         if self._parent is False:
-            self._parent = stock_parent(self.parent_uid)
+            self._parent = stock_parent(self.parent_uid) if self.parent_uid in PARENT_NAMES else None
             cached = load_base(self.package, self.parent_name) if self._parent is None and self.parent_name else None
             if cached:
                 self._parent = cached["schema"]
@@ -120,6 +200,8 @@ class EntitySchema(Schema):
                     if s["uid"] == s["base"] and s["dir"] != self.dir:  # an own object of the workspace
                         self._parent = EntitySchema(s["dir"].parent.parent, s["name"]).effective
                         break
+            if self._parent is None and self.parent_uid not in PARENT_NAMES:
+                self._parent = stock_parent(self.parent_uid)
         return self._parent
 
     @property
@@ -204,7 +286,7 @@ class EntitySchema(Schema):
                 raise ValueError("a lookup needs ref (the referenced object)")
             col.update({"S4": self._ref_uid(ref), "E6": True, "E20": True, "E17": f"{name}Id", "E18": f"{name}Name"})
         if default is not None:
-            col["E12"] = {"FB1": 1, "FB2": str(default)}  # booleans as "True" / "False", the designer's spelling
+            col["E12"] = default_block(col, default)
         self._apply_flags(col, flags)
         self.delta.add_item(COLUMNS, ordered_column(col))
         self.resources.set(f"Columns.{name}.Caption", caption or name, ["en-US"])  # the designer writes column captions to en-US
@@ -248,11 +330,11 @@ class EntitySchema(Schema):
                 self.delta.set(parent, path, value)
 
     def set_default(self, name: str, value) -> None:
-        """A constant default (None removes it): in place for a column added here, a diff line for an inherited one."""
+        """A constant or system-variable ('now'/'user') default (None removes it): in place for an own column, a diff line for an inherited one."""
         self._require_diff()
         col = self.column(name)
         own = next((c for c in self.own_columns() if c["UId"] == col["UId"]), None)
-        default = None if value is None else {"FB1": 1, "FB2": str(value)}
+        default = default_block(col, value)
         if own is not None:
             if default is None:
                 own.pop("E12", None)
@@ -426,7 +508,7 @@ class EntitySchema(Schema):
 
     @classmethod
     def create(cls, package: Path, name: str, caption: str, parent: str = "BaseEntity", version: str = DEFAULT_VERSION,
-               cultures: list[str] | None = None) -> "EntitySchema":
+               cultures: list[str] | None = None, *, env: str | None = None) -> "EntitySchema":
         """A new object as the 8.2.3 designer writes it (no columns yet). Its caption goes to every culture of the
         package: a culture without one shows the parent's caption ("Base object")."""
         package = Path(package)
@@ -436,22 +518,70 @@ class EntitySchema(Schema):
         if sdir.exists():
             raise FileExistsError(sdir)
         parent_uid = {v: k for k, v in PARENT_NAMES.items()}.get(parent)
-        if parent_uid is None:
-            raise ValueError(f"parent must be one of {sorted(PARENT_NAMES.values())}")
+        parent_eff = None
         pkg = Package(package)
+        if parent_uid is None:
+            workspace = Workspace(package)
+            if any(s["uid"] == s["base"] for s in workspace.find(parent, "EntitySchemaManager")):
+                parent_ent, _ = resolve_own_parent(package, parent)
+                parent_uid, parent, parent_eff = parent_ent.uid, parent_ent.name, parent_ent.effective
+            else:
+                base = load_base(package, parent)
+                if base is None:
+                    parent_uid = STOCK_ENTITIES.get(parent)
+                    parent_eff = stock_parent(parent_uid)
+                if base is None and parent_eff is None and env:
+                    from ..clio import Clio
+
+                    base = fetch_base(Clio(env), parent, pkg.name)
+                    save_base(package, base)
+                if base:
+                    parent_uid, parent_eff = base["uid"], base["schema"]
+                if parent_eff is None:
+                    resolve_own_parent(package, parent)  # raises the missing-parent diagnostic
         uid, events_uid = new_uid(), new_uid()
+        created_in = pkg.created_in_uid()
         prefix = re.match(r"[a-z]*", name).group(0)
-        meta = template(parent)
-        for k, v in {"uid": uid, "name": name, "created_in": pkg.created_in_uid(), "package": pkg.uid, "version": version,
-                     "events_uid": events_uid, "events_name": f"{prefix}Entity_{events_uid.replace('-', '')[:7]}EventsProcess"}.items():
-            meta = meta.replace("{" + k + "}", v)
+        events_name = f"{prefix}Entity_{events_uid.replace('-', '')[:7]}EventsProcess"
+        if parent_eff is None:
+            meta = template(parent)
+            for k, v in {"uid": uid, "name": name, "created_in": created_in, "package": pkg.uid, "version": version,
+                         "events_uid": events_uid, "events_name": events_name}.items():
+                meta = meta.replace("{" + k + "}", v)
+            props = {
+                "AdministratedByColumns": "False", "AdministratedByOperations": "False", "AdministratedByRecords": "False",
+                "CreatedInVersion": version, "IsSSPAvailable": "False", "IsTrackChangesInDB": "False",
+                "IsVirtual": "False", "UseLiveEditing": "False",
+            }
+        else:
+            d = SchemaDiff("")
+            for key, val in (
+                ("UId", uid), ("A2", name), ("A5", created_in), ("B6", pkg.uid), ("B8", version),
+                ("EG1.UId", events_uid), ("EG1.A2", events_name), ("EG1.A5", created_in),
+            ):
+                d.put("=", "MetaData.Schema." + key, val)
+            d.set(parent_eff, "MetaData.Schema.EG1.B8", version)
+            if isinstance(parent_eff.get("EG1"), dict) and "UId" in parent_eff["EG1"]:
+                d.set(parent_eff, "MetaData.Schema.EG1.BK8", parent_eff["EG1"]["UId"])
+            d.put("=", "MetaData.Schema.D8", parent_uid)
+            d.put("~", COLUMNS, [c["UId"] for c in parent_eff.get("D2", [])])
+            d.set(parent_eff, "MetaData.Schema.D20.A2", f"{name}Events")
+            if "D36" in parent_eff:
+                d.set(parent_eff, "MetaData.Schema.D36.A3", uid)
+                d.set(parent_eff, "MetaData.Schema.D36.BS1", False)
+            d.delete(parent_eff, "MetaData.Schema.D1")
+            if parent_eff.get("B7") is not False:
+                d.set(parent_eff, "MetaData.Schema.B7", False)
+            meta = d.render()
+            eff_preview = d.apply(parent_eff)
+            props = {prop: "True" if eff_preview.get(key) else "False" for key, prop in OBJECT_FLAGS.values() if prop}
+            props["CreatedInVersion"] = version
+            props = dict(sorted(props.items()))
         write_text(sdir / "metadata.json", meta, False)
         desc = Descriptor.new(sdir / "descriptor.json", {"UId": uid, "Name": name, "ModifiedOnUtc": "", "Parent": {"UId": parent_uid, "Name": parent},
                                                           "ManagerName": "EntitySchemaManager", "Caption": caption, "DependsOn": []})
         write_text(desc.path, desc.text, True)
-        write_text(sdir / "properties.json", dump_json({"Properties": {
-            "AdministratedByColumns": "False", "AdministratedByOperations": "False", "AdministratedByRecords": "False", "CreatedInVersion": version,
-            "IsSSPAvailable": "False", "IsTrackChangesInDB": "False", "IsVirtual": "False", "UseLiveEditing": "False"}}), True)
+        write_text(sdir / "properties.json", dump_json({"Properties": props}), True)
         write_text(sdir / f"{name}.cs", "", False)
         ent = cls(package, name)
         known = sorted({p.name[len("resource."):-len(".xml")] for p in package.glob("Resources/*/resource.*.xml")})
@@ -459,6 +589,7 @@ class EntitySchema(Schema):
         ent.resources.set("Caption", caption)
         ent.resources.set("EventsProcessSchema.Caption", "Business process", ["en-US"])
         ent.save()
+        Workspace.forget(package.parent)
         return ent
 
     @classmethod

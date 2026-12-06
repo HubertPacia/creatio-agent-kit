@@ -45,6 +45,7 @@ class Engines:
         self.workspace, self.env_name = Path(workspace), env_name
         self.tests_root = Path(tests_root or os.environ.get("CREATIO_TESTS_ROOT") or TOOLS.parents[2] / "automatic-creatio-tests")
         self._env = None
+        self.layer_cache: dict[str, dict[str, list[dict]]] = {}
         self.push_flags: list[str] = []
 
     @property
@@ -71,8 +72,10 @@ class Engines:
                 with tempfile.TemporaryDirectory() as folder:
                     filtered = Path(folder) / "decisions.json"
                     _json(filtered, [entry for entry in entries if not entry["id"].startswith("proof:")])
-                    return merge_package(self.workspace, child, parent, self.env, apply, decisions=filtered, proof=True)
-        return merge_package(self.workspace, child, parent, self.env, apply, decisions=decisions, proof=True)
+                    return merge_package(self.workspace, child, parent, self.env, apply, decisions=filtered, proof=True,
+                                         layer_cache=self.layer_cache)
+        return merge_package(self.workspace, child, parent, self.env, apply, decisions=decisions, proof=True,
+                             layer_cache=self.layer_cache)
 
     def backup(self, packages: list[str], out: Path, *, database: bool) -> tuple[int, str]:
         pipeline = TOOLS.parents[2] / "ci-cd" / "pipeline.py"
@@ -383,6 +386,7 @@ def merge_run(workspace: Path | str, child: str, parent: str, evidence: Path | s
               decisions: Path | str | None = None, no_db_backup: bool = False, keep_app: bool = False,
               push_flags: str = "") -> tuple[str, int]:
     engines = engines or Engines(Path(workspace), env_name)
+    engines.layer_cache = {}
     ev = Path(evidence).resolve()
     cases, before, after = ev / "cases", ev / "before", ev / "after"
     log: list[str] = []

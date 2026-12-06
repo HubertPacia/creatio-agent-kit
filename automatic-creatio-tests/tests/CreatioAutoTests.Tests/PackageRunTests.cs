@@ -123,6 +123,27 @@ public sealed class PackageRunTests
     }
 
     [Test]
+    public void The_console_site_line_carries_neither_the_host_nor_the_alias_nor_the_machine()
+    {
+        WriteEnvironment(",\"ClioEnvironment\":\"dev\"");
+        var services = new ServiceCollection()
+            .AddSingleton<Microsoft.Extensions.Logging.ILoggerFactory>(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance)
+            .AddSingleton(typeof(Microsoft.Extensions.Logging.ILogger<>), typeof(Microsoft.Extensions.Logging.Abstractions.NullLogger<>));
+        services.AddCreatioAutoTests(_root);
+        using var provider = services.BuildServiceProvider();
+
+        var line = provider.GetRequiredService<TestRunner>().SiteLine;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(line, Is.EqualTo("site: <env>"));
+            Assert.That(line, Does.Not.Contain("example.com"));
+            Assert.That(line, Does.Not.Contain("clio"));
+            Assert.That(line, Does.Not.Contain(Environment.MachineName).IgnoreCase);
+        });
+    }
+
+    [Test]
     public void Process_cases_run_before_UI_cases()
     {
         foreach (var (tier, name) in new[] { ("e2e", "012-AC-01"), ("integration", "012-AC-02") })

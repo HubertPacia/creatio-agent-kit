@@ -27,14 +27,15 @@ own and replacing) round-trip byte-for-byte.
 <!-- commands:start -->
 ```
 python objects.py inspect  <package> <Object>
-python objects.py new      <package> <Object> --caption "Order" [--parent BaseEntity|BaseLookup] [--dry-run]
+python objects.py new      <package> <Object> --caption "Order" [--description "<text>"] [--parent BaseEntity|BaseLookup|<Object>] [--dry-run]
+                                               parent: empty/BaseEntity, lookup/BaseLookup, or an own object of the package or workspace
 python objects.py base     <package> <Object> --env dev                                fetch the base (replacing objects, other parents)
 python objects.py new      <package> <Object> --replace [--dry-run]                    a replacing copy of a base object (after `base`)
 python objects.py column   <package> <Object> add <Name> --type ShortText [--ref Contact] [--caption ..] [--default ..] [--on required indexed ..] [--off ..]
                                                [--refresh --env dev]                  fetch the base first
 python objects.py column   <package> <Object> ref <Name> Account [--env dev]           a lookup added here points at another object
 python objects.py column   <package> <Object> set <Name> [--on flag ..] [--off flag ..]
-python objects.py column   <package> <Object> default <Name> <value | ->
+python objects.py column   <package> <Object> default <Name> <value | now | user | ->
 python objects.py column   <package> <Object> type <Name> MediumText                  widen a text column only
 python objects.py column   <package> <Object> caption <Name> en-US=".." [uk-UA=".."]
 python objects.py column   <package> <Object> remove <Name>
@@ -43,6 +44,7 @@ python objects.py caption  <package> <Object> en-US=".." [uk-UA=".."] | *=".."  
 python objects.py display  <package> <Object> <Column>
 python objects.py validate <package> <Object>
 python objects.py probe    <package> <Object> --env dev                                metadata vs the table (PostgreSQL)
+python objects.py apply    <package> <file> [--dry-run] [--project ..] [--workspace ..] [--version ..] [--push -e <env> [--probe]]  objects and columns from a dev DSL file
 ```
 
 | command | what it does |
@@ -56,6 +58,7 @@ python objects.py probe    <package> <Object> --env dev                         
 | `caption` | set the object caption |
 | `display` | set the display (primary) column |
 | `probe` | compare the metadata with the table on an environment (PostgreSQL) |
+| `apply` | create or update objects and columns from a dev DSL file |
 <!-- commands:end -->
 
 ## The loop
@@ -69,8 +72,12 @@ clio push-pkg UsrPkg -e dev                                      # the platform 
 python objects.py probe   UsrPkg UsrOrder --env dev              # metadata vs the table
 ```
 
-New objects: `objects.py new UsrPkg UsrOrder --caption "Order"` (`--parent BaseLookup` for a
-lookup with Name / Description). Then add columns and `display` the primary column.
+For a new object or a set of columns, start with the [dev DSL file example](#the-dev-dsl-file) and run
+`objects.py apply UsrPkg UsrContract.toon`. For a single change, use `objects.py column` or `objects.py display`;
+`objects.py new` creates one empty object. Use `--parent File` to inherit the stock File schema from the bundled metadata.
+Other parents can come from the workspace or a cached base. Pass `--env dev` to fetch and cache a parent whose metadata
+is unavailable locally.
+The `new --description` option writes the schema?s `Description` resource and accepts text without a task key.
 
 No second column (S31-T12): `column ... add` reads the site columns the last `describe.py index <ws> -e <env>` stored. A column
 of that name in another package stops it with exit 1 - `UsrRegion exists on the site (dev, 2026-11-21) in package UsrOtherPkg:
@@ -87,6 +94,72 @@ column the table no longer has is a note, not a stop. `base` itself always fetch
 A lookup that points at the wrong object: `column UsrPkg UsrOrder ref UsrContact Account` changes `S4` of a column this package
 adds in place - same column UId, caption and flags (the target from the workspace, the stock catalogue or `--env`). The push
 rebuilds the foreign key; values already stored must exist in the new table. An inherited lookup is refused.
+
+## The dev DSL file
+
+`objects.py apply <package> <file> [--dry-run] [--project ..] [--workspace ..] [--version ..]` creates or updates objects
+and columns from a comma-separated `.toon` file: one block per object separated by a blank line, `#` comments, double-quoted
+cells when a value holds a comma, rows positional (a row may stop early), everything off by default.
+Add `--push -e <env> [--probe]` to push the target package after a successful apply and optionally run probes,
+or combine it with `--dry-run` to print the push command without running it.
+
+```text
+# object:  Code,Caption,Comment,Parent,Flags
+# column:  Code,Caption,Type,Comment,Flags,Default
+UsrContractType,Contract type,[PROJ-1] contract kinds,lookup
+
+UsrContract,Contract,[PROJ-1] contracts register,,t
+UsrNumber,Number,text,,rip
+UsrType,Type,UsrContractType,,i
+UsrAccount,Account,Account,,i
+UsrOwner,Owner,Contact
+UsrStartDate,Start date,date
+UsrAmount,Amount,dec2,,,0
+UsrActive,Active,bool,,,true
+```
+
+| Row | Columns (positional) | Rules |
+| --- | --- | --- |
+| Object (head row) | `Code,Caption,Comment,Parent,Flags` | `Comment` starts with a task key (`[PROJ-1] ...`) and is written to the schema's `Description` resource item. `Parent`: empty = `BaseEntity`, `lookup` = `BaseLookup`, or an own object of the package, its workspace (must be in `DependsOn` when in another package), or an earlier block of the same file; other stock parents stop. |
+| Column (item rows) | `Code,Caption,Type,Comment,Flags,Default` | Empty `Comment` inherits the object's comment; Creatio 8.2.3 entity resources carry no column description item, so column comments are not written to resources. `Default`: constant literal (booleans `true`/`false` written as `True`/`False`), or system variable: `now` on `datetime` (Current Time and Date) or `date` (Current Date), `user` on `Contact` (Current user contact) or `SysAdminUnit` (Current user); any other pair stops. |
+
+Types: lower-case aliases (`text` ShortText, `mtext` MediumText, `ltext` LongText, `maxtext` MaxSizeText, `int` Integer,
+`float` Float, `dec1`..`dec4` Float1..Float4, `dec8` Float8, `money` Money, `bool` Boolean, `date` Date, `datetime` DateTime,
+`time` Time, `guid` Guid, `blob` Binary, `rich` RichText, `phone` PhoneText, `email` EmailText, `web` WebText, `secure`
+SecureText, `color` Color; 8.3 only: `dec0` Float0, `money0`/`money1`/`money3`, `file` File, `image` Image), any exact
+platform type name (`ShortText`), or a capitalised object name = `Lookup` to that object (from the package, the workspace,
+the stock catalogue, or an earlier block of the same file).
+
+| Column flag | Meaning | Object flag | Meaning |
+| --- | --- | --- | --- |
+| `r` | required | `v` | virtual |
+| `i` | indexed | `V` | db-view |
+| `s` | simple-lookup | `t` | track-changes |
+| `w` | weak-reference | `o` | admin-operations |
+| `c` | cascade | `c` | admin-columns |
+| `t` | track-changes | `r` | admin-records |
+| `x` | sensitive | `n` | deny-rights |
+| `m` | multiline | `a` | deactivation |
+| `l` | localizable | `s` | ssp |
+| `k` | masked | `e` | live-editing |
+| `f` | format-validated | | |
+| `d` | copy-on-duplicate | | |
+| `p` | display column | | |
+
+Re-running `apply` diffs against the package: missing columns are added; flags, defaults, captions and widening
+text types are updated; a different parent, non-text type change or lookup target stops; columns present in the package
+but absent from the file produce a `note` line and are never removed. Every block is parsed and checked before any file is
+written, so a stop writes nothing; `--dry-run` prints the same lines without touching the package.
+
+**Package levels:** when `--project` names a `project.json` with `paths.architecture`, `apply` resolves the level-1
+structure package through `architecture.place(config, "object", code)` (pass `--workspace` when `<package>`'s parent folder
+is not the workspace). When the structure package differs from `<package>`, the object definition, every column and its
+structure flags (`i s w c t x m l k f d p`) go to the structure package, while `r` (required) and non-empty defaults go to
+a replacing object in `<package>` (created only when at least one column carries `r` or a default, with the same task-key
+description). The replacing object's base is built from the workspace files without a site (`hierarchy.base_from_workspace`)
+and cached under `.creatio-bases/`; `<package>` gains a `DependsOn` entry to the structure package when missing; output
+lines name the package (`+ column UsrObjects/UsrContract.UsrNumber ...`, `~ replacing UsrNoCode/UsrContract.UsrNumber required`).
+When `--project` has no `paths.architecture` or the structure package is `<package>`, everything lands in `<package>`.
 
 ## Replacing objects and base columns
 
@@ -117,7 +190,7 @@ What a base column takes, and how it is written:
 | Change | Line | Allowed |
 | --- | --- | --- |
 | a flag (required, indexed, cascade ...) | `+ / = / - D2.["uid"].<key>` against the base value | yes |
-| constant default | `= / + D2.["uid"].E12 {...}` | yes |
+| default (constant or `now`/`user`) | `= / + D2.["uid"].E12 {...}` | yes |
 | caption | `Columns.<Name>.Caption` in the package's resources (en-US or any culture) | yes |
 | type | `= D2.["uid"].S2 "<type>"` | only a text column growing: ShortText > MediumText > LongText > MaxSizeText |
 | remove, rename, any other type change | - | refused: the column and its data belong to the base |
@@ -163,7 +236,7 @@ parent's caption ("Base object").
 | copy-on-duplicate (on by default) | E5 | | |
 
 A new lookup column is indexed and a simple list, as the designer makes it; `--off` either.
-A constant default: `--default <value>` (booleans `True` / `False`).
+A default: `--default <value>` (constant, booleans `True` / `False`; or `now` on `DateTime`/`Date`, `user` on `Contact`/`SysAdminUnit`).
 
 ## Traps (verified on 8.2.3)
 
@@ -191,7 +264,7 @@ A constant default: `--default <value>` (booleans `True` / `False`).
 
 ## Not covered
 
-Indexes over several columns (`D6`), system-value defaults (`FB1: 3`) and autonumbers
+Indexes over several columns (`D6`), other system-value defaults (`FB1: 3` beyond `now`/`user`) and autonumbers
 (`FB1: 4`) are kept when present but not built; inherited columns need the fetched base;
 `probe` does not report an index the metadata no longer asks for (8.2.3 dropped it); `probe` reads
 PostgreSQL only; the embedded events process (`EG1`) is passed through untouched.

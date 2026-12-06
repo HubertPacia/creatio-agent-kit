@@ -31,6 +31,17 @@ public sealed class FakeExecutionSession : IExecutionSession
     public Task UseUserAsync(string username, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task OpenPageAsync(string pageName, string? recordId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task AdoptPageAsync(string pageName, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public List<(string Entity, string Id, byte[] Content)> DataPuts { get; } = new();
+    public Task PutRecordDataAsync(string entity, string id, byte[] content, CancellationToken cancellationToken = default)
+    {
+        DataPuts.Add((entity, id, content));
+        return Task.CompletedTask;
+    }
+    public Task AdoptPageInDialogAsync(string pageName, CancellationToken cancellationToken = default)
+    {
+        Navigations.Add("on " + pageName + " in dialog");
+        return Task.CompletedTask;
+    }
     public List<string> Navigations { get; } = new();
     public Task NavigatePageAsync(string pageName, string? recordId, CancellationToken cancellationToken = default)
     {
@@ -83,6 +94,14 @@ public sealed class FakeExecutionSession : IExecutionSession
             ? new CreatioAutoTests.Session.ProcessRunResult(process, Guid.NewGuid().ToString(), true, null, new Dictionary<string, string>())
             : OnStart(process, values);
         return Task.FromResult(LastProcess);
+    }
+
+    public List<string> Cancelled { get; } = new();
+
+    public Task CancelProcessRunsAsync(IReadOnlyList<string> runIds, CancellationToken cancellationToken = default)
+    {
+        Cancelled.AddRange(runIds);
+        return Task.CompletedTask;
     }
 
     public Task<bool> RecordExistsAsync(string entity, string filter, CancellationToken cancellationToken = default) =>

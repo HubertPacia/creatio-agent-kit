@@ -105,7 +105,8 @@ public sealed class AddModeAddressTests
     [TestCase("/0/Shell/#Card/UsrOrder_FormPage", "5d2a1c3e-0000-4000-8000-000000000001", "/0/Shell/#Card/UsrOrder_FormPage/edit/5d2a1c3e-0000-4000-8000-000000000001")]
     [TestCase("/0/Shell/#Card/UsrOrder_FormPage/add", null, "/0/Shell/#Card/UsrOrder_FormPage/add")]
     [TestCase("/0/Shell/#Section/UsrOrder_ListPage", null, "/0/Shell/#Section/UsrOrder_ListPage")]
-    [TestCase("/0/Shell/#CardModuleV2/UsrOrder1Page", null, "/0/Shell/#CardModuleV2/UsrOrder1Page")]
+    [TestCase("/0/Shell/#CardModuleV2/UsrOrder1Page", null, "/0/Shell/#CardModuleV2/UsrOrder1Page/add")]  // S62-T06 row 4
+    [TestCase("/0/Shell/#SectionModuleV2/UsrOrder1Section", null, "/0/Shell/#SectionModuleV2/UsrOrder1Section")]
     public void A_card_address_without_a_record_is_the_add_mode(string url, string? record, string expected) =>
         Assert.That(new CreatioAutoTests.Frontend.Runtime.FreedomUiRuntime().BuildUrl(url, record), Is.EqualTo(expected));
 }

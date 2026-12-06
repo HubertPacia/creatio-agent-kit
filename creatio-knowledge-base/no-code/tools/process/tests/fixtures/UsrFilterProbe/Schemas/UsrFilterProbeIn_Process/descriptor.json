@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000002",
+    "Name": "UsrFilterProbeIn_Process",
+    "ModifiedOnUtc": "\/Date(1737664931000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Get Lead Messages",
+    "DependsOn": []
+  }
+}

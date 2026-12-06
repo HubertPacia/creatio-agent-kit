@@ -281,8 +281,10 @@ def q_p_element(p: ProcessSchema, name, f):
     e = p.element(_need(name, "element"))
     lines = [f"{e['A2']} [{_el_kind(e)}] caption={p.resources.get(f'BaseElements.{e['A2']}.Caption')!r} at {e.get('BL3')}"]
     for par in p.element_params(e):
-        if par.get("L8"):
-            lines.append(f"    {par['A2']} = {p.describe_value(par['L8'])}")
+        if par.get("L8"):  # a record filter reads in its grammar, whole; detail=true prints the stored JSON uncut
+            whole = f.get("detail", "").lower() == "true"
+            value = p.describe_filter(e) if par["A2"] == "DataSourceFilters" and not whole and par["L8"].get("GS2") else p.describe_value(par["L8"], whole)
+            lines.append(f"    {par['A2']} = {value}")
     if f.get("env") and p.site is not None:  # S33-T10: with env= the filter and the set values are also read out, the site naming the lookup rows
         values_param = (RECORD_VALUES.get(e.get("J6")) or ("",))[0]
         for par in p.element_params(e):

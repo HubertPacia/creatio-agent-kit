@@ -1,0 +1,148 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="BaseElements.ParallelGateway1.Caption" Value="Get messages from channels" />
+			<Item Name="BaseElements.ReadActivities.Caption" Value="Read emails" />
+			<Item Name="BaseElements.ReadActivities.Parameters.AggregationColumnName.Caption" Value="Name of aggregate function column" />
+			<Item Name="BaseElements.ReadActivities.Parameters.CanReadUncommitedData.Caption" Value="Read uncommitted data" />
+			<Item Name="BaseElements.ReadActivities.Parameters.CanReadUncommitedData.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ConsiderTimeInFilter.Caption" Value="Consider time in the filter" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ConsiderTimeInFilter.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadActivities.Parameters.DataSourceFilters.Caption" Value="Data source of filters" />
+			<Item Name="BaseElements.ReadActivities.Parameters.EntityColumnMetaPathes.Caption" Value="Columns to read" />
+			<Item Name="BaseElements.ReadActivities.Parameters.EntityColumnMetaPathes.DisplayValue" Value="618e7503-83b1-452d-aa33-8f76792853b5;ae372cfa-a21f-47f0-8a64-17d137ebe966;070b689f-c9d8-46e3-bb52-bcb1f430f5cf;a12ca538-61b1-4907-9fdf-01969163d4dd" />
+			<Item Name="BaseElements.ReadActivities.Parameters.FunctionType.Caption" Value="Aggregate function type" />
+			<Item Name="BaseElements.ReadActivities.Parameters.FunctionType.DisplayValue" Value="0" />
+			<Item Name="BaseElements.ReadActivities.Parameters.IgnoreDisplayValues.Caption" Value="Do not read displayed values of lookup columns" />
+			<Item Name="BaseElements.ReadActivities.Parameters.NumberOfRecords.Caption" Value="Number of records to read" />
+			<Item Name="BaseElements.ReadActivities.Parameters.NumberOfRecords.DisplayValue" Value="30" />
+			<Item Name="BaseElements.ReadActivities.Parameters.OrderInfo.Caption" Value="Columns order" />
+			<Item Name="BaseElements.ReadActivities.Parameters.OrderInfo.DisplayValue" Value="CreatedOn:2:1" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ReadSomeTopRecords.Caption" Value="Read first" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ReadSomeTopRecords.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultCompositeObjectList.Body.Caption" Value="Body" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultCompositeObjectList.Caption" Value="Collection of records" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultCompositeObjectList.DetailedResult.Caption" Value="Result details" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultCompositeObjectList.Result.Caption" Value="Result" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultCompositeObjectList.StartDate.Caption" Value="Start" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultCount.Caption" Value="Number of records" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultDateTimeFunction.Caption" Value="Function result (Date/Time)" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultEntity.Caption" Value="First item of resulting collection" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultEntityCollection.Caption" Value="Resulting collection" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultFloatFunction.Caption" Value="Function result (Decimal)" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultIntegerFunction.Caption" Value="Function result (Integer)" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultRowsCount.Caption" Value="Number of records read" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultType.Caption" Value="Type of result" />
+			<Item Name="BaseElements.ReadActivities.Parameters.ResultType.DisplayValue" Value="2" />
+			<Item Name="BaseElements.ReadCalls.Caption" Value="Read calls" />
+			<Item Name="BaseElements.ReadCalls.Parameters.AggregationColumnName.Caption" Value="Name of aggregate function column" />
+			<Item Name="BaseElements.ReadCalls.Parameters.CanReadUncommitedData.Caption" Value="Read uncommitted data" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ConsiderTimeInFilter.Caption" Value="Consider time in the filter" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ConsiderTimeInFilter.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadCalls.Parameters.DataSourceFilters.Caption" Value="Data source of filters" />
+			<Item Name="BaseElements.ReadCalls.Parameters.EntityColumnMetaPathes.Caption" Value="Columns to read" />
+			<Item Name="BaseElements.ReadCalls.Parameters.FunctionType.Caption" Value="Aggregate function type" />
+			<Item Name="BaseElements.ReadCalls.Parameters.IgnoreDisplayValues.Caption" Value="Do not read displayed values of lookup columns" />
+			<Item Name="BaseElements.ReadCalls.Parameters.NumberOfRecords.Caption" Value="Number of records to read" />
+			<Item Name="BaseElements.ReadCalls.Parameters.OrderInfo.Caption" Value="Columns order" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ReadSomeTopRecords.Caption" Value="Read first" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultCompositeObjectList.Caption" Value="Collection of records" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultCompositeObjectList.Direction.Caption" Value="Call direction" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultCompositeObjectList.Duration.Caption" Value="Duration" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultCompositeObjectList.Result.Caption" Value="Result" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultCompositeObjectList.StartDate.Caption" Value="Start date" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultCount.Caption" Value="Number of records" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultDateTimeFunction.Caption" Value="Function result (Date/Time)" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultEntity.Caption" Value="First item of resulting collection" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultEntityCollection.Caption" Value="Resulting collection" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultFloatFunction.Caption" Value="Function result (Decimal)" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultIntegerFunction.Caption" Value="Function result (Integer)" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultRowsCount.Caption" Value="Number of records read" />
+			<Item Name="BaseElements.ReadCalls.Parameters.ResultType.Caption" Value="Type of result" />
+			<Item Name="BaseElements.ReadDataUserTask1.Caption" Value="Read tasks" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.AggregationColumnName.Caption" Value="Name of aggregate function column" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.CanReadUncommitedData.Caption" Value="Read uncommitted data" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ConsiderTimeInFilter.Caption" Value="Consider time in the filter" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ConsiderTimeInFilter.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.DataSourceFilters.Caption" Value="Data source of filters" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.EntityColumnMetaPathes.Caption" Value="Columns to read" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.FunctionType.Caption" Value="Aggregate function type" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.IgnoreDisplayValues.Caption" Value="Do not read displayed values of lookup columns" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.NumberOfRecords.Caption" Value="Number of records to read" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.OrderInfo.Caption" Value="Columns order" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ReadSomeTopRecords.Caption" Value="Read first" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.Caption" Value="Collection of records" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.DueDate.Caption" Value="Due" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.Owner.Caption" Value="Owner" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.Status.Caption" Value="Status" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.Title.Caption" Value="Subject" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCount.Caption" Value="Number of records" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultDateTimeFunction.Caption" Value="Function result (Date/Time)" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultEntity.Caption" Value="First item of resulting collection" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultEntityCollection.Caption" Value="Resulting collection" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultFloatFunction.Caption" Value="Function result (Decimal)" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultIntegerFunction.Caption" Value="Function result (Integer)" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultRowsCount.Caption" Value="Number of records read" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultType.Caption" Value="Type of result" />
+			<Item Name="BaseElements.RemoveEmailsHtmlScriptTask.Caption" Value="Remove HTML tags from emails" />
+			<Item Name="BaseElements.SequenceFlow2.Caption" Value="Tasks" />
+			<Item Name="BaseElements.SequenceFlow4.Caption" Value="Emails" />
+			<Item Name="BaseElements.SequenceFlow6.Caption" Value="Calls" />
+			<Item Name="Caption" Value="Get Lead Messages" />
+			<Item Name="Description" Value="Retrieve information about the last messages exchanged with the client within the Lead" />
+			<Item Name="NotificationCaption.DisplayValue" Value="[#[PropertyValue:Caption]#]" />
+			<Item Name="Parameters.Activities.Caption" Value="Activities" />
+			<Item Name="Parameters.Activities.DisplayValue" Value="[#Read tasks.Collection of records#]" />
+			<Item Name="Parameters.Activities.Due.Caption" Value="Due" />
+			<Item Name="Parameters.Activities.Due.DisplayValue" Value="[#Read tasks.Collection of records:Due#]" />
+			<Item Name="Parameters.Activities.Due.Sys_Description" Value="The due date of the Task" />
+			<Item Name="Parameters.Activities.Owner.Caption" Value="Owner" />
+			<Item Name="Parameters.Activities.Owner.DisplayValue" Value="[#Read tasks.Collection of records:Owner#]" />
+			<Item Name="Parameters.Activities.Owner.Sys_Description" Value="The Contact responsible for the this Task" />
+			<Item Name="Parameters.Activities.Result.Caption" Value="Result" />
+			<Item Name="Parameters.Activities.Result.DisplayValue" Value="[#Read tasks.Collection of records:Result#]" />
+			<Item Name="Parameters.Activities.Result.Sys_Description" Value="The result status of the Task" />
+			<Item Name="Parameters.Activities.ResultDetails.Caption" Value="Result details" />
+			<Item Name="Parameters.Activities.ResultDetails.DisplayValue" Value="[#Read tasks.Collection of records:Result details#]" />
+			<Item Name="Parameters.Activities.ResultDetails.Sys_Description" Value="Detailed description of the Task result" />
+			<Item Name="Parameters.Activities.Start.Caption" Value="Start" />
+			<Item Name="Parameters.Activities.Start.DisplayValue" Value="[#Read emails.Collection of records:Start#]" />
+			<Item Name="Parameters.Activities.Start.Sys_Description" Value="The start date of the Task" />
+			<Item Name="Parameters.Activities.Status.Caption" Value="Status" />
+			<Item Name="Parameters.Activities.Status.DisplayValue" Value="[#Read tasks.Collection of records:Status#]" />
+			<Item Name="Parameters.Activities.Status.Sys_Description" Value="The current status of the Task" />
+			<Item Name="Parameters.Activities.Subject.Caption" Value="Subject" />
+			<Item Name="Parameters.Activities.Subject.DisplayValue" Value="[#Read tasks.Collection of records:Subject#]" />
+			<Item Name="Parameters.Activities.Subject.Sys_Description" Value="The subject of the Task" />
+			<Item Name="Parameters.Activities.Sys_Description" Value="The list of Tasks connected to the Lead" />
+			<Item Name="Parameters.Calls.CallDirection.Caption" Value="Call direction" />
+			<Item Name="Parameters.Calls.CallDirection.DisplayValue" Value="[#Read calls.Collection of records:Call direction#]" />
+			<Item Name="Parameters.Calls.CallDirection.Sys_Description" Value="The direction of the Call" />
+			<Item Name="Parameters.Calls.CallResult.Caption" Value="Call result" />
+			<Item Name="Parameters.Calls.CallResult.DisplayValue" Value="[#Read calls.Collection of records:Result#]" />
+			<Item Name="Parameters.Calls.CallResult.Sys_Description" Value="The result of the Call" />
+			<Item Name="Parameters.Calls.Caption" Value="Calls" />
+			<Item Name="Parameters.Calls.DisplayValue" Value="[#Read calls.Collection of records#]" />
+			<Item Name="Parameters.Calls.Duration.Caption" Value="Duration" />
+			<Item Name="Parameters.Calls.Duration.DisplayValue" Value="[#Read calls.Collection of records:Duration#]" />
+			<Item Name="Parameters.Calls.Duration.Sys_Description" Value="The duration of the Call in seconds" />
+			<Item Name="Parameters.Calls.StartDate.Caption" Value="Start date" />
+			<Item Name="Parameters.Calls.StartDate.DisplayValue" Value="[#Read calls.Collection of records:Start date#]" />
+			<Item Name="Parameters.Calls.StartDate.Sys_Description" Value="The date on which the Call was crated" />
+			<Item Name="Parameters.Calls.Sys_Description" Value="The list of Calls connected to the Lead" />
+			<Item Name="Parameters.EmailMessages.Body.Caption" Value="Body" />
+			<Item Name="Parameters.EmailMessages.Body.Sys_Description" Value="The body of the Email" />
+			<Item Name="Parameters.EmailMessages.Caption" Value="Email messages" />
+			<Item Name="Parameters.EmailMessages.Result.Caption" Value="Result" />
+			<Item Name="Parameters.EmailMessages.Result.Sys_Description" Value="The result of the Email sending process" />
+			<Item Name="Parameters.EmailMessages.ResultDetails.Caption" Value="Result details" />
+			<Item Name="Parameters.EmailMessages.ResultDetails.Sys_Description" Value="Detailed description of the Email result" />
+			<Item Name="Parameters.EmailMessages.Start.Caption" Value="Start" />
+			<Item Name="Parameters.EmailMessages.Start.Sys_Description" Value="The date on which the Email was created" />
+			<Item Name="Parameters.EmailMessages.Sys_Description" Value="The list of Emails which connected to the Lead" />
+			<Item Name="Parameters.LeadId.Caption" Value="Lead Id" />
+			<Item Name="Parameters.LeadId.Sys_Description" Value="Unique identifier of the Lead record" />
+		</Items>
+	</Group>
+</Resources>

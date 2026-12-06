@@ -73,3 +73,6 @@ automatic-creatio-tests/Configuration/pages/*.json
 !automatic-creatio-tests/Configuration/pages/OrderClassic.json
 automatic-creatio-tests/Configuration/processes/*.json
 !automatic-creatio-tests/Configuration/processes/UsrOrder_Process.json
+
+# merge-run evidence written by a stray cwd run (names every clio environment)
+/evidence/

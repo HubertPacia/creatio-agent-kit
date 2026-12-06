@@ -1,0 +1,24 @@
+﻿{
+  "MetaData": {
+    "Schema": {
+      "ManagerName": "AddonSchemaManager",
+      "UId": "281d1e22-8d59-4ba5-9e14-6bf0fb7a8c08",
+      "A2": "UsrMiniS_MiniPageAppearanceSettings",
+      "A5": "0c635b41-8053-4b94-9d27-e43adcc42ae0",
+      "B1": [],
+      "B2": [],
+      "B3": [],
+      "B6": "0c635b41-8053-4b94-9d27-e43adcc42ae0",
+      "B8": "8.2.3.1351",
+      "AD1": "19d539ec-4796-49eb-94a6-168b7d6adade",
+      "AD2": "ClientUnitSchemaManager",
+      "AD3": "AppearanceSettings",
+      "AD5": "3a2d6f51-1bfc-4c17-aacb-b53de4866b7c",
+      "AD4": {
+        "modalSettings": {
+          "size": 1
+        }
+      }
+    }
+  }
+}

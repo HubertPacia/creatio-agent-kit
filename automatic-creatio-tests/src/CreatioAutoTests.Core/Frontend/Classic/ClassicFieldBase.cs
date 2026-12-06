@@ -12,7 +12,7 @@ namespace CreatioAutoTests.Frontend.Classic;
 /// Classic commits an edit on the input's <c>change</c> event, which fires when focus leaves the
 /// control. Filling the input is not enough; <see cref="FillAndCommitAsync"/> tabs out afterwards.
 /// </summary>
-public abstract class ClassicFieldBase : ClassicElementBase, IStateAware, IValueElement, IClearable
+public abstract class ClassicFieldBase : ClassicElementBase, IStateAware, IValueElement, IClearable, IEditableAware
 {
     /// <summary>Initializes a Classic field, binding the shared options every field accepts.</summary>
     protected ClassicFieldBase(ElementRuntimeContext context)
@@ -109,6 +109,10 @@ public abstract class ClassicFieldBase : ClassicElementBase, IStateAware, IValue
 
         return IsTrue(await EvaluateOnComponentAsync(id, "c => c.enabled === false", null).ConfigureAwait(false));
     }
+
+    /// <summary>Editable is the opposite of read-only on a Classic field, a checkbox included (S62-T06 row 14).</summary>
+    public async Task<bool> IsEditableAsync(CancellationToken cancellationToken = default) =>
+        !await IsReadOnlyAsync(cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// Reads the bound column from the page's view model, through the control's <c>bindings</c>.

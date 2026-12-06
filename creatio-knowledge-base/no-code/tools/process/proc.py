@@ -5,6 +5,8 @@ Inspect and change business processes stored in a package (library: ../creatio_s
     python proc.py inspect   <package> <Process>
     python proc.py find      <workspace|package> "<text|regex>" [--limit N] [--offset N] [--captions]   the decoded text of every process: scripts, conditions, filters, values
     python proc.py new       <package> <Process> --caption "..." [--cultures en-US ru-RU]
+    python proc.py new-version <package> <Process> [--activate]   the next version of the family, copied from its latest, into <package>
+    python proc.py apply     <package> <file> [--dry-run] [-e <env>] [--project <project.json>]
     python proc.py caption   <package> <Process> <target> en-US="..." [ru-RU="..."]   target: Process | Element | Element.Param | Parameter:Name
     python proc.py captions  <package> <Process> [--missing] [--from en-US]
     python proc.py fill-captions <package> <Process> [--from en-US]
@@ -12,11 +14,15 @@ Inspect and change business processes stored in a package (library: ../creatio_s
     python proc.py param     <package> <Process> rename <Old> <New> | remove <Name>
     python proc.py element   <package> <Process> add <Name> --kind readData --after X [--before Y] [--caption ..] [--entity UsrOrder [--env dev]] [--set Param=value ..]
     python proc.py element   <package> <Process> add <Name> --kind startTimer --cron "0 0 0 * * ? *"   a timer start; the CRON expression
-    python proc.py element   <package> <Process> rename <Old> <New> | remove <Name> | set <Name> Param=value .. [--expr]
+    python proc.py element   <package> <Process> add <Name> --kind readData --entity UsrOrder --collection [N]   read a collection (the first N records)
+    python proc.py element   <package> <Process> add <Name> --kind foreach --collection "{Element:Read.Parameter:ResultCompositeObjectList}" --calls <Process>
+    python proc.py element   <package> <Process> retarget <Name> --calls <Process>   a sub-process or for-each calls another process
+    python proc.py element   <package> <Process> background <Name> on|off   run in background (IL3)
+    python proc.py element   <package> <Process> rename <Old> <New> | remove <Name> | set <Name> Param=value .. [--expr] [--env dev]
     python proc.py element   <package> <Process> formula <Name> "<expression>" --result <ProcessParam>
     python proc.py element   <package> <Process> values <Name> Column=value .. [--expr]     Add / Modify data: the columns it writes
     python proc.py element   <package> <Process> map <Name> Param=value .. [--expr]        sub-process: the called process's parameters
-    python proc.py element   <package> <Process> filter <Name> "<Column> = {Parameter:X}; <Column> is not null"   Read / Modify / Delete data
+    python proc.py element   <package> <Process> filter <Name> "<Column> = {Parameter:X} and (<A> in (X, Y) or <Lookup>.<Column> > 1)" [-e dev]   Read / Modify / Delete data
     python proc.py element   <package> <Process> count <Name> [--into <IntegerParam>]   Read data: count the records, ResultCount into a parameter (a formula task)
     python proc.py element   <package> <Process> buttons <Name> add <Code> --caption "Save" [--to <Next>] [--style ..] | remove <Code>   page tasks
     python proc.py element   <package> <Process> signal <Name> [--entity ..] [--on ..] [--columns A,B] [--filter "<Column> = ..; .."] [--env dev]   start / catch signal
@@ -35,21 +41,38 @@ from __future__ import annotations
 
 import json
 import sys
+from copy import copy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from creatio_schemas import DATA_VALUE_TYPES, DVT_OF, Clio, ProcessSchema  # noqa: E402
-from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
+from creatio_schemas.cli import CommandLine, parse_assignments, resolve_package  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
 from creatio_schemas.process.catalog import DIRECTION, short_type  # noqa: E402
 from creatio_schemas.process import ELEMENT_KINDS, TASK_ALIASES  # noqa: E402
-from creatio_schemas.process.schema import SIGNAL_KEYS  # noqa: E402
+from creatio_schemas.process.schema import RECORD_VALUES, SIGNAL_KEYS  # noqa: E402
 
 
 # -- whole process ------------------------------------------------------------ #
 
 def new(_, a):
     print(ProcessSchema.create(Path(a.package), a.process, a.caption, a.cultures, **stamp(None, a.project)).describe())
+
+
+def new_version(_, a):
+    p = ProcessSchema.new_version(Path(a.package), a.process, a.activate)
+    print(f"{p.name} ({p.uid}): version {p.schema['IJ9']} of {p.descriptor.data['Parent']['Name']}" + (", active" if a.activate else ""))
+
+
+def apply(_, a):
+    from creatio_schemas.process.apply import apply_file
+    try:
+        lines = apply_file(resolve_package(a.target_package), Path(a.file), dry_run=a.dry_run, env=a.env, project=a.project)
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        print(f"stop: {exc.args[0]}", file=sys.stderr)
+        return 1
+    print("\n".join(lines))
+    return 0
 
 
 def test_config(proc, a):
@@ -117,14 +140,21 @@ def element_signal(proc, a, el=None):
 def element_add(proc, a):
     if a.cron and a.kind != "startTimer":
         raise ValueError("--cron is for startTimer only")
+    if (a.kind == "foreach" and not a.collection) or (a.collection is not None and a.kind not in ("foreach", "readData")):
+        raise ValueError("--kind foreach needs --collection, and --collection is for foreach and readData only")
     proc.rows_of = Clio(a.env).execute_sql_rows if a.env else None
-    el = proc.add_element(a.kind, a.name, a.caption or "", a.after, a.before)
+    el = proc.add_element("subProcess" if a.kind == "foreach" else a.kind, a.name, a.caption or "", a.after, a.before)
     if short_type(el) in SIGNAL_KEYS and (a.entity or a.on or a.columns or a.filter):
         element_signal(proc, a, el)
     elif a.entity:
         proc.set_entity(el, a.entity)
     if a.calls:
         proc.set_calls(el, a.calls)
+    if a.collection is not None:
+        if a.kind == "readData":
+            proc.set_read_collection(el, int(a.collection) if a.collection else None)
+        else:
+            proc.set_foreach(el, a.collection)
     if a.message:
         proc.set_message(el, a.message)
     if a.cron:
@@ -143,8 +173,21 @@ def element_retask(proc, a):
 
 def element_set(proc, a):
     el = proc.element(a.name)
+    columns = {}
+    params = {p["A2"] for p in proc.element_params(el)}
     for k, v in parse_assignments(a.values).items():
-        proc.set_value(el, k, v, a.expr)
+        if el.get("J6") in RECORD_VALUES and k not in params:
+            columns[k] = v
+        else:
+            proc.set_value(el, k, v, a.expr)
+    if columns:
+        proc.rows_of = Clio(a.env).execute_sql_rows if a.env else None
+        proc.set_record_values(el, columns, a.expr, env=a.env)
+
+
+def element_filter(proc, a):
+    proc.rows_of = Clio(a.env).execute_sql_rows if a.env else None
+    proc.set_filter(proc.element(a.name), a.conditions, env=a.env)
 
 
 def element_count(proc, a):
@@ -196,6 +239,16 @@ def build() -> CommandLine:
     p.add_argument("--caption", required=True)
     p.add_argument("--cultures", nargs="*")
     p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
+    p = c("new-version", new_version, "the next version of a process family in <package>: a copy of the latest version", target=False)
+    p.add_argument("package")
+    p.add_argument("process", help="any version of the family, from the workspace")
+    p.add_argument("--activate", action="store_true", help="IsActiveVersion here, cleared on the family's other versions")
+    p = c("apply", apply, "apply processes from a dev DSL file", target=False)
+    p.add_argument("target_package", metavar="package")
+    p.add_argument("file")
+    p.add_argument("--dry-run", action="store_true", help="show changes without writing to the package")
+    p.add_argument("-e", dest="env", help="resolve entities, record columns or user tasks missing from the workspace")
+    p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
     c("inspect", inspect, "elements, parameters, flows and problems, with decoded names")
     c("validate", validate, "problems only; exit code 1 when there are any")
     p = c("test-config", test_config, "write the process's parameters as a Configuration/processes file of the UI test utility")
@@ -227,13 +280,15 @@ def build() -> CommandLine:
     g = cli.group("element", "process elements")
     p = c("add", element_add, "add an element; --after wires a flow, --before re-points the existing one", True, g)
     p.add_argument("name")
-    p.add_argument("--kind", required=True, help=f"{', '.join(list(ELEMENT_KINDS) + list(TASK_ALIASES))} or userTask:<TaskSchema>")
+    p.add_argument("--kind", required=True, help=f"{', '.join(list(ELEMENT_KINDS) + list(TASK_ALIASES))}, foreach or userTask:<TaskSchema>")
     p.add_argument("--caption")
     p.add_argument("--after")
     p.add_argument("--before")
     p.add_argument("--entity", help="data elements and record-signal starts: entity schema name (resolved from the workspace) or its UId")
     p.add_argument("--env", help="an entity the workspace does not hold: its name and UId from this site's SysSchema (one select)")
-    p.add_argument("--calls", help="sub-process: the process to call, by name or UId")
+    p.add_argument("--calls", help="sub-process, foreach: the process to call, by name or UId")
+    p.add_argument("--collection", nargs="?", const="", help="foreach: the collection it runs over, e.g. {Element:Read.Parameter:ResultCompositeObjectList} "
+                   "or {Parameter:X}; readData: read a collection, [N] = the first N records")
     p.add_argument("--message", help="message / signal events: the message name (a start or catch signal then waits for that named signal)")
     p.add_argument("--on", help="record signals: added, modified, deleted - several joined by a comma")
     p.add_argument("--columns", help="record signals, modified: the columns whose change fires it, joined by a comma")
@@ -252,6 +307,13 @@ def build() -> CommandLine:
     p.add_argument("name")
     p.add_argument("--task", required=True, help="the user task schema: a catalogue name (ReadDataUserTask, an alias), a workspace one, or with --env the site's")
     p.add_argument("--env", help="a user task the workspace does not hold: its parameters from this site's SysSchema")
+    p = c("retarget", lambda proc, a: proc.set_calls(proc.element(a.name), a.calls),
+          "a sub-process or for-each calls another process: the old copies and mappings go, a for-each gets the new items", True, g)
+    p.add_argument("name")
+    p.add_argument("--calls", required=True)
+    p = c("background", lambda proc, a: proc.set_background(proc.element(a.name), a.state == "on"), "run in background (UseBackgroundMode, IL3)", True, g)
+    p.add_argument("name")
+    p.add_argument("state", choices=["on", "off"])
     p = c("rename", lambda proc, a: proc.rename_element(a.old, a.new), "rename an element (mappings, labels, captions follow)", True, g)
     p.add_argument("old")
     p.add_argument("new")
@@ -261,6 +323,7 @@ def build() -> CommandLine:
     p.add_argument("name")
     p.add_argument("values", nargs="+", metavar="Param=value")
     p.add_argument("--expr", action="store_true")
+    p.add_argument("-e", "--env", help="fetch and cache missing Add / Modify data columns from this site")
     p = c("count", element_count, "Read data: count the records (ResultType 1, FunctionType 0); --into copies ResultCount to a process parameter by a formula task", True, g)
     p.add_argument("name")
     p.add_argument("--into", help="the Integer process parameter that receives ResultCount (created when missing)")
@@ -282,10 +345,11 @@ def build() -> CommandLine:
     p.add_argument("name")
     p.add_argument("values", nargs="+", metavar="Param=value")
     p.add_argument("--expr", action="store_true", help="every value is an expression")
-    p = c("filter", lambda proc, a: proc.set_filter(proc.element(a.name), a.conditions),
-          "Read / Modify / Delete data: which records (ANDed conditions; a {Parameter:X} right side is a meta path)", True, g)
+    p = c("filter", element_filter,
+          "Read / Modify / Delete data: which records (the record filter grammar of the README; a {Parameter:X} right side is a meta path)", True, g)
     p.add_argument("name")
-    p.add_argument("conditions", help='e.g. "Id = {Parameter:OrderId}; UsrAmount > 100; UsrStatus is not null"; "" = every record')
+    p.add_argument("conditions", help='e.g. "UsrState in (Open, Paid) and (UsrAmount > 100 or UsrClient.UsrRegion = {Parameter:Region})"; "" = every record')
+    p.add_argument("-e", "--env", help="the columns of an object a path or exists names that neither the workspace nor the base cache holds: fetched and cached")
     p = c("formula", lambda proc, a: proc.set_formula(a.name, a.expression, a.result), "formula task: expression -> process parameter", True, g)
     p.add_argument("name")
     p.add_argument("expression")
@@ -326,19 +390,23 @@ def find(_, a):
     with lookup Ids as they are: the workspace's bindings (thousands of files in a big package: 230 of 273 s on a cold disk,
     S48-T13) are read only to caption the printed hits that hold an Id. `--captions` matches the captions too (reads them first)."""
     from creatio_schemas.describe.index import packages_of
-    from creatio_schemas.describe.writes import _open, _processes, _regex, find_in_processes, process_units
+    from creatio_schemas.describe.writes import _WORKSPACES, _processes, _regex, find_in_processes, process_units
     from creatio_schemas.files import GUID_RE
     if a.captions:
         print(find_in_processes(a.path, a.pattern, a.limit, a.offset))
         return
     if not a.pattern.strip() or a.limit < 0 or a.offset < 0:
         raise ValueError("give the text or regex to look for, and a non-negative --limit / --offset")
-    rx, seen, rows = _regex(a.pattern), 0, None
+    rx, seen = _regex(a.pattern), 0
     for package in packages_of(a.path):
-        for name in _processes(package):
+        names = _processes(package)
+        workspace = _WORKSPACES[str(package.parent)]
+        without_captions = copy(workspace)
+        without_captions._rows = {}
+        for name in names:
             try:
                 ps = ProcessSchema(package, name)
-                ps.workspace._rows = {}  # no captions while matching
+                ps._workspace = without_captions
                 hits = [(e, k, w, x) for e, k, w, x in process_units(ps) if rx.search(x) or rx.search(e)]
             except Exception as exc:  # one unreadable process costs its own line
                 hits = [] if not rx.search(name) else [("(unreadable)", "", "", str(exc))]
@@ -350,7 +418,7 @@ def find(_, a):
                     print(f"  ... more; next: --offset {a.offset + a.limit}")
                     return
                 if GUID_RE.search(text):
-                    rows = rows if rows is not None else _open(package, name).workspace.lookup_captions()
+                    rows = workspace.lookup_captions()
                     text = GUID_RE.sub(lambda m: f"{rows[m.group(0).lower()]} ({m.group(0)})" if m.group(0).lower() in rows else m.group(0), text)
                 print(f"{package.name} / {name} / {element} [{kind}] / {where}: {text[:200]}", flush=True)
     if not seen:
@@ -360,7 +428,7 @@ def find(_, a):
 
 
 def main(argv: list[str]) -> int:
-    return build().run(argv, lambda a: None if a.command in ("new", "find") else ProcessSchema(Path(a.package), a.process))
+    return build().run(argv, lambda a: None if a.command in ("new", "new-version", "find", "apply") else ProcessSchema(Path(a.package), a.process))
 
 
 if __name__ == "__main__":

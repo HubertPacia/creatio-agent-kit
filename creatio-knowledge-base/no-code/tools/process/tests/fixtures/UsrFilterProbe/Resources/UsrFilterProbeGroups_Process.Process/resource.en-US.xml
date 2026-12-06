@@ -1,0 +1,90 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="BaseElements.ConditionalSequenceFlow1.Caption" Value="Start date is defined" />
+			<Item Name="BaseElements.ConditionalSequenceFlow3.Caption" Value="End date is defined" />
+			<Item Name="BaseElements.DefaultSequenceFlow1.Caption" Value="Start date not defined" />
+			<Item Name="BaseElements.DefaultSequenceFlow2.Caption" Value="End date not defined" />
+			<Item Name="BaseElements.ExclusiveGateway1.Caption" Value="Check search end date" />
+			<Item Name="BaseElements.ExclusiveGateway2.Caption" Value="Check search start date" />
+			<Item Name="BaseElements.FormulaTask1.Caption" Value="Set end date 14 days later then start" />
+			<Item Name="BaseElements.FormulaTask2.Caption" Value="Set start date to now" />
+			<Item Name="BaseElements.FormulaTask4.Caption" Value="Set contact timezone data" />
+			<Item Name="BaseElements.ReadDataUserTask1.Caption" Value="Read user meetings" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.AggregationColumnName.Caption" Value="Name of aggregate function column" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.CanReadUncommitedData.Caption" Value="Read uncommitted data" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ConsiderTimeInFilter.Caption" Value="Consider time in the filter" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ConsiderTimeInFilter.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.DataSourceFilters.Caption" Value="Data source of filters" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.EntityColumnMetaPathes.Caption" Value="Columns to read" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.FunctionType.Caption" Value="Aggregate function type" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.IgnoreDisplayValues.Caption" Value="Do not read displayed values of lookup columns" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.NumberOfRecords.Caption" Value="Number of records to read" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.OrderInfo.Caption" Value="Columns order" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ReadSomeTopRecords.Caption" Value="Read first" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.Caption" Value="Collection of records" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.DueDate.Caption" Value="Due" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.StartDate.Caption" Value="Start" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCompositeObjectList.Title.Caption" Value="Subject" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultCount.Caption" Value="Number of records" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultDateTimeFunction.Caption" Value="Function result (Date/Time)" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultEntity.Caption" Value="First item of resulting collection" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultEntityCollection.Caption" Value="Resulting collection" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultFloatFunction.Caption" Value="Function result (Decimal)" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultIntegerFunction.Caption" Value="Function result (Integer)" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultRowsCount.Caption" Value="Number of records read" />
+			<Item Name="BaseElements.ReadDataUserTask1.Parameters.ResultType.Caption" Value="Type of result" />
+			<Item Name="BaseElements.ReadDataUserTask2.Caption" Value="Get contact city and time zone" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.AggregationColumnName.Caption" Value="Name of aggregate function column" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.CanReadUncommitedData.Caption" Value="Read uncommitted data" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ConsiderTimeInFilter.Caption" Value="Consider time in the filter" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ConsiderTimeInFilter.DisplayValue" Value="true" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.DataSourceFilters.Caption" Value="Data source of filters" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.EntityColumnMetaPathes.Caption" Value="Columns to read" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.FunctionType.Caption" Value="Aggregate function type" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.IgnoreDisplayValues.Caption" Value="Do not read displayed values of lookup columns" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.NumberOfRecords.Caption" Value="Number of records to read" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.OrderInfo.Caption" Value="Columns order" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ReadSomeTopRecords.Caption" Value="Read first" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultCompositeObjectList.Caption" Value="Collection of records" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultCount.Caption" Value="Number of records" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultDateTimeFunction.Caption" Value="Function result (Date/Time)" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultEntity.Caption" Value="First item of resulting collection" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultEntityCollection.Caption" Value="Resulting collection" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultFloatFunction.Caption" Value="Function result (Decimal)" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultIntegerFunction.Caption" Value="Function result (Integer)" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultRowsCount.Caption" Value="Number of records read" />
+			<Item Name="BaseElements.ReadDataUserTask2.Parameters.ResultType.Caption" Value="Type of result" />
+			<Item Name="BaseElements.SetDaysOfWeek.Caption" Value="Set days of week" />
+			<Item Name="Caption" Value="Get user meetings" />
+			<Item Name="Description" Value="Process will search for meetings by contact. The output will result in a list of scheduled meetings that represent busy time. Use contact city parameter value to calculate meeting local time in Contact city." />
+			<Item Name="LaneSets.LaneSet1.Caption" Value="LaneSet 1" />
+			<Item Name="LaneSets.LaneSet1.Lanes.Lane1.Caption" Value="Lane 1" />
+			<Item Name="NotificationCaption.Caption" Value="Process instance caption" />
+			<Item Name="NotificationCaption.DisplayValue" Value="[#Process name#]" />
+			<Item Name="Parameters.Activities.Caption" Value="Activities" />
+			<Item Name="Parameters.Activities.DisplayValue" Value="[#Read user meetings.Collection of records#]" />
+			<Item Name="Parameters.Activities.MeetingEndTime.Caption" Value="Meeting end time" />
+			<Item Name="Parameters.Activities.MeetingEndTime.DisplayValue" Value="[#Read user meetings.Collection of records:Due#]" />
+			<Item Name="Parameters.Activities.MeetingEndTime.Sys_Description" Value="Meeting end time in the сurrent user local time (not UTC)" />
+			<Item Name="Parameters.Activities.MeetingStartTime.Caption" Value="Meeting start time" />
+			<Item Name="Parameters.Activities.MeetingStartTime.DisplayValue" Value="[#Read user meetings.Collection of records:Start#]" />
+			<Item Name="Parameters.Activities.MeetingStartTime.Sys_Description" Value="Meeting start time in the сurrent user local time (not UTC)" />
+			<Item Name="Parameters.Activities.Sys_Description" Value="List of scheduled meetings, other time confidered as free" />
+			<Item Name="Parameters.Activities.Title.Caption" Value="Meeting title" />
+			<Item Name="Parameters.Activities.Title.DisplayValue" Value="[#Read user meetings.Collection of records:Subject#]" />
+			<Item Name="Parameters.Activities.Title.Sys_Description" Value="Meeting title" />
+			<Item Name="Parameters.ContactId.Caption" Value="Contact" />
+			<Item Name="Parameters.ContactId.Sys_Description" Value="Contact Id whose upcoming meeetings to read" />
+			<Item Name="Parameters.ContactTimezoneDetails.Caption" Value="Contact timezone details" />
+			<Item Name="Parameters.CurrentUserContact.Caption" Value="Current user" />
+			<Item Name="Parameters.CurrentUserContact.DisplayValue" Value="[#System variable.Current user contact#]" />
+			<Item Name="Parameters.DaysOfWeek.Caption" Value="Days of week" />
+			<Item Name="Parameters.SearchEndDate.Caption" Value="End date" />
+			<Item Name="Parameters.SearchEndDate.Sys_Description" Value="End date of the calendar tasks search range" />
+			<Item Name="Parameters.SearchStartDate.Caption" Value="Start date" />
+			<Item Name="Parameters.SearchStartDate.Sys_Description" Value="Start date time of the calendar tasks search range" />
+		</Items>
+	</Group>
+</Resources>

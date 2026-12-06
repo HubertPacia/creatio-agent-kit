@@ -878,7 +878,8 @@ def merge_plan(path: str, schemas: str = "", env: str = "", limit: int = DEFAULT
 
 
 @mcp.tool()
-def merge_layers(path: str, schema: str, target: str = "", env: str = "", direction: str = "up") -> str:
+def merge_layers(path: str, schema: str, target: str = "", env: str = "", direction: str = "up", decisions: str = "",
+                 across_branches: bool = False, order: str = "strict", only: str = "") -> str:
     """Merge layers: preview - collapse replacing object or page layers into one.
     The replacing layers of one OBJECT or PAGE (Freedom or Classic) collapsed into one layer of the target package -
     printed, NEVER written: the merge plan lines, then `write <file>` / `delete <folder>` for each file, or `stopped: ...
@@ -888,12 +889,17 @@ def merge_layers(path: str, schema: str, target: str = "", env: str = "", direct
     `direction` "up" (default): into the top package, nothing changes its dependencies; push the top, then the packages that
     lost a layer (`allow_removed`), then the top again with its schema's descriptor date advanced (its generated source
     still overrides the lower layers' columns until then). "down": into the lowest package. `target`: the package to merge into (default the single top, or the lowest with "down"). `env` (a clio environment) gives the
-    site's layer order and runs the references check. To apply, the author runs `describe.py merge <workspace> <Schema>
+    site's layer order and runs the references check. `across_branches` allows an explicit downward target on another
+    branch and previews the added DependsOn entries. Offline, `order="hierarchy"` uses dependency depth then package name.
+    `only` is a comma-separated list of packages whose layers to fold. The plan lists the layers left in place.
+    `decisions` is the path to the JSON decision file. To apply, the author runs `describe.py merge <workspace> <Schema>
     -e <env> --apply` and pushes the packages; prove it with schema_snapshot before and after."""
     _tools_path()
     from creatio_schemas.describe.merge import merge_schema
     try:
-        text, code = merge_schema(path, schema, target or None, _site(env) if env else None, apply=False, direction=direction)
+        text, code = merge_schema(path, schema, target or None, _site(env) if env else None, apply=False, direction=direction, decisions=decisions or None,
+                                  across_branches=across_branches, order=order,
+                                  only={p.strip() for p in only.split(",") if p.strip()} if only else None)
     except (OSError, KeyError, ValueError, RuntimeError) as e:
         return f"error: {e.args[0] if e.args else e}"
     return text + f"\nexit code {code}"
@@ -1904,17 +1910,15 @@ def page_audit(path: str, page: str, all: bool = False) -> str:
     80), grids with no master filter, attributes through 3+ joins, comboboxes (over 25), page and
     object business rules (over 20, any disabled, duplicated), object columns (over 100), handler
     timers. Last line `<Page>: <n> finding(s)`. `all=true` prints every count. Read-only.
+    A workspace root audits the folded page across packages when the layers can be folded.
     """
     _tools_path()
     from creatio_schemas.cli import resolve_package
-    from creatio_schemas.page import PageSchema
-    from creatio_schemas.page.audit import audit
+    from creatio_schemas.describe.page_audit import audit_page
     try:
-        pg = PageSchema(resolve_package(path), page)
-        lines = audit(pg, all)
+        return audit_page(resolve_package(path), page, all)
     except (FileNotFoundError, KeyError, ValueError) as e:
         return f"error: {e.args[0] if e.args else e}"
-    return "\n".join(lines +[f"{page}: {len(lines)} " + ("count(s)" if all else "finding(s)")])
 
 
 @mcp.tool()

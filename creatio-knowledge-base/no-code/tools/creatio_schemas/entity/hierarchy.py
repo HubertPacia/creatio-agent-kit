@@ -71,6 +71,54 @@ def save_base(package: Path, base: dict) -> Path:
     return path
 
 
+def base_from_workspace(
+    workspace: Path | str, obj: str, package: str | None = None, *, package_path: Path | None = None
+) -> dict:
+    """Build the base dict from the object's workspace layers bottom-up (same keys as `fetch_base`, env='workspace')."""
+    from ..describe.merge import _workspace, layers_in_order
+    from ..workspace import Package
+    from .schema import EntitySchema
+
+    layers = layers_in_order(workspace, obj, manager="EntitySchemaManager")
+    if package is not None:
+        _, reach = _workspace(workspace)
+        reachable = reach.get(package, set())
+        if package_path is not None:
+            reachable = set()
+            for dep in Package(package_path).descriptor.get("DependsOn") or []:
+                name = dep["Name"]
+                reachable.add(name)
+                reachable.update(reach.get(name, ()))
+        layers = [layer for layer in layers if layer.package in reachable and layer.package != package]
+    if not layers:
+        raise KeyError(f"no object {obj} in workspace {workspace}")
+    first = layers[0]
+    first_ent = EntitySchema(first.folder.parent.parent, obj)
+    schema = first_ent.effective
+    if schema is None:
+        raise ValueError(f"{obj}: the bottom layer ({first.package}) has no known base in the workspace")
+    for layer in layers[1:]:
+        text = read_text(layer.folder / "metadata.json")[0].lstrip("\ufeff")
+        if text.lstrip().startswith("{"):
+            schema = json.loads(text)["MetaData"]["Schema"]
+        else:
+            schema = SchemaDiff(text).apply(schema)
+    own_layer = next((layer for layer in layers if not layer.replacing), first)
+    own_ent = first_ent if own_layer is first else EntitySchema(own_layer.folder.parent.parent, obj)
+    uid = own_ent.uid if not own_layer.replacing else (own_ent.parent_uid or own_ent.uid)
+    caption = own_ent.resources.get("Caption") or own_ent.descriptor.data.get("Caption") or obj
+    return {
+        "object": obj,
+        "package": package or "",
+        "env": "workspace",
+        "fetched": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "uid": uid,
+        "caption": caption,
+        "chain": [layer.package for layer in layers],
+        "schema": schema,
+    }
+
+
 def load_base(package: Path, obj: str) -> dict | None:
     path = cache_path(package, obj)
     return json.loads(read_text(path)[0]) if path.is_file() else None

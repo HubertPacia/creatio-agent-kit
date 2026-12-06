@@ -122,8 +122,12 @@ _PARENTS: dict[str, dict] = {}
 
 
 def stock_parent(uid: str) -> dict | None:
-    """The effective schema of BaseEntity / BaseLookup (exported from a 8.2.3 site), or None."""
+    """The effective schema of a parent shipped as a platform asset, or None."""
     uid = (uid or "").lower()
+    if uid == STOCK_ENTITIES["File"].lower():
+        if uid not in _PARENTS:
+            _PARENTS[uid] = json.loads(read_text(ASSETS / "File.metadata.json")[0])["MetaData"]["Schema"]
+        return _PARENTS[uid]
     if uid not in PARENT_NAMES:
         return None
     if uid not in _PARENTS:

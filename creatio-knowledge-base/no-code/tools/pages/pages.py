@@ -5,15 +5,20 @@
                               [--cultures en-US,ru-RU] [--dry-run]
     python pages.py inspect   <package> <Page>
     python pages.py layout    <package> <Page> --container <Name> [--env <env>]
+    python pages.py served <package> <Page> -e <env> [--out file | --task folder] [--find TEXT ...] [--layers]
     python pages.py add-field <package> <Page> <Column> [--parent SideAreaProfileContainer] [--row N] [--col N] [--span N]
     python pages.py replace   <package> <Page> [--env <env>] [--parent-uid <UId>] [--caption ..] [--cultures en-US,uk-UA]
     python pages.py add-grid  <package> <Page> <Name> --entity UsrOrder --columns UsrName,UsrAmount [--parent GeneralInfoTabContainer] [--rows 6] [--editable]
                               [--master UsrOrder] [--add-button] [--page UsrOrderItem_FormPage] [--literal-captions]
                               [--panel "Items" [--no-add-button]] [--before <Element>] [--env <env>]
+    python pages.py add-detail <package> <Page> <Name> --entity UsrOrderItem --master UsrOrder --columns UsrName,UsrQuantity
+                               [--tab <Tab>] [--before <Element>] [--editable] [--add-button] [--caption en-US="Order items" ..] [--env <env>]
+    python pages.py extend-grid <package> <Page> <Grid> --columns UsrPrice [--from-layer <Package>] [-e <env>]
     python pages.py grid-caption <package> <Page> <Grid> <Column> en-US="Amount" [uk-UA=".."]
     python pages.py set-value <package> <Page> <Element> <Property|a.b.c> <Value> [--text "Caption"] [--culture en-US]
     python pages.py remove    <package> <Page> <Element>
     python pages.py validate  <package> <Page>
+    python pages.py run-handler <package> <Page> <request> --case <file.json> [--position N] [--json]
     python pages.py audit     <package> <Page> [--all]
     python pages.py from-schema <package> <Page> [--name UsrOrderForm] [--out Configuration/pages/UsrOrderForm.json] [--compare <page file>]
                                 [--culture en-US] [--env <env>] [--workspace <ws>] [--project <project.json>]
@@ -50,7 +55,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scaffold"))
 
 from creatio_schemas.cli import CommandLine, parse_assignments  # noqa: E402
 from creatio_schemas import jscheck  # noqa: E402
+from creatio_schemas.jsrun.runner import run_cases  # noqa: E402
 from creatio_schemas.environment import open_environment  # noqa: E402
+from creatio_schemas.verify import served_command  # noqa: E402
 from creatio_schemas.files import write_text  # noqa: E402
 from creatio_schemas.page import PageSchema, compare_page_files  # noqa: E402
 from creatio_schemas.classicui import ClassicSchema  # noqa: E402
@@ -144,10 +151,37 @@ def add_field(page, a):
 def add_grid(page, a):
     if not a.master:
         print(f"warning: no --master: the grid lists every row of {a.entity}")
+    env = env_of(a)
     op = page.add_grid(a.name, a.entity, a.columns.split(","), parent=a.parent, rows=a.rows, editable=a.editable, master=a.master,
                        add_button=a.add_button or bool(a.panel and not a.no_add_button), entity_page=a.entity_page,
-                       literal_captions=a.literal_captions, panel=a.panel, before=a.before, env=env_of(a) if a.before else None)
+                       literal_captions=a.literal_captions, panel=a.panel, before=a.before, env=env)
     print(f"add {a.name}: grid of {a.entity} in {op['parentName']}[{op['index']}]" + (f" of panel {a.panel!r}" if a.panel else ""))
+
+
+def add_detail(page, a):
+    cols = [c.strip() for c in a.columns.split(",") if c.strip()]
+    if not cols:
+        raise ValueError("--columns must name at least one column")
+    captions = None
+    if a.caption:
+        if all("=" in v for v in a.caption):
+            captions = parse_assignments(a.caption)
+        elif len(a.caption) == 1:
+            captions = a.caption[0]
+        else:
+            raise ValueError('give culture=text pairs, e.g. en-US="Order items"')
+    env = env_of(a)
+    op = page.add_detail(a.name, a.entity, cols, master=a.master, tab=a.tab, before=a.before, editable=a.editable,
+                         add_button=a.add_button, captions=captions, rows=a.rows, entity_page=a.entity_page, env=env)
+    print(f"add {a.name}: detail of {a.entity} in {op['parentName']}[{op['index']}] (master {a.master} -> {page.main_data_source(env)}.Id)")
+
+
+def extend_grid(page, a):
+    cols = [c.strip() for c in a.columns.split(",") if c.strip()]
+    if not cols:
+        raise ValueError("--columns must name at least one column")
+    op = page.extend_grid(a.grid, cols, from_layer=a.from_layer, env=env_of(a))
+    print(f"extend {a.grid}: +{len(cols)} column(s) ({', '.join(cols)}), {len(op['values']['columns'])} total")
 
 
 def set_value(page, a):
@@ -248,7 +282,14 @@ def build() -> CommandLine:
     p.add_argument("--container", required=True)
     p.add_argument("--env", help="clio environment: the site's copies too, each body read from the site")
     c.command("inspect", inspect, "elements, attributes, data sources and problems")
+    served_command(c, "page", open_environment)
     c.command("validate", validate, "problems; exit code 1 on errors or a JavaScript syntax error")
+    p = c.command("run-handler", lambda s, a: run_cases(s.body_path, "handler", a.request, a.case, a.json, a.position),
+                  "run a Freedom UI handler from the working copy in Node")
+    p.add_argument("request")
+    p.add_argument("--case", required=True, type=Path)
+    p.add_argument("--position", type=int, default=1, help="one-based position among handlers of this request")
+    p.add_argument("--json", action="store_true", help="print raw results as a JSON array")
     p = c.command("add-field", add_field, "a field bound to a column of the page's object", writes=True)
     p.add_argument("column")
     p.add_argument("--parent", default="SideAreaProfileContainer")
@@ -269,7 +310,25 @@ def build() -> CommandLine:
     p.add_argument("--panel", metavar="TITLE", help="the designer's detail: an expansion panel with this title, tools (add, refresh), the grid inside")
     p.add_argument("--no-add-button", action="store_true", help="with --panel: tools without the add button")
     p.add_argument("--before", metavar="ELEMENT", help="at this element's index in its parent (this page's, else the replaced page's)")
-    p.add_argument("--env", help="clio environment: read the replaced page from the site for --before")
+    p.add_argument("--env", help="clio environment: read the replaced page from the site for --before or main data source")
+    p = c.command("add-detail", add_detail, "the Freedom designer's detail: ExpansionPanel, toolbar, DataGrid and main-DS dependency", writes=True)
+    p.add_argument("name")
+    p.add_argument("--entity", required=True)
+    p.add_argument("--master", required=True, metavar="COLUMN", help="the entity's lookup column to this page's main record")
+    p.add_argument("--columns", required=True, help="comma-separated column names of the entity")
+    p.add_argument("--tab", metavar="TAB", help="target tab or container; default the page's first tab container in the folded page")
+    p.add_argument("--before", metavar="ELEMENT", help="place the panel before this element in its parent")
+    p.add_argument("--editable", action="store_true", help="enable inline editing and inline row creation (editable.itemsCreation)")
+    p.add_argument("--add-button", action="store_true", help="include the Add button in the panel toolbar (default: Refresh only)")
+    p.add_argument("--page", dest="entity_page", help="page name for the Add button's CreateRecordRequest")
+    p.add_argument("--rows", type=int, default=6, help="rowSpan of the DataGrid inside the list container")
+    p.add_argument("--caption", nargs="+", metavar='en-US=".."', help="panel title resource in one or more cultures")
+    p.add_argument("-e", "--env", help="clio environment: read site layers when folding for the default tab, --before or main data source")
+    p = c.command("extend-grid", extend_grid, "add columns to a grid defined by a lower layer (merge columns, attributes and DS paths)", writes=True)
+    p.add_argument("grid")
+    p.add_argument("--columns", required=True, help="comma-separated column names to append to the grid")
+    p.add_argument("--from-layer", metavar="PACKAGE", help="lower package defining the grid (workspace or site with -e)")
+    p.add_argument("-e", "--env", help="clio environment: read the lower layer from the site")
     p = c.command("grid-caption", grid_caption, "a grid column's caption as a page string, in each culture given", writes=True)
     p.add_argument("grid")
     p.add_argument("column", help="the column's code, path or the part after <DS>_")
@@ -297,7 +356,7 @@ def build() -> CommandLine:
 
 def main(argv=None) -> int:
     return build().run(sys.argv[1:] if argv is None else argv,
-                       lambda a: None if a.command in ("new", "replace", "layout", "from-schema") else PageSchema(Path(a.package), a.page))
+                       lambda a: None if a.command in ("new", "replace", "layout", "from-schema", "served") else PageSchema(Path(a.package), a.page))
 
 
 if __name__ == "__main__":

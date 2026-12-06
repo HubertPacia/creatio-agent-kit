@@ -1,0 +1,14 @@
+{
+  "project": "levels fixture",
+  "environment": {
+    "platformVersion": "8.2.3"
+  },
+  "package": {
+    "name": "UsrNoCode",
+    "prefix": "Usr",
+    "workspace": "."
+  },
+  "paths": {
+    "architecture": "architecture.json"
+  }
+}

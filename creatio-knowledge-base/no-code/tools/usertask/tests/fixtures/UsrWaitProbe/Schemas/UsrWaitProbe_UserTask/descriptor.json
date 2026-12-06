@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "b55a223f-0d95-47d6-9251-3042ee49cc7e",
+    "Name": "UsrWaitProbe_UserTask",
+    "ModifiedOnUtc": "\/Date(1796487711000)\/",
+    "ManagerName": "ProcessUserTaskSchemaManager",
+    "Caption": "Wait probe",
+    "DependsOn": []
+  }
+}

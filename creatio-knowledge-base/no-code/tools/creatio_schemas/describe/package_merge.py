@@ -24,16 +24,17 @@ import os
 import re
 import shutil
 from pathlib import Path
+from xml.etree import ElementTree
 
 from ..data import DataBinding
 from ..data.merge import binding_identity, merge_bindings
-from ..files import decode_text, read_text, write_text
+from ..files import decode_text, newline_of, read_text, write_text
 from ..text import mask
 from .lint import sql_backward_compatible
 from .package_csharp import scan_csharp
 from .merge import CLIENT, _context, _descriptor, merge_schema
 
-ORDER = {"object": 0, "page": 1, "classic": 1, "rules": 2}  # the story's order of layer merges: objects, pages, then rules
+ORDER = {"object": 0, "page": 1, "classic": 1, "related-page": 1, "rules": 2}  # the story's order of layer merges: objects, pages, then rules
 STOP_RE = re.compile(r"^stopped: (.*) - nothing written$", re.M)
 ORDER_NOTE_RE = re.compile(r"^\s*(note    order   .+)$", re.M)
 ORDER_STOP_RE = re.compile(r"^\s*(stop    order   ([^:]+): (\S+) touches .+)$", re.M)
@@ -79,6 +80,20 @@ def _decisions(path: Path | str | None) -> dict[str, str]:
     return choices
 
 
+LAYER_CHOICES = ("upper", "lower", "skip")
+
+
+def decision_errors(choices: dict[str, str], offered: dict[str, tuple[str, ...]]) -> list[str]:
+    errors = []
+    for stop_id, choice in choices.items():
+        if stop_id not in offered:
+            errors.append(f"stop    decisions: unknown id {stop_id}  [decisions:{stop_id}:unknown-id]")
+        elif choice not in offered[stop_id]:
+            errors.append(f"stop    decisions: choice {choice} not offered for {stop_id}"
+                          f"  [decisions:{stop_id}:choice-not-offered]")
+    return errors
+
+
 def _text(path: Path) -> str | None:
     raw = path.read_bytes()
     try:
@@ -101,6 +116,61 @@ def _unknown_client_body(package: Path, name: str) -> str | None:
     return " ".join(body.split())[:40]
 
 
+def _project_items(path: Path) -> set[tuple[str, str]]:
+    """Read source and reference includes from a package project."""
+    items = set()
+    for item in ElementTree.parse(path).iter():
+        kind = item.tag.rsplit("}", 1)[-1]
+        include = item.get("Include")
+        if kind in ("Compile", "Reference", "PackageReference") and include:
+            items.add((kind, include))
+    return items
+
+
+def _merge_entity_props(child_bytes: bytes, parent_bytes: bytes, child: str, parent: str) -> tuple[int, bytes]:
+    """Union generated entity items when the rest of both props files agrees."""
+    roots, groups, items = [], [], []
+    for raw in (parent_bytes, child_bytes):
+        root = ElementTree.fromstring(raw, parser=ElementTree.XMLParser(
+            target=ElementTree.TreeBuilder(insert_comments=True, insert_pis=True)))
+        namespace = root.tag.rpartition("}")[0] + "}" if "}" in root.tag else ""
+        group, = [item for item in root.findall(namespace + "ItemGroup") if item.get("Label") == "Entity Files"]
+        if any(item.tag != namespace + "Compile" or not item.get("Include") or len(item)
+               or (item.text or "").strip() for item in group):
+            raise ValueError("expected generated entity items")
+        roots.append(root)
+        groups.append(group)
+        items.append(list(group))
+        del group[:]
+        for element in root.iter():
+            for attr in ("text", "tail"):
+                if not (getattr(element, attr) or "").strip():
+                    setattr(element, attr, None)
+    if ElementTree.canonicalize(ElementTree.tostring(roots[0]), with_comments=True) != ElementTree.canonicalize(
+        ElementTree.tostring(roots[1]), with_comments=True
+    ):
+        raise ValueError("props differ outside the entity items")
+
+    merged = {item.get("Include"): item for item in items[0]}
+    added = 0
+    for item in items[1]:
+        item.attrib.update({key: value.replace(f"/{child}/", f"/{parent}/") for key, value in item.attrib.items()})
+        include = item.get("Include")
+        if include not in merged:
+            merged[include] = item
+            added += 1
+    if not added:
+        return 0, parent_bytes
+    groups[0].extend(merged[include] for include in sorted(merged))
+    ElementTree.indent(roots[0])
+    original = parent_bytes.decode("utf-8-sig")
+    declaration = re.match(r"<\?xml[^?]*\?>\s*", original)
+    content = (declaration[0] if declaration else "") + ElementTree.tostring(roots[0], encoding="unicode").replace(
+        "\n", newline_of(original))
+    content += re.search(r"\s*$", original)[0]
+    return added, content.encode("utf-8-sig" if parent_bytes.startswith(b"\xef\xbb\xbf") else "utf-8")
+
+
 def _entry(desc: dict, replaced: dict | None = None) -> dict:
     """A DependsOn entry naming a package, from its own descriptor; `replaced` is the entry it takes the place of (8.3.x keeps its InstallBehavior)."""
     e = {"UId": desc.get("UId", ""), "PackageVersion": desc.get("PackageVersion", ""), "Name": desc.get("Name", "")}
@@ -112,9 +182,10 @@ def _entry(desc: dict, replaced: dict | None = None) -> dict:
 
 
 def merge_package(workspace: Path | str, child: str, parent: str, env=None, apply: bool = False,
-                  decisions: Path | str | None = None, *, proof: bool = False) -> tuple[str, int]:
+                  decisions: Path | str | None = None, *, proof: bool = False,
+                  layer_cache: dict[str, dict[str, list[dict]]] | None = None) -> tuple[str, int]:
     from ..schema import Descriptor
-    from .layers import schema_layers
+    from ..records import quote
 
     ctx = _context(workspace)
     if child not in ctx.folders or parent not in ctx.folders:
@@ -123,6 +194,29 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
     cpkg, ppkg = ctx.folders[child], ctx.folders[parent]
     cdesc, pdesc = _descriptor(cpkg / "descriptor.json"), _descriptor(ppkg / "descriptor.json")
     mine, theirs = _schemas(cpkg), _schemas(ppkg)
+    site_layers = {}
+    custom_layers = set()
+    if env is not None and mine:
+        cache = {} if layer_cache is None else layer_cache
+        if child not in cache:
+            names = ", ".join(f"({quote(name)})" for name in sorted(mine))
+            rows = env.sql(
+                'select names."name", p."Name" as "package", s."ExtendParent"::text "extendParent", '
+                's."ManagerName"::text "manager", p."HierarchyLevel"::text "hl" '
+                f'from (values {names}) names("name") '
+                'left join "SysSchema" s on s."Name" = names."name" '
+                'left join "SysPackage" p on p."Id" = s."SysPackageId"'
+            )
+            if {row["name"] for row in rows} != mine.keys():
+                raise RuntimeError("the package layers query did not return all requested schema names")
+            by_name = {name: [] for name in mine}
+            for row in rows:
+                if row["package"] is not None:
+                    by_name[row["name"]].append(row)
+            cache[child] = by_name
+        site_layers = cache[child]
+        custom_layers = {name for name, rows in site_layers.items()
+                         if any(row["package"].lower() == "custom" for row in rows)}
     choices = _decisions(decisions)
     lines, notes, layers, moves = [], [], [], []
     stops, offered, kept, bodies, merged_data = {}, {}, set(), {}, []
@@ -158,7 +252,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
         other = theirs.get(name)
         same_manager = other is not None and other.get("ManagerName", "") == manager
         if d.get("ExtendParent") and same_manager and (
-            other.get("ExtendParent") or kind in ("object", "page", "classic")
+            other.get("ExtendParent") or kind in ("object", "page", "classic", "related-page", "rules")
         ):
             if manager == CLIENT:
                 shape = _unknown_client_body(cpkg, name)
@@ -200,9 +294,8 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                 notes.append(_row("note", kind, name, f"replaced by {', '.join(third)}: its ParentUId keeps pointing at the moved schema "
                                                       "(the UId does not change)"))
         if env is not None:
-            custom = schema_layers(env, name)["custom"]
-            if custom:
-                stop(kind, name, "custom-layer", f"a Custom layer on the site ({', '.join(custom)}) for a moved schema")
+            if name in custom_layers:
+                stop(kind, name, "custom-layer", "a Custom layer on the site (Custom) for a moved schema")
             if kind == "process":
                 runs = env.sql(f'select count(*)::text "n" from "SysProcessLog" where "SysSchemaId" in '
                                f'(select "Id" from "SysSchema" where "UId" = \'{uid}\')')
@@ -268,7 +361,11 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
     clashes = [p for p in cs if (ppkg / "Files" / "cs" / p.relative_to(cs_dir)).exists()]
     for p in clashes:
         stop("source", p.relative_to(cpkg).as_posix(), "path-clash", "the parent has it too", manual=True)
+    child_project = cpkg / "Files" / f"{child}.csproj"
+    parent_project = ppkg / "Files" / f"{parent}.csproj"
     for proj in (cpkg / "Files").glob("*.csproj") if cs else []:
+        if proj == child_project and parent_project.is_file():
+            continue
         if re.search(r'<Compile\s+Include="[^"*]*cs[\\/][^"*]+\.cs"', read_text(proj)[0]):
             stop("source", proj.name, "explicit-compile-items", "lists Files/cs files one by one: move them by hand")
 
@@ -294,30 +391,66 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
     for ns in sorted(child_code.usings & (namespaces - shared)):
         notes.append(_row("note", "csharp", ns, "using is provided only by the child's dependencies"))
 
-    files = []
+    files, merged_props, dropped_projects = [], {}, []
+    has_sources = any(p.suffix.lower() == ".cs" for p in cs)
+    build_output = {cpkg / "Files" / name: 0 for name in ("obj", "bin")}
     for path in sorted((cpkg / "Files").rglob("*")):
         rel = path.relative_to(cpkg)
         if not path.is_file() or rel.parts[1] == "cs":
             continue
+        output = cpkg / "Files" / rel.parts[1]
+        if output in build_output and len(rel.parts) > 2:
+            build_output[output] += 1
+            continue
         dest = ppkg / rel
-        project = cdesc.get("Type") == 1 and rel.as_posix() == f"Files/{child}.csproj"
-        if project:
-            dest = dest.with_name(f"{parent}.csproj")
+        if path == child_project and parent_project.is_file():
+            try:
+                extra_items = _project_items(path) - _project_items(parent_project) if has_sources else set()
+            except (OSError, ElementTree.ParseError):
+                stop("files", rel.as_posix(), "path-clash", "cannot compare the project items", manual=True)
+            else:
+                if extra_items:
+                    items = ", ".join(f"{kind} {include}" for kind, include in sorted(extra_items))
+                    stop("files", rel.as_posix(), "path-clash", f"the parent project lacks {items}", manual=True)
+                else:
+                    lines.append(f"dropped {rel.as_posix()} (the parent builds {parent_project.relative_to(ppkg).as_posix()})")
+                    dropped_projects.append(path)
+            continue
+        if path == child_project and cdesc.get("Type") == 1:
+            dest = parent_project
             if not dest.exists():
                 continue
         child_bytes = path.read_bytes() if dest.is_file() else b""
-        if dest.is_file() and dest.read_bytes() in (child_bytes, child_bytes.replace(child.encode(), parent.encode())):
+        parent_bytes = dest.read_bytes() if dest.is_file() else None
+        if rel.as_posix() == "Files/Directory.Build.props" and parent_bytes is not None:
+            try:
+                added, content = _merge_entity_props(child_bytes, parent_bytes, child, parent)
+            except (ValueError, ElementTree.ParseError):
+                pass  # use the existing comparison and stop for other props files
+            else:
+                if added:
+                    merged_props[path] = content
+                    lines.append(f"merge   files   {rel.as_posix()} (+{added} entity items)")
+                else:
+                    merged_props[path] = None
+                    lines.append(f"same    files   {rel.as_posix()} (entity items: the parent has them all)")
+                continue
+        if parent_bytes is not None and parent_bytes in (child_bytes, child_bytes.replace(child.encode(), parent.encode())):
             lines.append(_row("same", "files", rel.as_posix(), f"in {parent}"))
         elif dest.exists() or any(p.is_file() for p in dest.parents if ppkg in p.parents):
             stop("files", rel.as_posix(), "path-clash", "the parent has it too", manual=True)
         elif _text(path) is not None:
             files.append(path)
             lines.append(_row("move", "files", rel.as_posix(), f"-> {parent}"))
+    for output, count in build_output.items():
+        if count:
+            lines.append(f"skipped build output: {output.relative_to(cpkg).as_posix()} ({count} files)")
 
     reference = re.compile(rf"Files/{re.escape(child)}/|/Files/{re.escape(child)}(?![\w.-])")
     root = Path(workspace)
     for directory, folders, filenames in os.walk(root):
-        folders[:] = sorted(folder for folder in folders if folder != ".git")
+        folders[:] = sorted(folder for folder in folders
+                            if folder != ".git" and Path(directory) / folder not in build_output)
         for filename in sorted(filenames):
             path = Path(directory) / filename
             if path.is_symlink() or filename == ".git":
@@ -329,13 +462,15 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
 
     # the layer merges, as a dry run first: a stop of any of them stops the whole package
     def decide_layer(stop_id: str, options: tuple[str, ...]) -> str | None:
-        choice = decide(stop_id, (*options, "skip"))
+        choice = decide(stop_id, LAYER_CHOICES)
         return choice if choice in options else None
 
     active_layers = []
     for _, kind, name in sorted(layers):
-        text, code = merge_schema(workspace, name, parent, env, False, {child, parent}, direction="down", decide=decide_layer)
-        collisions = [key for key in offered if key.startswith((f"element:{name}:", f"method:{name}:"))]
+        text, code = merge_schema(workspace, name, parent, env, False, {child, parent}, direction="down", decide=decide_layer,
+                                  site_layers=site_layers.get(name))
+        collisions = [key for key in offered if key.startswith((f"element:{name}:", f"method:{name}:", f"column:{name}:", f"cell:{name}:",
+                                                                f"rule:{name}:"))]
         if any(choices.get(key) == "skip" for key in collisions):
             skip(name, cpkg / "Schemas" / name)
             continue
@@ -367,7 +502,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
                     if decide(oid, ("skip",)) != "skip":
                         stops[oid] = f"{line}  [{oid}]"
                 reason = "; ".join(other_reasons) if other_reasons else (why.group(1) if why else text.splitlines()[-1])
-                pending = [key for key in collisions if choices.get(key) not in offered[key]]
+                pending = [key for key in collisions if choices.get(key) not in offered[key] and (key in choices or not key.startswith("cell:"))]
                 if pending:
                     reason += " (" + ", ".join(f"[{key}]" for key in pending) + ")"
                 stop(kind, name, "layer-merge", reason, options=("skip",))
@@ -404,13 +539,7 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
             parts = line.split()
             if len(parts) >= 3 and parts[0] in ("layer", "move") and parts[1] in ("object", "page", "classic"):
                 offered[f"compare:{parts[2]}:differs"] = ("accept",)
-    remaining = list(stops.values())
-    for stop_id, choice in choices.items():
-        if stop_id not in offered:
-            remaining.append(f"stop    decisions: unknown id {stop_id}  [decisions:{stop_id}:unknown-id]")
-        elif choice not in offered[stop_id]:
-            remaining.append(f"stop    decisions: choice {choice} not offered for {stop_id}"
-                             f"  [decisions:{stop_id}:choice-not-offered]")
+    remaining = list(stops.values()) + decision_errors(choices, offered)
     if remaining:
         return "\n".join(lines + remaining + [f"stopped: {len(remaining)} stops - nothing written"]), 1
     if not apply:
@@ -418,7 +547,8 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
 
     written = []
     for kind, name in active_layers:
-        text, code = merge_schema(workspace, name, parent, env, True, {child, parent}, direction="down", decide=decide_layer)
+        text, code = merge_schema(workspace, name, parent, env, True, {child, parent}, direction="down", decide=decide_layer,
+                                  site_layers=site_layers.get(name))
         if code:
             return "\n".join(lines + [f"stopped at the layer {name}: {text.splitlines()[-1]}"] + [f"written before: {w}" for w in written]), 1
         written.append(f"layer {name}")
@@ -450,6 +580,12 @@ def merge_package(workspace: Path | str, child: str, parent: str, env=None, appl
         dst = ppkg / p.relative_to(cpkg)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(p), str(dst))
+    for path, content in merged_props.items():
+        if content is not None:
+            (ppkg / path.relative_to(cpkg)).write_bytes(content)
+        path.unlink()
+    for path in dropped_projects:
+        path.unlink()
     for p in depends:
         path = ctx.folders[p] / "descriptor.json"
         desc = Descriptor(path)

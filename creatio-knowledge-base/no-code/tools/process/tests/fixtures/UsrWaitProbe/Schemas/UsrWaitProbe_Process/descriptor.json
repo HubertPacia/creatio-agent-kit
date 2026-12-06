@@ -1,0 +1,10 @@
+﻿{
+  "Descriptor": {
+    "UId": "d45f8dbf-09ab-4c23-a24f-fd4403f58835",
+    "Name": "UsrWaitProbe_Process",
+    "ModifiedOnUtc": "\/Date(1796487950000)\/",
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Wait probe process",
+    "DependsOn": []
+  }
+}

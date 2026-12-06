@@ -1,0 +1,7 @@
+# target: Target,Comment            (an object or a Freedom UI page of the workspace)
+# rule:   Caption,When,Actions,Comment
+UsrContract,[PROJ-1] contract rules
+Amount required for big contracts,UsrAmount > 1000,required UsrOwner UsrStartDate
+Owner defaults to me,UsrOwner is null,set UsrOwner=sys:CurrentUserContact
+Closed contracts are read-only,UsrActive = false,readonly UsrAmount UsrStartDate | required UsrNumber
+Filter the city,,filter UsrCity by UsrCountry via Country,[PROJ-1] the city belongs to the country

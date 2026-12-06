@@ -344,7 +344,7 @@ def test_unit_runner():
         project.write_text(json.dumps({"environment": {"clioName": "dev", "url": "https://p.example", "login": "U", "password": "x"},
                                        "tests": {"runner": "UsrRunTests_Process", "categoryParameter": "Category"}}), encoding="utf-8")
         opener = FakeOpener({("POST", "/ServiceModel/ProcessEngineService.svc/RunProcess"): (200, json.dumps(
-                                 {"success": True, "processId": "p", "resultParameterValues": {"Result": xml}})),
+                                 {"success": True, "processId": "p", "resultParameterValues": {"Result": xml, "UsrResult": xml}})),
                              ("POST", "/rest/UsrTests/Run"): (200, json.dumps([{"Name": "S1", "Success": True}])),
                              ("POST", "/rest/UsrTests/Odd"): (200, json.dumps({"total": 1}))})
         evidence = tmp / "result.json"
@@ -352,6 +352,13 @@ def test_unit_runner():
         assert code == 1 and out.splitlines()[:3] == ["FAIL  T2  - expected 3", "ok    T1", "1 passed, 1 failed"], out  # failures first
         assert opener.requests[-1]["body"]["parameterValues"] == [{"name": "Category", "value": "UsrOrders"}]
         assert json.loads(evidence.read_text(encoding="utf-8")) == xml  # the whole answer
+        config = json.loads(project.read_text(encoding="utf-8"))
+        config["tests"]["resultParameter"] = "UsrConfiguredResult"
+        project.write_text(json.dumps(config), encoding="utf-8")
+        code, out = run_cli("unit", ["run", "-e", "dev", "--project", str(project), "--category", "UsrOrders",
+                                     "--result", "UsrResult"], settings=s, opener=opener)
+        assert code == 1 and "1 passed, 1 failed" in out, out
+        assert opener.requests[-1]["body"]["resultParameterNames"] == ["UsrResult"]
         code, out = run_cli("unit", ["run", "-e", "dev", "--runner", "rest/UsrTests/Run", "--class", "UsrOrderTest"], settings=s, opener=opener)
         assert code == 0 and "1 passed, 0 failed" in out and opener.requests[-1]["body"] == {"Class": "UsrOrderTest"}, out
         code, out = run_cli("unit", ["run", "-e", "dev", "--runner", "rest/UsrTests/Odd", "--category", "X"], settings=s, opener=opener)
@@ -789,13 +796,52 @@ def test_apply_dependencies_uses_sql_only_for_the_archive_refusal():
         site = load("site")
         for before, operation in (([], "insert into"), (["UsrParent", "UsrChild"], "delete from")):
             env = Mock(clio_name="dev")
-            env.sql.side_effect = [[{"Name": name} for name in before] or [{"Name": None}], [{"Name": "UsrParent"}]]
+            graph = [
+                {"Package": name, "Id": name, "Level": level, "Dependency": dependency, "DependencyId": dependency}
+                for name, level, dependency in [
+                    ("UsrParent", 2, None), ("UsrChild", 5, None),
+                    ("UsrPkg", 6 if before else 0, None),
+                    ("UsrOrder", 7 if before else 1, "UsrPkg"),
+                    ("UsrShipment", 8 if before else 2, "UsrOrder"),
+                ] + [("UsrPkg", 6, name) for name in before]
+            ]
+            env.sql.side_effect = [[{"Name": name} for name in before] or [{"Name": None}],
+                                   graph, [{"Name": "UsrParent"}]]
             refusal = "Unable to change package created by third-party publisher or installed from the file archive"
             run = Mock(side_effect=RuntimeError(refusal)) if before else Mock(return_value=refusal)
             ok, output = site.apply_dependencies(env, "UsrPkg", descriptor, run)
             assert ok and "sql fallback" in output, output
             env.sql_exec.assert_called_once()
-            assert env.sql_exec.call_args.args[0].startswith(operation + ' "SysPackageDependency"')
+            statement = env.sql_exec.call_args.args[0]
+            assert statement.startswith(f'with dependency_change as ({operation} "SysPackageDependency"')
+            assert 'set "HierarchyLevel" = levels.level' in statement
+            for name, old, new in (("UsrPkg", 6 if before else 0, 3), ("UsrOrder", 7 if before else 1, 4),
+                                   ("UsrShipment", 8 if before else 2, 5)):
+                assert f"('{name}', {new})" in statement and f"{name} {old} -> {new}" in output
+            assert "('UsrParent'," not in statement and "('UsrChild'," not in statement
+            if not before:
+                for problem, bad_graph in [
+                    ("missing packages", [row for row in graph if row["Package"] != "UsrParent"]),
+                    ("dependency cycle", graph + [dict(graph[0], Dependency="UsrShipment", DependencyId="UsrShipment")]),
+                    ("invalid existing level", [dict(graph[0], Level=None), *graph[1:]]),
+                    ("ambiguous package", graph + [dict(graph[0], Id="UsrOther")]),
+                    ("missing dependency", [dict(graph[0], DependencyId="UsrOther"), *graph[1:]]),
+                ]:
+                    env.sql_exec.reset_mock()
+                    env.sql.side_effect = [[{"Name": None}], bad_graph]
+                    try:
+                        site.apply_dependencies(env, "UsrPkg", descriptor, run)
+                    except ValueError as exc:
+                        assert problem in str(exc), exc
+                    else:
+                        raise AssertionError(f"fallback accepted {problem}")
+                    env.sql_exec.assert_not_called()
+                current_graph = [dict(row, Level={"UsrPkg": 3, "UsrOrder": 4, "UsrShipment": 5}.get(
+                    row["Package"], row["Level"])) for row in graph]
+                env.sql.side_effect = [[{"Name": None}], current_graph, [{"Name": "UsrParent"}]]
+                ok, output = site.apply_dependencies(env, "UsrPkg", descriptor, run)
+                assert ok and "HierarchyLevel changed" not in output
+                assert env.sql_exec.call_args.args[0].startswith('insert into "SysPackageDependency"')
         env.sql.side_effect = None
         env.sql.return_value = [{"Name": None}]
         env.sql_exec.reset_mock()

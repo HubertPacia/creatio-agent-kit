@@ -75,6 +75,9 @@ public static class Program
             services.AddCreatioAutoTests(root, paths);
 
             await using var provider = services.BuildServiceProvider();
+
+            // the site: --env, else the project.json's environment, else the env config (S62-T06 row 6); before any service reads it
+            var siteSource = EnvironmentSelection.Apply(provider.GetRequiredService<FrameworkConfiguration>().Environment, GetOption(args, "--env"), GetOption(args, "--project"));
             if (args.Contains("--trace"))
             {
                 provider.GetRequiredService<RunSettings>().Trace = true;
@@ -112,7 +115,7 @@ public static class Program
             return validateOnly
                 ? Validate(runner, filter)
                 : await RunAsync(provider, runner, filter,
-                    analyseFirst || analyseOnly, analyseOnly, GetOption(args, "--task-folder"), GetOption(args, "--task"), package, packageFolder).ConfigureAwait(false);
+                    analyseFirst || analyseOnly, analyseOnly, GetOption(args, "--task-folder"), GetOption(args, "--task"), package, packageFolder, siteSource).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -294,9 +297,10 @@ public static class Program
         string? taskFolder,
         string? taskId,
         string? package,
-        string? packageFolder)
+        string? packageFolder,
+        string? siteSource)
     {
-        // The env config is shared by every checkout's runs: the first line says which site this run hits.
+        // The env config is shared by every checkout's runs: the first line says which site this run hits, and from where when not the config.
         Console.WriteLine(runner.SiteLine);
         var unit = packageFolder is null ? default : await PackageRun.RunUnitAsync(packageFolder).ConfigureAwait(false);
         var result = await runner
@@ -424,7 +428,9 @@ public static class Program
         Console.WriteLine("  --filter <text>    run only cases whose file name contains <text>");
         Console.WriteLine("  --package <Pkg>    run the package's tests folders: dotnet test of tests/<Pkg>/unit, then tests/<Pkg>/integration and");
         Console.WriteLine("                     tests/<Pkg>/e2e only; one report with a line per tier (with --validate-only: those folders only)");
-        Console.WriteLine("  --project <file>   project.json whose package.workspace holds tests/<Pkg>; else the env config's folders name it");
+        Console.WriteLine("  --project <file>   project.json: its package.workspace holds tests/<Pkg> (else the env config's folders name it);");
+        Console.WriteLine("                     its environment (url, login, password, clioName) is the site of the run unless --env names one");
+        Console.WriteLine("  --env <clio name>  the site of the run from clio's environments (address, login, password); wins over --project");
         Console.WriteLine("  --validate-only    check the cases without opening a browser");
         Console.WriteLine("  --task-folder <dir> write evidence/<AC>-report-N.txt and .table.md per case into a task folder");
         Console.WriteLine("  --task <id>        the task id written at the top of each evidence file");

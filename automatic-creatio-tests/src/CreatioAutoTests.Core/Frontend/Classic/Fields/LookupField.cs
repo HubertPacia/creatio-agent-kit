@@ -26,6 +26,47 @@ public sealed class LookupField : ClassicFieldBase
     /// <summary>The list Classic opened for this element: the marker starts with the schema name of the element.</summary>
     private ILocator List => Page.Locator("div.listview[data-item-marker^=\"" + Name + " \"], div.listview[data-item-marker=\"" + Name + "\"]");
 
+    /// <summary>
+    /// The input, or the box of the link a lookup holding a value shows instead: Classic hides the input (<c>display:none</c>,
+    /// <c>base-edit-input-not-visible</c>) until the box beside the link is clicked (8.3.2, S62-T06 row 4).
+    /// </summary>
+    private ILocator Shown => Page.Locator(string.Join(", ", Controls.SelectMany(c => new[]
+    {
+        ClassicIds.Selector(ClassicIds.Element(Schema, Name, c)) + ":visible",
+        ClassicIds.Selector(ClassicIds.Component(Schema, Name, c) + "-link-wrap") + ":visible",
+    }))).First;
+
+    /// <summary>Present when the input or the link of the value is on screen.</summary>
+    public override async Task<bool> ExistsAsync(int timeoutMs, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await Shown.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible, Timeout = timeoutMs }).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is TimeoutException or PlaywrightException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Turns the link of a held value into the input: a click in its box just past the link text - never on the link, which opens the
+    /// record, nor at the box's right end, where the selection window's icon appears on hover.
+    /// </summary>
+    private async Task<ILocator> OpenInputAsync()
+    {
+        var input = ValueLocator;
+        var link = Page.Locator(string.Join(", ", Controls.Select(c => ClassicIds.Selector(ClassicIds.Component(Schema, Name, c) + "-link-el") + ":visible"))).First;
+        if (!await input.IsVisibleAsync().ConfigureAwait(false) && await link.BoundingBoxAsync().ConfigureAwait(false) is { } box)
+        {
+            await Page.Mouse.ClickAsync(box.X + box.Width + 12, box.Y + box.Height / 2).ConfigureAwait(false);
+        }
+
+        await input.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+        return input;
+    }
+
     /// <summary>Reads the committed display value from the model; the typed text is never the answer.</summary>
     public override async Task<string?> GetValueAsStringAsync(CancellationToken cancellationToken = default)
     {
@@ -53,9 +94,7 @@ public sealed class LookupField : ClassicFieldBase
         }
 
         var target = value.Trim();
-        var input = ValueLocator;
-
-        await input.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+        var input = await OpenInputAsync().ConfigureAwait(false);
         await input.FillAsync(target).ConfigureAwait(false);
 
         // Classic starts the search on keyup. Playwright types non-Latin text through insertText,
@@ -100,8 +139,7 @@ public sealed class LookupField : ClassicFieldBase
             throw NotFound();
         }
 
-        var input = ValueLocator;
-        await input.ClickAsync(new LocatorClickOptions { Timeout = TimeoutMs }).ConfigureAwait(false);
+        var input = await OpenInputAsync().ConfigureAwait(false);
         await input.FillAsync(string.Empty).ConfigureAwait(false);
         await input.PressAsync("Escape").ConfigureAwait(false);
         await input.PressAsync("Tab").ConfigureAwait(false);

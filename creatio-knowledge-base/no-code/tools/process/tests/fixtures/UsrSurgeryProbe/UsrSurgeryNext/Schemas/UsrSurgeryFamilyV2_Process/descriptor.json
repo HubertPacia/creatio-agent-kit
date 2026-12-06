@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-000000000017",
+    "Name": "UsrSurgeryFamilyV2_Process",
+    "ModifiedOnUtc": "\/Date(1722369023000)\/",
+    "Parent": {
+      "UId": "5d2a1c3e-0000-4000-8000-000000000011",
+      "Name": "UsrSurgeryFamily_Process"
+    },
+    "ManagerName": "ProcessSchemaManager",
+    "Caption": "Define contact and site actions based on incoming webhook",
+    "DependsOn": []
+  }
+}

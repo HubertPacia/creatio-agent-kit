@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "8a9305ca-c6a8-4737-a17b-ef820c022d8e",
+    "Name": "UsrMiniL_MiniPage",
+    "ModifiedOnUtc": "\/Date(1796530006000)\/",
+    "Parent": {
+      "UId": "ecdcc8ff-272c-4957-9381-7d74ce17e140",
+      "Name": "BaseMiniPageTemplate"
+    },
+    "ManagerName": "ClientUnitSchemaManager",
+    "Caption": "Mini L",
+    "DependsOn": []
+  }
+}

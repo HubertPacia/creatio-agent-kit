@@ -5,7 +5,7 @@ namespace CreatioAutoTests.Validation.Validators;
 /// <summary>
 /// Shape of 'upload': an element code and the path of a file under the test data directory, quoted.
 ///   upload AttachmentList "requisites-ok.xlsx"
-/// A path that leaves the directory, or a file that is not there, fails validation (the check needs the directory the run was
+/// A path that leaves the directory, a file that is not there or an empty file fails validation (the check needs the directory the run was
 /// given; without one only the shape is checked, as in unit tests).
 /// </summary>
 public sealed class UploadValidator : ICommandValidator
@@ -34,6 +34,12 @@ public sealed class UploadValidator : ICommandValidator
             if (!File.Exists(full))
             {
                 return ValidationResult.Fail("'upload " + target.Code + "': there is no file '" + path.Value + "' under " + directory + ".");
+            }
+
+            if (new FileInfo(full).Length == 0)
+            {
+                // the platform stores no empty file (S63-T01: a 0-byte attachment never reached the record's files)
+                return ValidationResult.Fail("'upload " + target.Code + "': '" + path.Value + "' is empty; the platform keeps no 0-byte file.");
             }
         }
 

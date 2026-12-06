@@ -1,0 +1,34 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="BaseElements.ConditionalSequenceFlow3.Caption" Value="EntityName = Contact" />
+			<Item Name="BaseElements.FormulaTask1.Caption" Value="Set ContactId into parameter" />
+			<Item Name="BaseElements.FormulaTask2.Caption" Value="Set ContactId into parameter" />
+			<Item Name="BaseElements.SubProcess1.Caption" Value="Define search options and create contact from webhook" />
+			<Item Name="BaseElements.SubProcess1.Parameters.ContactId.Caption" Value="ContactId" />
+			<Item Name="BaseElements.SubProcess1.Parameters.Email.Caption" Value="Email" />
+			<Item Name="BaseElements.SubProcess1.Parameters.EntityId.Caption" Value="EntityId" />
+			<Item Name="BaseElements.SubProcess1.Parameters.EntityId.DisplayValue" Value="[#EntityId#]" />
+			<Item Name="BaseElements.SubProcess1.Parameters.EntityName.Caption" Value="EntityName" />
+			<Item Name="BaseElements.SubProcess1.Parameters.EntityName.DisplayValue" Value="[#EntityName#]" />
+			<Item Name="BaseElements.SubProcess1.Parameters.FirstName.Caption" Value="FirstName" />
+			<Item Name="BaseElements.SubProcess1.Parameters.FullName.Caption" Value="FullName" />
+			<Item Name="BaseElements.SubProcess1.Parameters.LastName.Caption" Value="LastName" />
+			<Item Name="BaseElements.SubProcess1.Parameters.MiddleName.Caption" Value="MiddleName" />
+			<Item Name="BaseElements.SubProcess1.Parameters.PhoneNumber.Caption" Value="PhoneNumber" />
+			<Item Name="Caption" Value="Define contact based on incoming webhook" />
+			<Item Name="Description" Value="Runs the subprocess that searches for or creates a contact by the record that was added based on the webhook. If the subprocess finds the corresponding contact, duplicate contacts are not created. " />
+			<Item Name="LaneSets.LaneSet1.Caption" Value="LaneSet 1" />
+			<Item Name="LaneSets.LaneSet1.Lanes.Lane1.Caption" Value="Lane 1" />
+			<Item Name="NotificationCaption.Caption" Value="Process instance caption" />
+			<Item Name="NotificationCaption.DisplayValue" Value="[#Process name#]" />
+			<Item Name="Parameters.ContactId.Caption" Value="ContactId" />
+			<Item Name="Parameters.EntityId.Caption" Value="EntityId" />
+			<Item Name="Parameters.EntityName.Caption" Value="EntityName" />
+			<Item Name="Parameters.LandingPageUrl.Caption" Value="LandingPageUrl" />
+			<Item Name="Parameters.TrackingId.Caption" Value="TrackingId" />
+			<Item Name="Parameters.TrackingUserId.Caption" Value="TrackingUserId" />
+		</Items>
+	</Group>
+</Resources>

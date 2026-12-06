@@ -35,37 +35,39 @@ The command table lists DSL syntax, targets, and examples.
 | --- | --- | --- | --- |
 | use | `use <user>` (a browser opens at the first page; in a backend case the OData calls run as that user; no browser) | none | `use testUser` |
 | open | `open <page> [for <record>]` (no record: a Freedom UI card address `#Card/<Page>` opens in add mode, `/add`) \| `open process-task <process> on <page>` | none | `open ContactForm for ContactRecord` |
-| check | `check <code> [not] exists` \| `check <code> is [not] required\|readonly\|editable\|shown` \| `check <code> columns` \| `check console\|network no errors [except "<regex>"]` \| `check dialog [not] shown\|contains "<text>"\|matches "<regex>"\|count <op> <n>` | `IExistable`; `required`/`readonly` need `IStateAware` (including text, number, date and lookup fields), `editable` needs `IEditableAware` (editable grids and Freedom UI lookup fields), `shown` needs `IVisibilityAware`, `columns` needs `IColumned`; `console` none | `check Input_Text is required` |
+| check | `check <code> [not] exists` \| `check <code> is [not] required\|readonly\|editable\|shown` \| `check <code> columns` \| `check console\|network no errors [except "<regex>"]` \| `check dialog [not] shown\|contains "<text>"\|matches "<regex>"\|count <op> <n>` | `IExistable`; `required`/`readonly` need `IStateAware` (including text, number, date and lookup fields), `editable` needs `IEditableAware` (editable grids, Freedom UI lookup fields and every Classic field, a checkbox included: there editable is not read-only), `shown` needs `IVisibilityAware`, `columns` needs `IColumned`; `console` none | `check Input_Text is required` |
 | check-value | `check-value <code> eq|ne|gt|ge|lt|le|contains|startswith|endswith <value>` | `IValueElement` | `check-value Input_Text eq "Sample Name 123"` |
 | set | `set <code> "value" | set <code> <sourceCodeOrStaticValue>` | `IValueElement` | `set Input_Text DefInput` |
 | click | `click <code>` | `IClickable` | `click SaveButton` |
 | goto | `goto <code>` | `INavigableToRecord` | `goto ComboBox_Account` |
 | clear | `clear <code>` | `IClearable` | `clear ComboBox_Contact` |
 | wait | `wait <number> second|minute` | none | `wait 2 second` |
-| end | `end` | none | `end` |
+| end | `end [cancel-runs [grace <n> second]]` | none | `end cancel-runs grace 5 second` |
 | analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/<id>" ContactForm` |
 | analyse | `analyse ["<page path>"] [<pageName>]` | none | `analyse "/0/Shell/#Card/Contacts_FormPage/edit/{id}" ContactForm` (the file lands in `<root>/Configuration/pages`, wherever the run was started) |
 | add-record | `add-record <code> set Column=Value;Column=Value` | `IRecordAddable` | `add-record AddressList set Address type=Business;Full address=Main st. 1` |
 | start | `start <process> [with Param=Value;Param=Value]` | none (a configured process) | `start UsrOrder_Process with Amount=10` |
 | check-result | `check-result <parameter> eq|ne|gt|ge|lt|le|contains|startswith|endswith <value>` \| `check-result <parameter> exists` | none (an output of the last started process) | `check-result Verdict eq "big"` |
 | check-record | `check-record <object> Column=Value;Column=Value [not] exists` \| `check-record <object> <filter> has <column> <op> <value>` | none (read over OData) | `check-record UsrOrder UsrName=Order 1 exists` |
-| insert | `insert <object> as <alias> [keep] set Column=Value;... [expect error "<text>"]` | none (OData) | `insert UsrOrder as Order set UsrName=Bed;UsrAmount=500` |
+| insert | `insert <object> as <alias> [keep] set Column=Value;...[;file=<path under TestData>] [expect error "<text>"]` | none (OData) | `insert UsrOrder as Order set UsrName=Bed;UsrAmount=500` |
 | update | `update <object> $alias\|<guid> set Column=Value;... [expect error "<text>"]` | none (OData) | `update UsrOrder $Order set UsrAmount=5000` |
 | delete | `delete <object> $alias\|<guid> [expect error "<text>"]` | none (OData) | `delete UsrOrder $Order` |
-| delete-record | `delete-record <object> Column=Value;... [expect error "<text>"]` | none (OData, at most 20 records) | `delete-record UsrOrderLog UsrOrder/Id=$Order` |
+| delete-record | `delete-record <object> Column=Value;... [expect error "<text>"]` or `delete-record <object> <Column> starts with <prefix> [expect error "<text>"]` | none (OData, at most 20 records) | `delete-record UsrOrderLog UsrOrder/Id=$Order` |
 | remember | `remember <code> as $name` \| `remember dialog as $name` | `IValueElement` | `remember UsrNumber as $first` |
 | remember-record | `remember-record <object> Column=Value;... as $name` | none (OData, exactly one record) | `remember-record UsrOrder UsrName=Bed as $order` |
 | check-count | `check-count <object> Column=Value;... eq\|ne\|gt\|ge\|lt\|le <number>\|$name` | none (OData) | `check-count UsrOrderLog UsrOrder/Id=$Order eq 1` |
 | check-distinct | `check-distinct <object> <column> where Column=Value;...` | none (OData) | `check-distinct UsrOrder UsrNumber where UsrName=Bed` |
-| check-row | `check-row <code> Column=Value;Column=Value [not] exists` | `IRowed` | `check-row Products Product=Pump;Quantity=2 exists` |
+| check-row | `check-row <code> Column=Value;Column=Value [not] exists` \| `check-row <code> Column=Value;... has style "<property>: <value>"` \| `check-row <code> count <op> <n>`, each with an optional `within <n> second\|minute` | `IRowed`; `has style`: `IRowStyled` (a Classic `Detail`) | `check-row Files Name=a.pdf;State="Rejected" has style "text-decoration: line-through" within 10 second` |
 | select-row | `select-row <code> Column=Value;Column=Value` | `IRowed` | `select-row Products Product=Pump` |
 | open-row | `open-row <code> Column=Value;Column=Value` or `open-row <code> first` / `row <n>` | `IRowed` (position: `IRowPositioned`, Classic) | `open-row Orders Name=14004` then `on OrderClassic` |
 | delete-row | `delete-row <code> Column=Value;Column=Value` | `IRowed` | `delete-row Products Product=Pump` |
-| on | `on <page>` | none (a configured page) | `on ProductClassic` |
+| on | `on <page> [in dialog]` | none (a configured page) | `on ProductClassic`, `on UsrOrderModalPage in dialog` |
 | tab | `tab new [as <name>]` \| `tab <number\|name>` | none | `tab new as second` then `open UsrOrderPage for $B` |
 | answer | `answer "<button caption>"` | none (the visible dialog) | `answer "Don't save"` |
-| select-in-dialog | `select-in-dialog "<value>; <value>"` | none (the visible record selection window) | `select-in-dialog "Supervisor"` then `answer "Select"` |
-| upload | `upload <code> "<path under TestData>"` | `IUploadable` (`FileUpload`) | `upload AttachmentList "requisites-ok.xlsx"` |
+| select-in-dialog | `select-in-dialog "<value>; <value>" [search "<text>"]` | none (the visible record selection window) | `select-in-dialog "Supervisor"` then `answer "Select"` |
+| upload | `upload <code> "<path under TestData>"` | `IUploadable` (`FileUpload`, a Freedom `Button`, a Classic `Detail`) | `upload AttachmentList "requisites-ok.xlsx"` |
+| menu | `menu <code> "<item>" ["<sub-item>"]` | `IClickable` (a Classic button with a menu) or `IMenuHolder` (a Classic `Detail`: its tools menu) | `menu actions "Run process" "UsrClassicProbe_Process"` |
+| row-action | `row-action <code> Column=Value;Column=Value "<item>"` | `IRowActionable` (a Classic `Detail`) | `row-action Activities Title=UsrTest_Call "Delete"` |
 | snapshot | `snapshot "<name>"` | none | `snapshot "after-stage-menu"` |
 | navigate | `navigate <page> [for <record>]` | none (a configured page) | `navigate UsrOrderPage for $B` |
 | wait-record | `wait-record <object> <filter> [not] exists` \| `wait-record <object> <filter> has <column> <op> <value>`, each `within <n> second\|minute` | none (OData, polled) | `wait-record UsrOrder Id=$B has UsrStatus eq Done within 30 second` |
@@ -114,7 +116,15 @@ or has not, completed (`SysProcessElementLog`). The runs counted are those that 
 binary process data, so the start time is the link, and `for $record` is accepted to say which record the check is about but does not narrow the query. Consecutive `check-process` lines
 look back from the same moment; the run the case's last `start` of the same process began is counted too, whenever it began (S45-T09). `within` polls like `wait-record`; without it the check reads once. A site whose process log is empty fails with `process logging is off for <process>`,
 never with "step not found"; a missing step lists the steps the runs did have.
-A process replaced in another package is a schema with another name whose `ParentId` is the replaced one (8.3.2); its runs count as runs of the replaced name (`SysSchema/Name eq 'X' or SysSchema/Parent/Name eq 'X'`), and `start X` already starts the replacing version.
+A process replaced in another package is a schema with another name whose `ParentId` is the replaced one (8.3.2); its runs count as runs of the replaced name (`SysSchema/Name eq 'X' or SysSchema/Parent/Name eq 'X'`, and `SysSchema/Parent/Parent/Name eq 'X'` for a version replaced again in a third package), and `start X` already starts the replacing version.
+The element log of the runs is read ten runs per query: OData refuses a filter of more than 100 nodes, which a busy site's fifty runs passed.
+
+`end cancel-runs` (the last line of a case that leaves a run waiting: a timer, a page task) cancels every process run that started on the site
+since the case began and is still running - `ProcessEngineService.svc/CancelExecution`, the call the Process Log's cancel makes - waits up to
+10 s for them to leave `Running` and names them in the report (`cancel-runs: cancelled <id>, ...`, or `no run of this case is still running`);
+a run still running after that fails the line. Every run of that window counts as the case's: one executor per site is the rule. Default off.
+Before it lists the runs the line waits a grace for the ones the case's last write starts (a DCM run starts a moment after an insert): 3 s, or
+`end cancel-runs grace <0-60> second` (`grace 0 second` for none).
 
 ### Waiting for a process
 
@@ -213,13 +223,39 @@ and never changes the result of the case. It is the reconnaissance step before a
 `upload <code> "<path>"` puts a file of `TestData/` (`testDataDirectory` in `run.config.json`) into an element of type `FileUpload`: the element's own
 `input[type=file]` when it has one, otherwise a click on its trigger button answered with the file chooser it opens (`trigger` in the page file names the
 button's `element-name`; the Freedom attachments list has its `AttachmentAddButton` beside it). The path is relative; a path that leaves `TestData/`, an absolute
-path and a file that is not there are validation errors, before a browser opens. `upload <Button> "<path>"` on a plain `Button` whose own handler opens a file chooser (no file list on the page) clicks it inside the chooser event, sets the file and waits for the page to go idle; the report says `upload through the button's file chooser`, and a button that opens no chooser within the element timeout fails with `no file chooser opened by <Button>`. An element whose `tab` names a `ToggleTab` has that group set to the caption whose `panels` entry is the element before the line runs (a group with no such entry fails the line). After it, `check dialog` / `answer` read what the page said:
+path, a file that is not there and an empty file (the platform keeps no 0-byte file) are validation errors, before a browser opens. A Classic files `Detail`
+(`FileDetailV2`, the attachments of a Classic page) takes the file through its add button's file chooser and the line waits for the new row; the detail saves
+the file record at once (`upload Files "UsrTest_invoice.pdf"`, then `check-row Files Name=UsrTest_invoice.pdf exists` and
+`check-record ContactFile Name=UsrTest_invoice.pdf has Size gt 0`; case `Cases/classic/s63-upload.act`). Two `upload` lines in a row on one detail need no `wait` between them: the line waits for the detail to go idle before the click and clicks again (three tries) when the reloading detail swallowed the click. `upload <Button> "<path>"` on a plain `Button` whose own handler opens a file chooser (no file list on the page) clicks it inside the chooser event, sets the file and waits for the page to go idle; the report says `upload through the button's file chooser`, and a button that opens no chooser within the element timeout fails with `no file chooser opened by <Button>`. An element whose `tab` names a `ToggleTab` has that group set to the caption whose `panels` entry is the element before the line runs (a group with no such entry fails the line). After it, `check dialog` / `answer` read what the page said:
 
 ```
 set CardButtonToggleGroup "Attachments"
 upload AttachmentList "requisites-broken.xlsx"
 check dialog contains "HeaderException"
 ```
+
+### Menus and row actions (Classic UI)
+
+`menu <code> "<item>" ["<sub-item>"]` opens the dropdown of a Classic button (the page's `actions`, any button with a menu) - or, on a
+`Detail`, the detail's tools button - and clicks the item by its caption, then the sub-item under it (the item is pointed at, its menu
+opens). Captions are case-blind, as `answer` reads them. A missing item fails with `The menu has no item "<item>"; it shows "<a>", "<b>"`.
+What the item does is read by the next lines: `check-process` for a process it started, `on <page> in dialog` for a mini page it opened,
+`check dialog` / `answer` for a message.
+
+`row-action <Detail> Column=Value;... "<item>"` selects the row the cells name and runs its action: the button of that caption beside the
+row of a detail that edits in place (`.configuration-grid-row-actions`), else the item of the detail's tools menu, which acts on the
+selected row (`Edit`, `Copy`, `Delete`, a custom item). A collapsed detail is opened first. The confirmation an action asks is left open:
+
+```
+menu actions "Run process" "UsrClassicProbe_Process"     # a sub-menu item of the page's actions
+check-process UsrClassicProbe_Process for $C started within 30 second
+row-action Activities Title=UsrTest_Call "Delete"
+answer "Yes"
+check-row Activities Title=UsrTest_Call not exists
+```
+
+The cases `Cases/classic/s63-menu-run-process.act`, `s63-row-action.act` (Delete), `s63-row-action-copy.act` (Copy opens the activity page in add mode) and `s63-mini-page.act` prove them on the Classic test site
+(`ContactPageV2` with the `UsrClassic` layer). Freedom UI menus are not covered: `menu` reads Classic's `li.menu-item` list.
 
 ### Dialogs
 
@@ -247,6 +283,25 @@ dialogs count, and one nested in another counts once.
 and without reading the stage column; without `no-answer` the stage bar answers its confirmation itself, as before. `click <code>
 no-answer` is accepted for the same reading of the line: a click never answers a dialog, so the word changes nothing at run time.
 
+**A modal page** - a Freedom UI page a process, a stage click or a page's own logic opens in a dialog over the open page - is
+another thing than a message: `check dialog contains "<text>"` reads its text, and `on <page> in dialog` binds its page file with every
+element line searching inside the newest dialog (`mat-dialog-container`), so `set` fills its fields and `click SaveButton` presses its
+own button, not the host page's (the scope `wait-process-task` uses). None of the page's elements in a dialog within `pageCheckTimeoutMs`
+fails with `no dialog shows page <page>`. A Classic page is adopted as by `on`: its ids carry its own schema, so they need no scope. The
+case `s62-t06-modal` (the 8.3.2 test site) binds a process's page that a form's Save opened and saves it.
+
+```
+set Stage "Approval" no-answer             # the page opens its modal instead of moving the stage
+check dialog contains "Fill in the reason"
+on UsrOrderReasonPage in dialog
+set UsrReason "UsrTest reason"
+click SaveButton
+```
+
+A Classic mini page (a record's quick add or view card, `<Object>MiniPage`) opens over the page as well; its page file is a `ClassicUI` file
+with the mini page's schema (`ContactMiniPage`), written by hand because `analyse` reads pages by address, and `on <page> in dialog` adopts
+it like any Classic page; its save button is `SaveEdit` with `isSave` (`Cases/classic/s63-mini-page.act`).
+
 `click <Button> expect error "<text>"` (Freedom UI buttons) is the UI twin of `insert ... expect error`: the click runs without the `isSave` wait and the pass is a refusal that shows the text (case-blind) in a message under a control, the error toast or a dialog; a save that went through or another text fails the line with `expected the refusal "<text>", the page showed: <what it showed>`. The text is required.
 `no-answer` on any other element of `set` is a validation error.
 
@@ -258,7 +313,7 @@ A section's list page (`#Section/<Object>_ListPage`) analyses like a form: `anal
 - `check-row DataTable Name=A exists` / `not exists`, `select-row` and `open-row` address a grid row by the rendered text of its cells (Column=Value). A row that is not there is reported with the rows the grid showed (the first 20). `delete-row` is not supported on a Freedom UI grid: delete the record over OData (`delete`, `delete-record`).
 - `click AddButton`, then `on UsrOrderForm`, is the way to the add form; there is no `create` command.
 
-`select-in-dialog "A; B"` ticks the rows of a record selection window (the grid a `crt.OpenSelectionWindowRequest` opens) whose display value equals each text, case-blind; the window's own buttons are then pressed with `answer "Select"` and `check dialog not shown` reads that it closed. The checkbox of a row exists while the row is hovered, so the line hovers it first; it waits until the window's rows stop changing. A value that is not a row fails the step with the rows the window showed (the first 20): `the window has no row "X". It shows {1 | A}; {2 | B}.` With no window it fails with `no dialog is shown`. See the case `s42-links` (open the window, tick, Select, `wait-count` of the link rows, save).
+`select-in-dialog "A; B"` ticks the rows of a record selection window (the grid a `crt.OpenSelectionWindowRequest` opens) whose display value equals each text, case-blind; the window's own buttons are then pressed with `answer "Select"` and `check dialog not shown` reads that it closed. The checkbox of a row exists while the row is hovered, so the line hovers it first; it waits until the window's rows stop changing. A window of thousands of records loads twenty rows: `select-in-dialog "UsrTest car" search "UsrTest"` first types the text into the window's search box (its first text input) and presses Enter, then waits for the rows; a window with no text input fails with `the window has no search box`. A single-select window has no checkboxes: the row is picked by a click on it, and naming several values there fails (`the window picks one row`). A value that is not a row fails the step with the rows the window showed (the first 20): `the window has no row "X". It shows {1 | A}; {2 | B}.` With no window it fails with `no dialog is shown`. See the case `s42-links` (open the window, tick, Select, `wait-count` of the link rows, save).
 
 ### Grid rows: order, text, class; the order of two elements
 
@@ -354,7 +409,8 @@ only addressable after something has changed.
 
 `check-row`, `select-row`, `open-row` and `delete-row` address one row of an element that lists
 records by the values in its cells, named by the column captions as `check-record` names them for
-OData. A Classic list can also be addressed by position (`first`, `row <n>`). `check-row` asserts presence, `select-row` clicks the
+OData. A Classic list can also be addressed by position (`first`, `row <n>`). Write a value that holds a space in double quotes (`State="Old version"`): it
+reads without them, but the quotes keep the cell list unambiguous. `check-row` asserts presence, `select-row` clicks the
 row, `open-row` opens its record with a double click (the script then says `on <page>`), and
 `delete-row` deletes it through the element's own delete action and answers the confirmation;
 columns are checked against the element's `columns` during validation when the page file declares
@@ -372,7 +428,7 @@ argument it describes the page `open` left on screen.
 Analysis and testing belong in separate scripts, in separate folders. A script is validated in full
 before any of it runs, so elements `analyse` discovers are not addressable on the line below it --
 but they are addressable by the test cases, because the run has two phases. See "Analysis phase"
-below. The same work is available without a script as `creatio-tests analyse "<path>"`; its output has a `tabs:` line (`none` for a page without a tab panel, which analyses like any other). In Git Bash a `/0/Shell/...` argument is rewritten to `C:/Program Files/Git/0/Shell/...` (0 controls, no error): set `MSYS_NO_PATHCONV=1` for the command.
+below. The same work is available without a script as `creatio-tests analyse "<path>"`; its output has a `tabs:` line (`none` for a page without a tab panel, which analyses like any other). In Git Bash a `/0/Shell/...` argument is rewritten to `C:/Program Files/Git/0/Shell/...` (0 controls, no error): set `MSYS_NO_PATHCONV=1` for the command. A `$name` in the address (`.../edit/$Order`) is replaced by the case's value, quoted or not; a name the case does not hold is cut out with its `/edit/` and the console says `address kept without $Order: give --address`.
 
 `end` logs readable values from the current page without changing the outcome. `analyse` describes a live page and writes its page configuration; it can also be run as the CLI subcommand `analyse`.
 
@@ -473,13 +529,18 @@ delete UsrOrder $Order
   error). A saved write fails the step (`expected an error ... but the record was saved: <id>`, and cleanup deletes it); another text fails naming both.
   A refused `insert` binds no alias. `delete <object> $alias|<guid> expect error "<text>"` and `delete-record ... expect error` pass when the DELETE is refused (a record another one still references: the foreign key says no); a delete that went through fails `... but the record was deleted: <id>`, and a refused delete leaves the alias on the cleanup list and does not count as its delete for `# writes`. `Cases/s45-expect-error.act` is one.
 - **The rights tier.** A case that proves an object's operation rights switches users inside one script: `use <user without the role>`, `insert ... expect error "<the platform's denial text>"`, then `use <user with the role>`, an `insert` that succeeds, `check-record` and the cleanup. `cases_from_package` drafts `rights-<Object>.act` for an object a `SysEntitySchemaOperationRight` binding names; the users (`UsrTest_NoRole`, `UsrTest_Role`) and their passwords are made by the tester, never written into a case.
+- **A file record with content.** `insert UsrOrderFile as F set UsrOrder=$O;file=invoice.pdf` inserts the record, then writes the file of
+  `TestData/` as its content the way the platform stores it (`PUT UsrOrderFile(<id>)/Data`, an octet stream: `Data`, `Size` and the database
+  storage `SysFileStorageId` are set by the site, 8.3.2); the type is `File` and the name the file's when the line names no `Type` / `Name`.
+  The path is checked as `upload` checks it, and an empty file is a validation error (the platform copies no empty file). A plain OData insert
+  of a file object leaves a record with no content and no storage. `ProcessCases/s62-t06-file.act` is one.
 - **Cleanup.** Every record a case inserts is deleted when the case ends, newest first - passed,
   failed or stopped early - unless the `insert` line says `keep`. `delete` and `delete-record`
   take a record off that list. A record the cleanup cannot delete fails the case as a run error naming
   it: data left behind is not a pass.
 - **Variables.** `$name` holds text: an insert alias, `remember <code> as $name` (what an element
   shows), `remember-record <object> <filter> as $name` (the Id of the one matching record; none or
-  several fail). A `$name` is substituted in every unquoted argument - filters, values, `update` /
+  several fail). A `$name` is substituted in every unquoted argument - filters, values, `start ... with` values, `update` /
   `delete` targets, `open <page> for $name`, `check-value <code> eq $name`. A name used before the line
   that defines it is a validation error. `$name+N` / `$name-N` computes an integer and is allowed only
   as the value `check-value` compares with: `check-value UsrNumber eq $first+1`.
@@ -489,6 +550,7 @@ delete UsrOrder $Order
   lookup compares by id - give a GUID and the `Id` column is read. `check-count` counts the filtered
   set (`/$count`, `$count=true` where a version refuses the bare segment). `check-distinct` fails when
   two matching records share the column's value - two records saved at once got different numbers.
+- **Dates, paths and `check-row` forms (S63-T05).** `has` on a date column compares as a date whether the stamp is the site's (`2026-12-06T10:00:00.5Z`) or the DSL's: `check-record UsrOrder Id=$O has UsrDoneOn gt 2026-01-01T00:00:00Z`; `has UsrDoneOn ne null` asserts a date or a lookup is set and `eq null` that it is empty (a `null` first reads the lookup's `Id` column, then the plain column). A path column (`has UsrCheckedBy/Name eq Supervisor`, any of `eq ne gt ge lt le contains startswith endswith`) is tested in the filter, so it is a text, number or GUID of the lookup's own column. `check-row <code> <cells> has style "<property>: <value>"` reads the computed CSS property of the matching row and of its cells and passes when one of them contains the value (`text-decoration: line-through` for a struck-through row; a computed `text-decoration` reads `line-through solid rgb(...)`); the row not being there fails the line. Every `check-row` form (`exists`, `not exists`, `has style`, `count`) ends optionally in `within <n> second|minute`, which reads the grid again until the line holds - no `open` of the page to refresh it.
 - **`# writes`** is a header directive (a `#` line before the first command). It makes the case
   stop at its first failure whatever `continueOnFailure` says - a failed `set` must not be followed
   by a Save - and validation refuses an inserted alias that is neither deleted later in the case nor
@@ -730,10 +792,14 @@ may ask, and waits. **In Classic a stage change is not an edit: the dashboard va
 saves the record at once**, so `set` on the stage bar writes to the database even though nothing
 else on the page did. `values` and `subvalues` are documentation the analyser fills in; the element
 asks the control itself which stage hides which sub-stages. A stage the case does not allow from the
-current one is refused as not enabled. A message the page shows on the way -- a validation error
+current one is refused as not enabled. `set Stage "In progress > Cancel order"` (a stage, ` > `, an item) opens the
+menu under the stage and clicks the item by its marker: a sub-stage goes the way `set` goes, an item that is no stage (an action of
+the menu) is clicked and the page left as it is, so `check dialog contains "..."` and `answer` read what it said; an item not in the
+menu fails naming the items it shows. A message the page shows on the way -- a validation error
 naming an empty required field, a note that the move went through, a modal asking for something
 first -- is dismissed and quoted: in the log when the stage still changed, in the failure when it did
-not, so a case never fails with a bare "holds X" when the page said why.
+not, so a case never fails with a bare "holds X" when the page said why. Proved on the 8.2.3 Classic test site by
+`Cases/classic/s63-stage-menu.act` (`set Stage "Customer > Supplier"`, a sub-stage behind its stage's menu).
 
 `analyse` describes a Classic page when the address is a `#CardModuleV2/<Schema>` one, and
 `schemas --classic` lists the instance's Classic pages (`...Page`, `...PageV2`, `...1Page`) with the
@@ -748,6 +814,12 @@ stage bar `Stage` with its `values` and `subvalues`. Every tab is opened in turn
 renders its content on first opening, and the tab the page arrived on is restored. `SaveButton` and
 `DiscardChangesButton` are always written although a clean page does not render them: BasePageV2
 gives them to every page, and they appear the moment the page is dirty.
+
+A lookup that holds a value shows it as a link and hides its input (`display:none`, `base-edit-input-not-visible`, 8.3.2): the
+element is present when the input or the link is on screen, and `set` / `clear` click the field just past the link text (never the
+link, which opens the record) to get the input back. `open <ClassicPage>` without a record opens the card in add mode
+(`#CardModuleV2/<Page>/add`; the bare address never builds the card). The case `s62-t06-classic-add` proves both on `ProjectPageV2`;
+`Cases/classic/s63-lookup.act` proves `set` and `clear` of a lookup holding a value on the 8.2.3 Classic test site (`ContactPageV2`).
 
 Three things a Classic page does that look like test failures and are not. Once a page has unsaved
 changes, Classic replaces its Close button with Save and Cancel, so `check CloseButton exists`
@@ -848,6 +920,12 @@ value-type assertion that depends on whether it is Date, Time, or DateTime.
 
 All paths are relative to the working directory.
 
+**Which site a run hits.** `--env <clio name>` (the MCP `run(env=)`) takes the address, the login and its password from clio's
+environments (`%LOCALAPPDATA%/creatio/clio/appsettings.json`); else `--project <project.json>` (`run(project=)`) takes its
+`environment` (`url`, `login`, `password`, `clioName`); else `creatio.env.config.json` is the site. The chosen site's login replaces the
+password of the configured user of that login (or is added first); the other users stay as configured. A site chosen this way allows
+`# dev-only` cases only when its project.json says `"mayBreak": true`. The first line of the output, like the first line of the report files (`Reports/run-*.txt`, `evidence/`), is `site: <env>` - no alias, no machine name; `reportEnvironment: true` in `run.config.json` prints the URL host (`site: <host>`).
+
 | File | Fields |
 | --- | --- |
 | `creatio.env.config.json` (copy `creatio.env.config.example.json`) | `BaseUrl`, optional `AuthUrl`, `Users` (`Username`, `Password`, optional `Name`: what a case writes after `use` when the login should stay out of the cases), optional `CasesFolders`, `AnalysisFolders` and `ProcessCasesFolders` (an absent key means the default `Cases` / `ProcessCases`, an empty list means none), optional `PagesFolders` (page folders read beside `Configuration/pages`, a missing one skipped; a page name found twice is an error naming both files), optional `AllowDevOnly` and `ClioEnvironment` (`# dev-only` cases) |
@@ -856,7 +934,7 @@ All paths are relative to the working directory.
 | `pages/*.json` | one file per page: `name`, `url`, `type` (`FreedomUI`, the default, or `ClassicUI`), `schema` (Classic only: the page schema name), and `elements` (`code`, `label`, `type`, optional `tab` (the page tab the control lies on: `analyse` writes it for a control shown on one tab only; a command on such a control opens that tab first, so no `click <Tab>` line is needed; a control first seen on a toggle group's other tab, such as the attachments list behind `Attachments`, gets `<group>/<caption>` (`CardButtonToggleGroup/Attachments`) and the line sets the group to that caption first, once more when the control has not appeared within 3 s), `parent` (the code of the container the element sits in; `pages.py from-schema` writes it, the loader keeps it, nothing else reads it) and `pinned`, plus type-specific options such as a Classic element's `name` or a Save button's `isSave`). The page is implied by the file, so elements never repeat it. |
 | `objects.config.json` | `objects`: `name`, `sectionPage`, `formPage`, `newButton`, `saveButton`, `fields` mapping codes to static-value names |
 | `static.values.json` | object mapping static names to scalar values |
-| `run.config.json` | `httpTimeoutSeconds` (OData and process requests, 180), `headless`, `continueOnFailure`, `runAnalysis`, `viewportWidth`, `viewportHeight`, `elementTimeoutMs`, `absenceTimeoutMs`, `pageCheckTimeoutMs` (the `on <page>` check, 15000), `pollIntervalMs` (`wait-record` / `wait-count`, 1000), `testDataDirectory` (`upload`, `TestData`), `pageLoadTimeoutMs`, `captureConsole` (console errors into the reports), `trace` (a Playwright trace per case), `reportsDirectory`, `reports`, `skipFilePrefix` |
+| `run.config.json` | `httpTimeoutSeconds` (OData and process requests, 180), `headless`, `continueOnFailure`, `runAnalysis`, `viewportWidth`, `viewportHeight`, `elementTimeoutMs`, `absenceTimeoutMs`, `pageCheckTimeoutMs` (the `on <page>` check, 15000), `pollIntervalMs` (`wait-record` / `wait-count`, 1000), `testDataDirectory` (`upload`, `TestData`), `pageLoadTimeoutMs`, `captureConsole` (console errors into the reports), `trace` (a Playwright trace per case), `reportsDirectory`, `reports`, `reportEnvironment` (the URL host in the report header, off), `skipFilePrefix` |
 
 `viewportWidth` and `viewportHeight` (1600 x 950 by default) fix the size of the browser window every
 case runs in. This is part of a run's definition rather than a property of whoever's machine it runs

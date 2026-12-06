@@ -1,7 +1,7 @@
 ---
 name: creatio-dev
 description: The dev role of the Creatio author/dev/tester loop - read project.json, the task folder and plan.md the author wrote, run the preconditions, build the package artifacts with the knowledge base toolkits as the plan's artifacts table says, push, probe, run the unit tests, report to the author; fix the rows a report names. Use for "dev", "build the plan", "implement plan.md", "fix the report rows".
-version: 4
+version: 5
 ---
 
 # Dev
@@ -13,6 +13,8 @@ do not rewrite the plan - anything that turns out unplanned is a question to the
 change.
 
 Solo case (the `lite` setup profile, no author): with only a `task.md` and a `project.json` and no `plan.md`, treat `task.md` as the plan, build it the same way and report to the human.
+
+**Environments and prod.** The env tools take `env=<path to project.json>`; a bare alias is for read-only calls only. A refusal that names `environment.kind` means "give the project.json", not "the tool is broken": a write must know it is not prod. Prod (`kind: prod`) is read-only for every tool by design; there are three ways to work there: a read-only SQL file the human runs, a package release through `ci-cd/pipeline.py` in dependency order, a REST call the human runs.
 
 ## What you do, in order
 
@@ -37,7 +39,9 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    `Package` cell (the author took it from [creatio-architecture](../creatio-architecture/SKILL.md)); a cell you believe
    wrong is a question to the author, not a silent move. A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
-   `tools/usertask`; `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture`, `describe.py arch-place <config> <kind> <name>` confirms the plan's `Package` cell. A new object with its
+   `tools/usertask`. A new object, or a set of columns, is a dev DSL file applied
+   with `objects.py apply` (format: `tools/objects` README); a single later change is an `objects.py column` command.
+   Use `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture`, `describe.py arch-place <config> <kind> <name>` confirms the plan's `Package` cell. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
    --column Name:Type[:flags] --lookup Column:Lookup:Row,Row --pages --dry-run`, read the diff, run it, then refine
    with the toolkits); it refuses an existing schema. A package the plan says is new starts with `scaffold.py package <Pkg> --project <project.json> [--depends CrtCoreBase,..]` (an assembly package with its DependsOn UIds, the folders and the csproj, no template class), not `clio new-pkg`. A REST service schema is `scaffold.py source <pkg> <Name> --service`, not one typed by

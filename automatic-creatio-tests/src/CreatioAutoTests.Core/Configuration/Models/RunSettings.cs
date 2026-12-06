@@ -80,6 +80,9 @@ public sealed class RunSettings
     /// </summary>
     public bool RunAnalysis { get; set; }
 
+    /// <summary>Name the site's URL host in the report header; off by default, the header then says <c>&lt;env&gt;</c>.</summary>
+    public bool ReportEnvironment { get; set; }
+
     /// <summary>Directory the run report is written to.</summary>
     public string ReportsDirectory { get; set; } = "Reports";
 

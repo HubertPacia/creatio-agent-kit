@@ -17,6 +17,34 @@ Pure Python standard library.
 | `../creatio_schemas/text.py` | `mask`: comments and string, template and regex literals blanked (shared with the C# reader) |
 | `tests/test_classicui_tools.py` | checks on an edit page and a section shaped like the platform's own |
 
+## Run a method from the working copy
+
+`classicui.py run-method <package> <Schema> <method> --case <file.json>` loads the schema's AMD
+module in Node.js and calls the method with a simulated view model. Use trusted working-copy code.
+
+```json
+{
+  "name": "calculate total",
+  "this": {"UsrAmount": 100, "UsrDiscount": 25},
+  "args": [],
+  "expect": {"set": {"UsrTotal": 75}}
+}
+```
+
+Use one case object or a list of cases. Only `expect` is required. `this` supplies the initial
+values for `get`, and `args` supplies positional arguments. Check the named keys in `set` for
+the last value written by each setter, or in `attributes` for final values. Check `result` for
+the return value. An undefined return value omits `result`.
+
+Each case prints `ok` or `FAIL`. Any failed expectation or thrown error exits with code 1.
+`--json` prints an array of raw case outputs, including the stack on errors. The output also
+records ordered `setCalls` as `[name, value]` pairs, `gets`, `callParent` arguments, `creates`,
+and `publishes`.
+
+There is no DOM, server connection, or inherited platform code. `callParent` and
+`this.sandbox.publish` record their arguments. `Ext.create` records the name and arguments
+and returns an empty object.
+
 ```bash
 python classicui.py inspect UsrPkg UsrOrderPage
 python classicui.py diff    UsrPkg UsrOrderPage --op insert --parent Header
@@ -40,8 +68,10 @@ python classicui.py inspect  <package> <Schema>
 python classicui.py validate <package> <Schema>
 python classicui.py methods  <package> <Schema>
 python classicui.py method   <package> <Schema> <name>
+python classicui.py run-method <package> <Schema> <method> --case <file.json> [--json]
 python classicui.py diff     <package> <Schema> [--op insert] [--parent Header]
 python classicui.py layout   <package> <Schema> [--container Header] [-e env]
+python classicui.py served <package> <Schema> -e <env> [--out file | --task folder] [--find TEXT ...] [--layers]
 python classicui.py rules    <package> <Schema> [--rule <UId>] [-e env]
 python classicui.py diff add <package> <Schema> --op insert|merge|remove|move --name X [--parent Header] [--bind-to X]
                              [--row 1 --col 0 --col-span 12] [--index N] [--values key=value ..]   [--dry-run]
@@ -59,10 +89,13 @@ python classicui.py set-message <package> <Schema> <Name> --mode PTP|BROADCAST -
 
 | command | what it does |
 | --- | --- |
+| `section-register` | register a Classic section and its edit page in three data bindings |
 | `inspect` | kind, object, parent, sections with sizes, diff elements, warnings |
+| `served` | inspect the served JavaScript and compare its structure with the site's layers |
 | `validate` | warnings; exit code 1 on a JavaScript syntax error |
 | `methods` | one line per method: name, line, size |
 | `method` | one method's source |
+| `run-method` | run a Classic UI method from the working copy in Node |
 | `diff` | one line per diff operation |
 | `layout` | a container's grid over every layer (site copies with -e): the element in each cell, free cells |
 | `rules` | every business rule over the layers: column, UId, kind, state, conditions, filter, layers |
@@ -188,3 +221,7 @@ not in the workspace:
 ```bash
 python tests/test_classicui_tools.py
 ```
+
+## served --layers
+
+The site serves every layer's `define(...)` one after another; `served` reads each of them. `--layers` prints each layer (package, level, bytes) followed by its diff elements as `  <name>: <operation>`, then `composed == served (...)` or the first element or handler that differs.

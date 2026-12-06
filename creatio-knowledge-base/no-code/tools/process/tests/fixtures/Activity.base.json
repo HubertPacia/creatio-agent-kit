@@ -1,0 +1,18 @@
+{
+  "object": "Activity",
+  "package": "UsrPkg",
+  "env": "dev",
+  "fetched": "2026-12-05 00:00:00",
+  "uid": "c449d832-a4cc-4b01-b9d5-8a12c42a9f89",
+  "caption": "Activity",
+  "chain": ["UsrPkg"],
+  "schema": {
+    "A2": "Activity",
+    "D2": [
+      {"A2": "Title", "UId": "5d2a1c3e-0000-4000-8000-000000000001", "S2": "8b3f29bb-ea14-4ce5-a5c5-293a929b6ba2", "E21": true},
+      {"A2": "Owner", "UId": "5d2a1c3e-0000-4000-8000-000000000002", "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2", "S4": "16be3651-8fe2-4159-8dd0-a803d4683dd3"},
+      {"A2": "Contact", "UId": "5d2a1c3e-0000-4000-8000-000000000003", "S2": "b295071f-7ea9-4e62-8d1a-919bf3732ff2", "S4": "16be3651-8fe2-4159-8dd0-a803d4683dd3"},
+      {"A2": "DueDate", "UId": "5d2a1c3e-0000-4000-8000-000000000004", "S2": "d21e9ef4-c064-4012-b286-fa1a8171da44"}
+    ]
+  }
+}

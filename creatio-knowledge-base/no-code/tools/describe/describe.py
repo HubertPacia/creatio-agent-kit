@@ -33,8 +33,8 @@ Topics: every schema - files, resources [culture=], resource <key>, missing [cul
     python describe.py body    <Schema> -e <env> [--package <Pkg>] [--out <file>]  # the text of one copy as the site holds it; several copies: the list
     python describe.py snapshot <Schema> [--workspace <ws>] [-e <env>] [--columns a,b] [--out <file>]  # an object as lines: effective columns on disk; table, rows, checksums, copies on a site
     python describe.py compare <before> <after>                    # two snapshot files: + - ~ lines; exit 1 on a difference
-    python describe.py merge-plan <workspace> [<Schema>...] [-e <env>]  # collapsing replacing layers into one: target, conflicts; exit 1 on a conflict
-    python describe.py merge   <workspace> <Object> [--target <pkg>] [-e <env>] [--apply]  # the object's layers as one layer of the target; exit 1 when it stops
+    python describe.py merge-plan <workspace> [<Schema>...] [-e <env>] [--order hierarchy]  # collapsing replacing layers into one: target, conflicts; exit 1 on a conflict
+    python describe.py merge   <workspace> <Schema> [--target <pkg>] [-e <env>] [--decisions <file>] [--across-branches] [--order hierarchy] [--apply]  # the schema's layers as one layer of the target; exit 1 when it stops
     python describe.py merge-package <workspace> <child> --into <parent> [-e <env>] [--decisions <file>] [--apply]  # a child package folded into its parent
     python describe.py resolve <workspace|package> "<text>" [--kind object|column|element|parameter|lookup] [--culture all|<c>]  # the workspace by caption or name
     python describe.py who-sets <workspace|package> "<Entity>.<Column> [= <value>]"  # every place that writes the column: processes, C#, pages, SQL scripts
@@ -262,6 +262,11 @@ def main(argv=None) -> int:
     mg.add_argument("--direction", choices=("up", "down"), default="up", help='"up" (default): into the top package, the one that depends on every layer\'s package, dependencies unchanged; "down": into the lowest package, which gains the removed packages\' dependencies')
     mg.add_argument("-e", "--env", help="clio environment name: the site's layer order and the references check")
     mg.add_argument("--project", help="project.json holding the environment")
+    mg.add_argument("--decisions", type=Path, help="JSON file with decisions for merge stops")
+    mg.add_argument("--across-branches", action="store_true", help="allow a downward merge into an explicit target across branches and add DependsOn")
+    mg.add_argument("--only", help="comma-separated packages whose layers to fold")
+    for command in (mg, mp):
+        command.add_argument("--order", choices=("strict", "hierarchy"), default="strict", help="offline order for sibling layers")
     mg.add_argument("--apply", action="store_true", help="write and delete the files (without it: print only)")
     mk = sub.add_parser("merge-package", help="one child package folded into its parent: layers merged, the rest moved with the UId kept, DependsOn redirected; --apply writes; exit 1 on a stop")
     mk.add_argument("path")
@@ -389,9 +394,11 @@ def main(argv=None) -> int:
         try:
             env = open_environment(args.env, args.project) if args.env or args.project else None
             if args.command == "merge":
-                text, code = merge_schema(args.path, args.schema, args.target, env, args.apply, direction=args.direction)
+                text, code = merge_schema(args.path, args.schema, args.target, env, args.apply, direction=args.direction, decisions=args.decisions,
+                                          across_branches=args.across_branches, order=args.order,
+                                          only={p.strip() for p in args.only.split(",") if p.strip()} if args.only is not None else None)
             else:
-                text, conflicts = merge_plan(args.path, args.schemas, env, args.limit, args.offset, args.direction)
+                text, conflicts = merge_plan(args.path, args.schemas, env, args.limit, args.offset, args.direction, order=args.order)
                 code = 1 if conflicts else 0
         except (ValueError, KeyError, OSError, RuntimeError, QueryError) as e:
             print(f"error: {_message(e)}", file=sys.stderr)

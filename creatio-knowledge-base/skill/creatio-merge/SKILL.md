@@ -82,15 +82,17 @@ Run from `creatio-knowledge-base/no-code/tools`. `E` is the evidence folder.
 
 To fold a child package into its parent, use `describe.py merge-package` and `describe.py merge-run` (`describe/README.md`).
 A child replacing an object or page the parent defines folds into it (only two definitions are `name-clash`), surfacing element
-or Classic method collisions inside `<kind>:<Schema>:layer-merge` (`element:` / `method:` IDs); name-swapped `Files/` print `same`.
+or Classic method collisions inside `<kind>:<Schema>:layer-merge` (`element:`, `method:`, `column:` or `cell:` IDs); name-swapped `Files/` print `same`.
 
 1. **Plan and decisions.** `describe.py merge-package <ws> <child> --into <parent> -e <env> [--decisions <file>]`.
    Save stop IDs in `merge-decisions.json` beside `E` (`[{"id","choice","by","on","why"}]`; resolved lines print `decided <id>: <choice>`).
-   Unknown IDs, unoffered choices, `path-clash` (different bytes) and red cases are never choices; `accept` is never a choice for `order`, `layer-merge`/`element`/`method`, `unknown-body` or `name-clash`.
+   Unknown IDs, unoffered choices, `path-clash` (different bytes) and red cases are never choices; `accept` is never a choice for `order`, `layer-merge`/`element`/`method`/`column`/`cell`, `unknown-body` or `name-clash`.
 
 | Stop kind / ID | Choices | Effect |
 | --- | --- | --- |
 | `layer-merge` (`element:<Schema>:<El>`, `method:<Schema>:<M>`), `client:<Schema>:unknown-body` | `upper`, `lower`, `skip` | keeps chosen op/method/body; `skip` leaves schema in child |
+| `column:<Schema>:<Column>:<key>` | `upper`, `lower`, `skip` | keeps the selected layer's edit to the column property; `skip` leaves the schema in the child |
+| `cell:<Schema>:<parent>:<row>:<col>` | `upper`, `lower`, `skip` | keeps the selected layer's element in the cell and drops the competing insert or placement; `skip` leaves the schema in the child |
 | `order:<Schema>:<Layer>` (disjoint page layer = `note order`), `layer-merge` (no fold), `name-clash`, `unsupported-layer`, `binding-merge` | `skip` | leaves schema/binding in child; child and its app stay |
 | `sql:*:reruns-on-install`, `csharp:*`, `files:*:child-path`, `source:*`, `*:custom-layer` | `accept` | proceeds with the planned move |
 | `proof:*`, `compare:<Schema>:differs` | `accept` | records reviewed proof/snapshot difference on `--continue` |
@@ -129,7 +131,7 @@ or Classic method collisions inside `<kind>:<Schema>:layer-merge` (`element:` / 
 - push the removed layers' packages before the target;
 - touch processes, DCM or rule addons: the toolkit refuses them (`merge writes objects and pages only`); they stay as they are;
 - read or copy a client's record values into a case: the fixture's values are made up; `records("sample")` is for looking;
-- apply a `layer ... merge` line without deciding every collision (`element:` / `method:`) in `merge-decisions.json`;
+- apply a `layer ... merge` line without deciding every collision (`element:`, `method:`, `column:` or `cell:`) in `merge-decisions.json`;
 - pass `--no-db-backup` on a client's environment without the human's approval line in the report;
 - explain away a red baseline case (fix the baseline or stop; `accept` is never a choice for a red case);
 - commit, branch or push to git.

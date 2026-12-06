@@ -26,6 +26,19 @@ CLIENT = "ClientUnitSchemaManager"
 LAYER_LINES = ("layers:", "siblings", "copy ", "layer ")  # what a merge changes by design; compare --ignore-layers drops them
 
 
+def layers_on_site(env, schema: str) -> list[dict]:
+    """Read every client layer from the site in fold order."""
+    from ..describe.body import read
+    from ..records import quote
+
+    rows = env.sql(f'''select s."Id"::text "id", p."Name"::text "package",
+  p."HierarchyLevel" "level", s."ModifiedOn"::text "modifiedOn"
+from "SysSchema" s join "SysPackage" p on p."Id" = s."SysPackageId"
+where s."Name" = {quote(schema)} and s."ManagerName" = '{CLIENT}'
+order by s."ExtendParent", p."HierarchyLevel", p."Name" collate "C", s."Id"''')
+    return [dict(row, body=read(env, row["id"])) for row in rows]
+
+
 def _deep(into: dict, values: dict) -> None:
     for k, v in values.items():
         if isinstance(v, dict) and isinstance(into.get(k), dict):

@@ -1,0 +1,14 @@
+﻿{
+  "Descriptor": {
+    "UId": "5d2a1c3e-0000-4000-8000-0000000000f2",
+    "Name": "UsrSurgeryNext",
+    "ModifiedOnUtc": "\/Date(1796487950000)\/",
+    "Maintainer": "Customer",
+    "DependsOn": [
+      {
+        "UId": "5d2a1c3e-0000-4000-8000-0000000000f1",
+        "Name": "UsrSurgeryBase"
+      }
+    ]
+  }
+}

@@ -45,6 +45,12 @@ public interface IExecutionSession
     Task AdoptPageAsync(string pageName, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Binds a page shown in a modal over the open one (a Freedom UI page a process or a page's own logic opened in a dialog): every element
+    /// line then searches inside the newest dialog, as after 'wait-process-task'. A Classic page is adopted as by 'on': its ids are its own (S62-T06 row 2).
+    /// </summary>
+    Task AdoptPageInDialogAsync(string pageName, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Navigates to a raw path under the base URL, without it having to be a configured page.
     /// Used by 'analyse', which exists precisely to produce that configuration.
     /// </summary>
@@ -125,6 +131,9 @@ public interface IExecutionSession
         IReadOnlyDictionary<string, string> values,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Cancels process runs through <c>ProcessEngineService.svc/CancelExecution</c> (<c>end cancel-runs</c>, S63-T01).</summary>
+    Task CancelProcessRunsAsync(IReadOnlyList<string> runIds, CancellationToken cancellationToken = default);
+
     /// <summary>Whether at least one record of the object matches the OData filter.</summary>
     Task<bool> RecordExistsAsync(string entity, string filter, CancellationToken cancellationToken = default);
 
@@ -139,6 +148,9 @@ public interface IExecutionSession
     /// is set, the record joins the cleanup list and is deleted when the case ends, passed or not.
     /// </summary>
     Task<string> InsertRecordAsync(string entity, IReadOnlyList<RecordAssignment> values, bool keep, CancellationToken cancellationToken = default);
+
+    /// <summary>Writes a file record's content: <c>PUT &lt;entity&gt;(id)/Data</c>, which sets its size and storage as the platform does.</summary>
+    Task PutRecordDataAsync(string entity, string id, byte[] content, CancellationToken cancellationToken = default);
 
     /// <summary>Changes columns of one record over OData.</summary>
     Task UpdateRecordAsync(string entity, string id, IReadOnlyList<RecordAssignment> values, CancellationToken cancellationToken = default);

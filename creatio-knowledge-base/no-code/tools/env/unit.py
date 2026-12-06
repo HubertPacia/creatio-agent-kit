@@ -130,6 +130,8 @@ def cmd_run(a, env_kw) -> int:
         tests = json.loads(Path(a.project).read_text(encoding="utf-8-sig")).get("tests") or {}
     if a.runner:
         tests = {**tests, "runner": a.runner}
+    if a.result is not None:
+        tests = {**tests, "resultParameter": a.result}
     try:
         env = open_environment(a.env, a.project, **env_kw)
         answer = run(env, tests, a.category, a.cls)
@@ -167,6 +169,7 @@ def main(argv=None, **env_kw) -> int:
     r.add_argument("-e", "--env", help="clio environment name")
     r.add_argument("--project", help="project.json: the environment and tests.runner")
     r.add_argument("--runner", help="override tests.runner: a process name or a service path")
+    r.add_argument("--result", help="override tests.resultParameter for a process runner")
     r.add_argument("--evidence", help="write the runner's whole answer to this file")
     r.add_argument("--package", help="the package holding the tests (default project.json tests.package): warn when its dll is stale")
     a = p.parse_args(argv)

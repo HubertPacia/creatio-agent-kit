@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from ..files import dump_json, new_uid, newline_of, read_text, write_text
@@ -49,6 +50,13 @@ CONTROL_OF = {
 # DataValueType codes a grid column carries; the ones not listed render as text (1)
 DVT_CODE = {"Guid": 0, "Text": 1, "Integer": 4, "Float": 5, "Money": 6, "DateTime": 7, "Date": 8, "Time": 9,
             "Lookup": 10, "Boolean": 12, "ShortText": 28, "MediumText": 29, "MaxSizeText": 30, "LongText": 31}
+
+# DataValueType codes written by the 8.2.3 Freedom UI designer for detail grid columns (S62-T05)
+DESIGNER_DVT_CODE = {"Guid": 0, "Text": 1, "Integer": 4, "Float": 5, "Float1": 5, "Float2": 5, "Float3": 5,
+                     "Float4": 5, "Float8": 5, "Money": 6, "DateTime": 7, "Date": 8, "Time": 9,
+                     "Lookup": 10, "Boolean": 12, "ShortText": 27, "MediumText": 28, "LongText": 29, "MaxSizeText": 30}
+
+CONTAINER_TYPES = ("crt.TabContainer", "crt.GridContainer", "crt.FlexContainer", "crt.ExpansionPanel", "crt.TabPanel")
 
 # template -> (asset, parent UId, parent name) of the empty pages clio's create-page writes on 8.2.3
 PAGE_TEMPLATES = {"form": ("FormPage", "3b2e117f-8c6b-4ca5-80a2-7ebb497cddf9", "PageWithTabsFreedomTemplate"),
@@ -305,19 +313,202 @@ class PageSchema(Schema):
 
     @property
     def primary(self) -> str:
-        """Name of the primary data source: `primaryDataSourceName` where the body states it, else PDS,
-        else the one data source of page scope (designer-made pages name it after the object)."""
-        if "SCHEMA_MODEL_CONFIG" in self.sections:
-            named = self.sections["SCHEMA_MODEL_CONFIG"].value.get("primaryDataSourceName")
-        else:
-            named = next((op.get("values", {}).get("primaryDataSourceName") for op in self.section("SCHEMA_MODEL_CONFIG_DIFF").value
-                          if op.get("operation") == "merge" and not op.get("path") and "primaryDataSourceName" in (op.get("values") or {})), None)
+        """Name of the primary data source: `primaryDataSourceName`, `Id` attribute's source, page-scoped source,
+        else PDS, walking parent and lower layers."""
+        return self.main_data_source()
+
+    def main_data_source(self, env=None) -> str:
+        """The data source the primary record binds to, read from this page, its parent chain, or its lower layers."""
+        local = self._local_primary()
+        if local:
+            return local
+        for page in self._model_parents():
+            if primary := page._local_primary():
+                return primary
+        _, folded_attrs, folded_sources, _, _, folded_primary = self._folded_layers(env, include_self=False)
+        return folded_primary or self._primary_from_parts(None, folded_attrs, folded_sources) or "PDS"
+
+    @staticmethod
+    def _named_primary(sections: dict) -> str | None:
+        if "SCHEMA_MODEL_CONFIG" in sections:
+            val = sections["SCHEMA_MODEL_CONFIG"]
+            return val.get("primaryDataSourceName") if isinstance(val, dict) else None
+        ops = sections.get("SCHEMA_MODEL_CONFIG_DIFF")
+        if not isinstance(ops, list):
+            return None
+        for op in ops:
+            if op.get("operation") != "merge":
+                continue
+            path = op.get("path") or []
+            values = op.get("values")
+            if not path and isinstance(values, dict) and "primaryDataSourceName" in values:
+                return values["primaryDataSourceName"]
+            if path == ["primaryDataSourceName"] and isinstance(values, str):
+                return values
+        return None
+
+    @staticmethod
+    def _primary_from_parts(named: str | None, attrs: dict, sources: dict) -> str | None:
         if named:
             return named
-        sources = self.data_sources
-        if "PDS" in sources:
-            return "PDS"
-        return next((k for k, v in sources.items() if v.get("scope") == "page"), "PDS")
+        id_attr = attrs.get("Id") if isinstance(attrs, dict) else None
+        id_path = ((id_attr.get("modelConfig") or {}).get("path") or "") if isinstance(id_attr, dict) else ""
+        if "." in id_path and id_path.endswith(".Id"):
+            return id_path.split(".", 1)[0]
+        if isinstance(sources, dict):
+            page_scoped = [k for k, v in sources.items() if isinstance(v, dict) and v.get("scope") == "page"]
+            if page_scoped:
+                return "PDS" if "PDS" in page_scoped else page_scoped[0]
+            if "PDS" in sources:
+                return "PDS"
+            non_view = [k for k, v in sources.items()
+                        if isinstance(v, dict) and v.get("type") == "crt.EntityDataSource" and v.get("scope") != "viewElement"]
+            if non_view:
+                return non_view[0]
+        return None
+
+    def _local_primary(self) -> str | None:
+        raw_secs = {k: s.value for k, s in self.sections.items()}
+        return self._primary_from_parts(self._named_primary(raw_secs), self.attributes, self.data_sources)
+
+    def _id_attribute_for(self, main_ds: str, folded_attrs: dict | None = None) -> str:
+        """Attribute name bound to `<main_ds>.Id` (default `Id`)."""
+        target = f"{main_ds}.Id"
+        for attrs in (self.attributes, folded_attrs or {}):
+            if isinstance(attrs, dict):
+                if ((attrs.get("Id") or {}).get("modelConfig") or {}).get("path") == target if isinstance(attrs.get("Id"), dict) else False:
+                    return "Id"
+                for k, v in attrs.items():
+                    if isinstance(v, dict) and ((v.get("modelConfig") or {}).get("path") == target):
+                        return k
+        return "Id"
+
+    def _folded_layers(self, env=None, up_to: str | None = None, include_self: bool = True) -> tuple[dict, dict, dict, str | None, list[dict], str | None]:
+        """Fold viewConfigDiff, attributes and dataSources across the page's layers (workspace + optional site `env`).
+        Returns `(folded_view, folded_attrs, folded_sources, base_parent, all_ops, primary_ds)`."""
+        from ..describe.body import copies, read
+        from ..describe.merge import layers_in_order
+        from ..records import quote
+        from .fold import _PARENT_SQL, _deep, _parse_freedom_body, fold
+
+        layers = layers_in_order(self.package.parent, self.name, env, MANAGER)
+        site_ids = {r["package"]: r["id"] for r in copies(env, self.name)} if env is not None else {}
+        if up_to is not None:
+            names = [x.package for x in layers]
+            if up_to in names:
+                layers = layers[:names.index(up_to) + 1]
+            else:
+                direct = self.package.parent / up_to / "Schemas" / self.name
+                if (direct / f"{self.name}.js").is_file():
+                    from ..describe.merge import Layer
+                    layers = [Layer(up_to, direct, False)]
+                elif up_to in site_ids:
+                    from ..describe.merge import Layer
+                    layers = [Layer(up_to, None, False)]
+                else:
+                    avail = ", ".join(names) or "none"
+                    raise KeyError(f"layer {up_to} of {self.name} not found (layers: {avail})"
+                                   + ("" if env is not None else " - pass -e/--env to read from the site"))
+        all_ops: list[dict] = []
+        attrs: dict = {}
+        sources: dict = {}
+        base_parent: str | None = None
+        named_primary: str | None = None
+        seen_self = False
+        for x in layers:
+            if x.package == self.package.name:
+                seen_self = True
+                if not include_self:
+                    continue
+                if not x.replacing and base_parent is None:
+                    base_parent = (self.descriptor.data.get("Parent") or {}).get("Name")
+                all_ops.extend(self.view_config_diff)
+                _deep(attrs, self.attributes)
+                _deep(sources, self.data_sources)
+                named_primary = self._named_primary({k: s.value for k, s in self.sections.items()}) or named_primary
+            elif x.folder is not None and (x.folder / f"{self.name}.js").is_file():
+                pg = PageSchema(x.folder.parent.parent, self.name)
+                if not x.replacing and base_parent is None:
+                    base_parent = (pg.descriptor.data.get("Parent") or {}).get("Name")
+                all_ops.extend(pg.view_config_diff)
+                _deep(attrs, pg.attributes)
+                _deep(sources, pg.data_sources)
+                named_primary = self._named_primary({k: s.value for k, s in pg.sections.items()}) or named_primary
+            elif x.package in site_ids:
+                body = read(env, site_ids[x.package])
+                if body.strip():
+                    ops, la, ls = _parse_freedom_body(body)
+                    all_ops.extend(ops)
+                    _deep(attrs, la)
+                    _deep(sources, ls)
+                    m_mc = re.search(r"/\*\*SCHEMA_MODEL_CONFIG(_DIFF)?\*/(.*?)/\*\*SCHEMA_MODEL_CONFIG\1\*/", body, re.S)
+                    if m_mc:
+                        sec_name = "SCHEMA_MODEL_CONFIG" + (m_mc.group(1) or "")
+                        sec_val = json.loads(re.sub(r",(\s*[\]}])", r"\1", strip_comments(m_mc.group(2))))
+                        named_primary = self._named_primary({sec_name: sec_val}) or named_primary
+        if include_self and not seen_self and up_to is None:
+            if not self.replacing and base_parent is None:
+                base_parent = (self.descriptor.data.get("Parent") or {}).get("Name")
+            all_ops.extend(self.view_config_diff)
+            _deep(attrs, self.attributes)
+            _deep(sources, self.data_sources)
+            named_primary = self._named_primary({k: s.value for k, s in self.sections.items()}) or named_primary
+        if base_parent is None and not self.replacing:
+            base_parent = (self.descriptor.data.get("Parent") or {}).get("Name")
+        if base_parent is None and env is not None:
+            rows = env.sql(_PARENT_SQL.format(name=quote(self.name)))
+            base_parent = rows[0].get("parent") if rows else None
+        primary_ds = self._primary_from_parts(named_primary, attrs, sources)
+        return fold(all_ops), attrs, sources, base_parent, all_ops, primary_ds
+
+    def default_tab(self, env=None) -> str:
+        """First tab container found in the folded page (template tabs + folded `crt.TabContainer`), else a stop naming the containers."""
+        from .catalog import TEMPLATE_ELEMENTS
+
+        folded, _, _, base_parent, all_ops, _ = self._folded_layers(env)
+        toggle_panels = {"CardToggleTabPanel"} if base_parent == "PageWithTabsFreedomTemplate" else set()
+        for code, el in folded.items():
+            if el.get("removed"):
+                continue
+            vals = el.get("values") or {}
+            if vals.get("type") == "crt.TabPanel" and vals.get("mode") == "toggle":
+                toggle_panels.add(code)
+            if vals.get("type") == "crt.ButtonToggleGroup" and vals.get("for"):
+                toggle_panels.add(vals["for"])
+        tabs: list[str] = []
+        for entry in TEMPLATE_ELEMENTS.get(base_parent or "", []):
+            if entry.get("type") == "Tab" and not (folded.get(entry["code"]) or {}).get("removed"):
+                tabs.append(entry["code"])
+        for code, el in folded.items():
+            if el.get("removed") or code in tabs:
+                continue
+            if (el.get("values") or {}).get("type") == "crt.TabContainer" and el.get("parent") not in toggle_panels:
+                tabs.append(code)
+        if tabs:
+            return tabs[0]
+        containers: list[str] = []
+        for code, el in folded.items():
+            if not el.get("removed") and (el.get("values") or {}).get("type") in CONTAINER_TYPES and code not in containers:
+                containers.append(code)
+        for op in all_ops:
+            par = op.get("parentName")
+            if par and not (folded.get(par) or {}).get("removed") and par not in containers:
+                containers.append(par)
+        raise KeyError(f"{self.name} has no tab container; pass --tab <Container> (containers: {', '.join(containers) or 'none'})")
+
+    def _model_parents(self) -> Iterator[PageSchema]:
+        """Yield local client schemas along the descriptor's parent UID chain."""
+        page = self
+        seen = {self.descriptor.data["UId"].lower()}
+        while uid := ((page.descriptor.data.get("Parent") or {}).get("UId") or "").lower():
+            if uid in seen:
+                break
+            seen.add(uid)
+            hit = next((s for s in self.workspace.find(uid, MANAGER) if s["uid"] == uid), None)
+            if hit is None or not (hit["dir"] / f"{hit['name']}.js").is_file():
+                break
+            page = PageSchema(hit["dir"].parent.parent, hit["name"])
+            yield page
 
     @property
     def replacing(self) -> str | None:
@@ -328,7 +519,12 @@ class PageSchema(Schema):
     @property
     def entity(self) -> str | None:
         """The object of the page's primary data source."""
-        return ((self.data_sources.get(self.primary) or {}).get("config") or {}).get("entitySchemaName")
+        primary = self.primary
+        entity = ((self.data_sources.get(primary) or {}).get("config") or {}).get("entitySchemaName")
+        if entity:
+            return entity
+        return next((entity for page in self._model_parents()
+                     if (entity := ((page.data_sources.get(primary) or {}).get("config") or {}).get("entitySchemaName"))), None)
 
     # -- reading ---------------------------------------------------------------- #
 
@@ -501,8 +697,266 @@ class PageSchema(Schema):
             "config": {"entitySchemaName": entity, "attributes": {c: {"path": c} for c in columns}},
         }
         if master:
-            self.dependencies_w().setdefault(ds, []).append({"attributePath": master, "relationPath": f"{self.primary}.Id"})
+            self.dependencies_w().setdefault(ds, []).append({"attributePath": master, "relationPath": f"{self.main_data_source(env)}.Id"})
         return op
+
+    def add_detail(self, name: str, entity: str, columns: list[str], master: str, tab: str | None = None,
+                   before: str | None = None, editable: bool = False, add_button: bool = False,
+                   captions: dict[str, str] | str | None = None, rows: int = 6, entity_page: str | None = None,
+                   env=None) -> dict:
+        """The Freedom designer's detail (S62-T05, matching the 8.2.3 export): an `ExpansionPanel` with its title resource,
+        a toolbar (refresh; add button optional), a `crt.DataGrid` with `editable.itemsCreation`, a `viewElement` data source
+        with its dependency on the page's main data source (`<MainDS>.Id`), and collection attribute paths."""
+        if self.has(name):
+            raise KeyError(f"{self.name} already has an element {name}")
+        known = self.workspace.columns(entity)
+        missing = [c for c in columns + ([master] if master else []) if c not in known]
+        if missing:
+            raise KeyError(f"{entity} has no column {', '.join(missing)}")
+        folded_view, folded_attrs, _, _, _, _ = self._folded_layers(env)
+        index = None
+        if before:
+            parent, index = self._place_of(before, env)
+            if tab and tab != parent:
+                raise ValueError(f"--before {before} is in {parent}, not {tab}")
+        elif tab:
+            parent = tab
+        else:
+            parent = self.default_tab(env)
+        main_ds = self.main_data_source(env)
+        id_attr = self._id_attribute_for(main_ds, folded_attrs)
+        p = name[:-4] if name.endswith("List") and len(name) > 4 else name
+        ds = f"{name}DS"
+
+        def put(el_name: str, values: dict, parent_: str, prop: str, at: int) -> dict:
+            if self.has(el_name):
+                raise KeyError(f"{self.name} already has an element {el_name}")
+            op = {"operation": "insert", "name": el_name, "values": values, "parentName": parent_, "propertyName": prop, "index": at}
+            self.view_config_diff.append(op)
+            return op
+
+        # Title resource string in every requested culture (default: entity caption, else detail name)
+        title_key = f"{p}ExpansionPanel_title"
+        if isinstance(captions, dict) and captions:
+            first_c, first_t = next(iter(captions.items()))
+            self.ensure_resource_string(title_key, first_t, first_c)
+            for c, t in captions.items():
+                self.resources.set(f"LocalizableStrings.{title_key}.Value", t, [c])
+        else:
+            title_text = captions if isinstance(captions, str) and captions else self._entity_caption(entity) or name
+            self.ensure_resource_string(title_key, title_text)
+
+        parent_type = ((folded_view.get(parent) or {}).get("values") or {}).get("type")
+        is_grid_parent = parent_type == "crt.GridContainer" or parent == "GeneralInfoTabContainer"
+        panel_layout = {"column": 1, "row": self._next_row(parent), "colSpan": 1, "rowSpan": 1} if is_grid_parent else {}
+        panel_op = put(
+            f"{p}ExpansionPanel",
+            {
+                "layoutConfig": panel_layout,
+                "type": "crt.ExpansionPanel",
+                "tools": [],
+                "items": [],
+                "title": f"#ResourceString({title_key})#",
+                "toggleType": "default",
+                "togglePosition": "before",
+                "expanded": True,
+                "labelColor": "auto",
+                "fullWidthHeader": False,
+                "titleWidth": 20,
+                "padding": {"top": "small", "bottom": "small", "left": "none", "right": "none"},
+                "fitContent": True,
+                "visible": True,
+                "alignItems": "stretch",
+            },
+            parent, "items", len(self._siblings(parent)) if index is None else index,
+        )
+        put(
+            f"{p}ToolsContainer",
+            {
+                "type": "crt.GridContainer",
+                "rows": "minmax(max-content, 24px)",
+                "columns": ["minmax(32px, 1fr)"],
+                "gap": {"columnGap": "large", "rowGap": 0},
+                "styles": {"overflow-x": "hidden"},
+                "items": [],
+            },
+            f"{p}ExpansionPanel", "tools", 0,
+        )
+        put(
+            f"{p}ToolsFlexContainer",
+            {
+                "type": "crt.FlexContainer",
+                "direction": "row",
+                "gap": "none",
+                "alignItems": "center",
+                "items": [],
+                "layoutConfig": {"colSpan": 1, "column": 1, "row": 1, "rowSpan": 1},
+            },
+            f"{p}ToolsContainer", "items", 0,
+        )
+        tool_idx = 0
+        if add_button:
+            add_key = f"{p}AddButton_caption"
+            self.ensure_resource_string(add_key, "New")
+            params: dict = {"entityName": entity}
+            if entity_page:
+                params["entityPageName"] = entity_page
+            if master:
+                params["defaultValues"] = [{"attributeName": master, "value": f"${id_attr}"}]
+            put(
+                f"{p}AddButton",
+                {
+                    "type": "crt.Button",
+                    "caption": f"#ResourceString({add_key})#",
+                    "icon": "add-button-icon",
+                    "iconPosition": "only-icon",
+                    "color": "default",
+                    "size": "medium",
+                    "clicked": {"request": "crt.CreateRecordRequest", "params": params},
+                },
+                f"{p}ToolsFlexContainer", "items", tool_idx,
+            )
+            tool_idx += 1
+        refresh_key = f"{p}RefreshButton_caption"
+        self.ensure_resource_string(refresh_key, "Refresh")
+        put(
+            f"{p}RefreshButton",
+            {
+                "type": "crt.Button",
+                "caption": f"#ResourceString({refresh_key})#",
+                "icon": "reload-icon",
+                "iconPosition": "only-icon",
+                "color": "default",
+                "size": "medium",
+                "clicked": {"request": "crt.LoadDataRequest", "params": {"config": {"loadType": "reload"}, "dataSourceName": ds}},
+            },
+            f"{p}ToolsFlexContainer", "items", tool_idx,
+        )
+        put(
+            f"{p}ListContainer",
+            {
+                "type": "crt.GridContainer",
+                "rows": "minmax(max-content, 32px)",
+                "columns": ["minmax(32px, 1fr)", "minmax(32px, 1fr)"],
+                "gap": {"columnGap": "large", "rowGap": 0},
+                "styles": {"overflow-x": "hidden"},
+                "items": [],
+            },
+            f"{p}ExpansionPanel", "items", 0,
+        )
+        editable_cfg = {"enable": True, "itemsCreation": True, "floatingEditPanel": True} if editable else {"enable": False, "itemsCreation": False}
+        grid_cols = [
+            {
+                "id": new_uid(),
+                "code": f"{ds}_{c}",
+                "caption": f"#ResourceString({ds}_{c})#",
+                "dataValueType": DESIGNER_DVT_CODE.get(known[c][0], 1),
+                **({"referenceSchemaName": known[c][1]} if known[c][1] else {}),
+            }
+            for c in columns
+        ]
+        put(
+            name,
+            {
+                "type": "crt.DataGrid",
+                "layoutConfig": {"colSpan": 2, "column": 1, "row": 1, "rowSpan": rows},
+                "features": {
+                    "rows": {"selection": {"enable": True, "multiple": True}},
+                    "editable": editable_cfg,
+                },
+                "items": f"${name}",
+                "primaryColumnName": f"{ds}_Id",
+                "columns": grid_cols,
+                "placeholder": False,
+                "visible": True,
+                "fitContent": True,
+            },
+            f"{p}ListContainer", "items", 0,
+        )
+        self._added("attributes")[name] = {
+            "isCollection": True,
+            "modelConfig": {"path": ds},
+            "viewModelConfig": {
+                "attributes": {
+                    **{f"{ds}_{c}": {"modelConfig": {"path": f"{ds}.{c}"}} for c in columns},
+                    f"{ds}_Id": {"modelConfig": {"path": f"{ds}.Id"}},
+                }
+            },
+        }
+        self._added("dataSources")[ds] = {
+            "type": "crt.EntityDataSource",
+            "scope": "viewElement",
+            "config": {"entitySchemaName": entity, "attributes": {c: {"path": c} for c in columns}},
+        }
+        if master:
+            self.dependencies_w().setdefault(ds, []).append({"attributePath": master, "relationPath": f"{main_ds}.Id"})
+        return panel_op
+
+    def extend_grid(self, grid: str, columns: list[str], from_layer: str | None = None, env=None) -> dict:
+        """Add column(s) to a grid defined by a lower layer (S62-T05): writes the `merge` of the re-declared `columns` array,
+        the `viewModelConfig.attributes` paths, and the `dataSources.<DS>.config.attributes` paths."""
+        folded_view, folded_attrs, folded_sources, _, _, _ = self._folded_layers(env, up_to=from_layer, include_self=from_layer is None)
+        el = folded_view.get(grid)
+        if not el or el.get("removed"):
+            raise KeyError(f"grid {grid} not found in lower layers of {self.name}"
+                           + ("" if env is not None else " - pass -e/--env or --from-layer"))
+        values = el.get("values") or {}
+        base_cols = copy.deepcopy(values.get("columns") or [])
+        items_ref = values.get("items", "")
+        attr_name = items_ref[1:] if isinstance(items_ref, str) and items_ref.startswith("$") else grid
+        ds = ((folded_attrs.get(attr_name) or {}).get("modelConfig") or {}).get("path") or f"{grid}DS"
+        entity = ((folded_sources.get(ds) or {}).get("config") or {}).get("entitySchemaName")
+        known = self.workspace.columns(entity) if entity and self.workspace.find(entity, "EntitySchemaManager") else {}
+        if known:
+            missing = [c for c in columns if c not in known]
+            if missing:
+                raise KeyError(f"{entity} has no column {', '.join(missing)}")
+        existing_codes = {c.get("code") for c in base_cols if isinstance(c, dict)}
+        existing_paths = {c.get("path") for c in base_cols if isinstance(c, dict) and c.get("path")}
+        for c in columns:
+            if f"{ds}_{c}" in existing_codes or c in existing_paths:
+                raise ValueError(f"{grid} already has column {c}")
+        new_cols = [
+            {
+                "id": new_uid(),
+                "code": f"{ds}_{c}",
+                "caption": f"#ResourceString({ds}_{c})#",
+                "dataValueType": DESIGNER_DVT_CODE.get(known[c][0], 1) if c in known else 1,
+                **({"referenceSchemaName": known[c][1]} if c in known and known[c][1] else {}),
+            }
+            for c in columns
+        ]
+        merged_cols = base_cols + new_cols
+        existing_merge = next((op for op in self.view_config_diff if op.get("operation") == "merge" and op.get("name") == grid), None)
+        if existing_merge is not None:
+            existing_merge.setdefault("values", {})["columns"] = merged_cols
+            view_op = existing_merge
+        else:
+            view_op = {"operation": "merge", "name": grid, "values": {"columns": merged_cols}}
+            self.view_config_diff.append(view_op)
+        if "SCHEMA_VIEW_MODEL_CONFIG" in self.sections:
+            vm_attrs = self.attributes_w().setdefault(attr_name, {}).setdefault("viewModelConfig", {}).setdefault("attributes", {})
+        else:
+            vm_attrs = self._new_merge("SCHEMA_VIEW_MODEL_CONFIG_DIFF", ["attributes", attr_name, "viewModelConfig", "attributes"])
+        for c in columns:
+            vm_attrs[f"{ds}_{c}"] = {"modelConfig": {"path": f"{ds}.{c}"}}
+        if "SCHEMA_MODEL_CONFIG" in self.sections:
+            ds_attrs = self.data_sources_w().setdefault(ds, {}).setdefault("config", {}).setdefault("attributes", {})
+        else:
+            ds_attrs = self._new_merge("SCHEMA_MODEL_CONFIG_DIFF", ["dataSources", ds, "config", "attributes"])
+        for c in columns:
+            ds_attrs[c] = {"path": c}
+        return view_op
+
+    def _entity_caption(self, entity: str) -> str | None:
+        for hit in self.workspace.find(entity, "EntitySchemaManager"):
+            try:
+                cap = Resources(hit["dir"].parent.parent / "Resources" / f"{entity}.Entity").get("Caption", self.culture)
+                if cap:
+                    return cap
+            except OSError:
+                continue
+        return None
 
     def _panel(self, grid: dict, title: str, entity: str, entity_page: str | None, master: str | None, add_button: bool,
                editable: bool, known: dict, parent: str, row: int, index: int | None) -> None:

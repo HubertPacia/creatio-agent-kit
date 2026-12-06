@@ -206,8 +206,10 @@ def validate(filter: str = "", package: str = "", project: str = "") -> str:
 
 
 @mcp.tool()
-def run(filter: str = "", verbose: bool = False, task_folder: str = "", task: str = "", package: str = "", project: str = "") -> str:
-    """Runs the cases against the configured environment and returns the report, its first line the site (`site: <url> (clio <env>)`). filter: part of a case name; runs everything when empty.
+def run(filter: str = "", verbose: bool = False, task_folder: str = "", task: str = "", package: str = "", project: str = "", env: str = "") -> str:
+    """Runs the cases and returns the report, its first line the site (`site: <env>`; the URL host only with `reportEnvironment` on). filter: part of a case name; runs everything when empty.
+    The site: env (a clio environment name: its address, login and password), else project's environment (url, login, password,
+    clioName; `# dev-only` cases only when it says "mayBreak": true), else Configuration/creatio.env.config.json.
     task_folder: the loop's task folder - every case writes <task_folder>/evidence/<AC>-report-N.txt (from its `# ac:` line) and a draft
     report row; task: the task id named in that evidence.
     package: re-test a package - `dotnet test` of <workspace>/tests/<package>/unit (when it holds a project), then the cases of its
@@ -216,7 +218,8 @@ def run(filter: str = "", verbose: bool = False, task_folder: str = "", task: st
     tests/; empty: the env config's folders (written by project.py sync --project) name the package's folder.
     HTTP calls use httpTimeoutSeconds from Configuration/run.config.json (default 180).
     A `# framework:` case is never started; it is listed under `Not runnable (framework gaps):` and does not change the exit code."""
-    args = (["--filter", filter] if filter else []) + (["--verbose"] if verbose else []) + _package_args(package, project)
+    args = (["--filter", filter] if filter else []) + (["--verbose"] if verbose else []) + (["--package", package] if package else [])
+    args += (["--project", project] if project else []) + (["--env", env] if env else [])
     args += (["--task-folder", task_folder] if task_folder else []) + (["--task", task] if task else [])
     out = _cli(args)
     # the answer begins with the site the run hit, ahead of a rebuild note (the env config is shared, gap 70)

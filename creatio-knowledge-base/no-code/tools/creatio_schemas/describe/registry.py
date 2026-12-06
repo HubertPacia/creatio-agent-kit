@@ -96,7 +96,8 @@ KINDS: list[Kind] = [
     Kind("page", PageSchema, lambda p, n, d: _manager(d) == "ClientUnitSchemaManager" and _is_freedom_page(p, n), PageSchema, _page_summary, q.PAGE,
          rename=lambda s: "mobile" if getattr(s, "mobile", False) else "page", tool="pages/pages.py"),
     Kind("classic", ClassicSchema, lambda p, n, d: _manager(d) == "ClientUnitSchemaManager" and ClassicSchema.is_classic(p, n), ClassicSchema,
-         lambda s: s.summary(), q.CLASSIC, tool="classicui/classicui.py"),
+         lambda s: s.summary(), q.CLASSIC,
+         rename=lambda s: "related-page" if s.dir.name.endswith("RelatedPage") else "classic", tool="classicui/classicui.py"),
     Kind("service", GenericItem, lambda p, n, d: _manager(d) == "ServiceSchemaManager", GenericItem, _service_summary, {}, rename=lambda g: g.kind),
 ]
 FALLBACK = Kind("schema", GenericItem, lambda p, n, d: d is not None, GenericItem, _files_summary, {}, rename=lambda g: g.kind)

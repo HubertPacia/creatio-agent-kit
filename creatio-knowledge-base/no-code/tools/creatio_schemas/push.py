@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 from .clio import Clio
 from .environment import pin_note, pinned_version
-from .files import read_text, write_text
+from .files import dump_json, read_text, write_text
 from .schema import Descriptor
 from .transport import open_transport
 
@@ -86,7 +86,7 @@ def _task_conflicts(tasks: Path, current: Path, paths: list[str]) -> list[str]:
     tasks, current = tasks.resolve(), current.resolve()
     if not tasks.is_dir() or not current.is_dir() or current.parent != tasks:
         there = sorted(d.name for d in tasks.iterdir() if d.is_dir()) if tasks.is_dir() else []
-        raise RuntimeError(f"the current task must be a folder directly under the tasks folder {tasks}: no {current.name!r} there; "
+        raise RuntimeError(f"--task accepts a folder name or path directly under the tasks folder {tasks}: no {current.name!r} there; "
                            f"pass one of: {', '.join(there[:20]) + (' ...' if len(there) > 20 else '') or '(no folders)'}")
     conflicts = []
     for task in sorted(tasks.iterdir()):
@@ -107,6 +107,22 @@ def _task_conflicts(tasks: Path, current: Path, paths: list[str]) -> list[str]:
         if hits:
             conflicts.append(f"{task.name}: {', '.join(hits)}")
     return conflicts
+
+
+def _descriptor_date_only(package: Path, name: str) -> bool:
+    """Whether a tracked descriptor differs from HEAD only in its root timestamp."""
+    path = package / name
+    if path.name != "descriptor.json" or not path.is_file():
+        return False
+    try:
+        before = json.loads(_git(package, ["show", f"HEAD:./{name}"]).lstrip("\ufeff"))
+        after = json.loads(read_text(path)[0])
+        root = next(iter(after))
+        old_date = before[root].pop("ModifiedOnUtc")
+        new_date = after[root].pop("ModifiedOnUtc")
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return False
+    return old_date != new_date and before == after
 
 
 def _touch_dates(descriptors: dict[str, Path], root: str, what: str) -> list[str]:
@@ -186,6 +202,7 @@ SITE_MANAGER_SQL = ('select s."ManagerName" from "SysSchema" s join "SysPackage"
                     "where p.\"UId\" = '{uid}' and s.\"Name\" = '{schema}'")
 SITE_SCHEMAS_SQL = ('select s."Name" "Schema", s."UId"::text "UId" from "SysSchema" s join "SysPackage" p on p."Id" = s."SysPackageId" '
                     "where p.\"UId\" = '{uid}'")
+SITE_PACKAGE_SQL = 'select "Name" from "SysPackage" where "Name" = \'{name}\' limit 1'
 
 
 # SysSchema has no PackageUId on 8.x: the package is SysPackageId -> SysPackage.Id, whose UId the descriptor holds.
@@ -236,21 +253,19 @@ def drift_line(package: Path, row: dict) -> str:
     return f"{line}; {'site' if site > wc else 'working copy'} newer by {_span(site - wc)}, working copy {when})"
 
 
-def _same_as_working_copy(package: Path, row: dict, by_body: bool = False) -> bool:
-    """A site schema newer than the commit is this push's own when the folder's descriptor is dated at or after it (downloaded
-    from that state, maybe edited since: nothing of the site's is lost), or when its MetaData and largest body have the md5 of
-    the folder's metadata.json and .js/.cs (line endings tolerated) and it is not `IsChanged` (the push clears it; a designer
-    save sets it - E10's one real change was such a page)."""
+def _body_difference(package: Path, row: dict) -> str | None:
+    """Describe the first differing schema part, allowing line ending conversions."""
     from .verify import _body_file, _compare
     folder = package / "Schemas" / str(row.get("Name"))
-    if _dated_after(folder / "descriptor.json", row.get("modifiedOn")):
-        return True
-    if not by_body and str(row.get("isChanged")).lower() in ("true", "1"):
-        return False
     meta, body = folder / "metadata.json", _body_file(folder, folder.name)
-    if not row.get("meta") or not meta.is_file() or _compare(str(row["meta"]), meta.read_bytes()) not in (None, "line endings"):
-        return False
-    return body is None or not row.get("content") or _compare(str(row["content"]), body.read_bytes()) in (None, "line endings")
+    for part, path in (("meta", meta), ("content", body)):
+        if part == "content" and path is None:
+            continue
+        site = str(row.get(part) or "")
+        local = _compare(site, path.read_bytes()) if path.is_file() else "missing"
+        if local not in (None, "line endings"):
+            return f"differs from the working copy (site md5 {site or 'missing'}, local md5 {local})"
+    return None
 
 
 def _folder_uids(package: Path) -> dict[str, str]:
@@ -374,6 +389,10 @@ def fill_dependencies(package: Path, rows_of, add=(), dry_run: bool = False, *, 
             if entry is None:
                 entries.append(new)
             else:
+                new = {**entry}
+                for key, value in (("UId", row["UId"]), ("PackageVersion", row["Version"])):
+                    if not new.get(key):
+                        new[key] = str(value)
                 entries[entries.index(entry)] = new
             lines.append(f"{'filled' if entry else 'added'} {n}: UId {new['UId']} PackageVersion {new['PackageVersion']}")
     if not dry_run and any(l.startswith(("filled", "added")) for l in lines):
@@ -560,14 +579,17 @@ def _same(site, package) -> bool:
         return a.lower() == b.lower() or {a.lower(), b.lower()} <= {"true", "1"} or {a.lower(), b.lower()} <= {"false", "0", ""}
 
 
-def binding_overwrites(package: Path, rows_of) -> tuple[list[str], list[str]]:
+def binding_overwrites(package: Path, rows_of, empty=()) -> tuple[list[str], list[str]]:
     """([`<object> <key>: <Column> site <v> -> package <v>`], [notes]) for the rows of every `Data/<Name>` binding whose
     key exists on the site with another value in a column the binding writes. `rows_of(sql)` runs a select."""
     from .data.binding import LOOKUP_TYPES, DataBinding
     from .files import DVT_OF
     from .records import ident
     lines, notes = [], []
-    for b in DataBinding.all(package):
+    for descriptor in sorted(package.glob("Data/*/descriptor.json")):
+        if descriptor.parent / "data.json" in empty:
+            continue
+        b = DataBinding(package, descriptor.parent.name)
         keys = b.key_columns or (["Id"] if "Id" in b.columns else [])
         if not keys:
             notes.append(f"{b.name}: no key column, not compared")
@@ -724,6 +746,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     statements.append(LOCALIZABLE_CLEAR.format(uid=str(descriptor.get("UId") or "").replace("'", "''")))  # D82
     commit, changed, compilation_log = None, None, ""
     built_bin = None  # the site version's binaries --build used: the script compile check takes them too
+    empty_bindings = []
 
     def command(args):  # a dry run prints the clio command each step would send
         log("  " + subprocess.list2cmdline(["clio", *args]))
@@ -746,11 +769,12 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         if root is None:
             changed = []
             return
-        commit = _git(package, ["log", "-1", "--format=%cI", "--", str(package)]).strip()
-        if not commit:
-            raise RuntimeError("package has no git commit; drift cannot be checked")
+        commit = ""
+        if _git(package, ["rev-parse", "--revs-only", "HEAD"]).strip():
+            commit = _git(package, ["log", "-1", "--format=%cI", "--", str(package)]).strip()
         try:
-            datetime.fromisoformat(commit.replace("Z", "+00:00"))
+            if commit:
+                datetime.fromisoformat(commit.replace("Z", "+00:00"))
         except ValueError as exc:
             raise RuntimeError(f"invalid git commit timestamp: {commit}") from exc
         changed = _changed_files(package)
@@ -763,19 +787,20 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             raise RuntimeError("designer-owned: pull it first (describe.py review <pkg> after clio pull-pkg)")
         if skip_drift:
             return "skipped"
-        if dry_run:
-            log(f"  git log -1 --format=%cI -- {package}")
-            log(f'  clio execute-sql-script -f <drift.sql> -v json -d <result.json> -e {env}')
-            return "dry run"
-        git_context()
-        if commit is None:
-            return "skipped (no git)"
         try:
-            uid = str(uuid.UUID(descriptor["UId"]))
-        except (KeyError, ValueError, TypeError) as exc:
-            raise RuntimeError("package descriptor has no valid UId") from exc
-        query = DRIFT_SQL.format(uid=uid, commit=commit)
-        try:
+            if not via.sql(SITE_PACKAGE_SQL.format(name=pkg_name.replace("'", "''"))):
+                return f"skipped - the site has no {pkg_name} yet"
+            git_context()
+            if commit is None:
+                return "skipped (no git)"
+            if not commit:
+                return "skipped (no git commit)"
+            try:
+                uid = str(uuid.UUID(descriptor["UId"]))
+            except (KeyError, ValueError, TypeError) as exc:
+                raise RuntimeError("package descriptor has no valid UId") from exc
+            # ModifiedOn holds UTC without a zone; a zoned git stamp (+02:00) compared raw would hide two hours
+            query = DRIFT_SQL.format(uid=uid, commit=utc_literal(commit).replace("Z", ""))
             candidates = via.schemas(uid, where=f"ModifiedOn gt {utc_literal(commit)}") if direct else None
             rows = via.sql(query) if candidates is None or candidates else []
         except RuntimeError as exc:
@@ -783,14 +808,30 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
                 raise
             detail(f"  {exc}")
             return "not checked (clio returned no result)"
-        foreign = [r for r in rows if not _same_as_working_copy(package, r)]
+        foreign = []
+        for row in rows:
+            name = row["Name"]
+            difference = _body_difference(package, row)
+            if _dated_after(package / "Schemas" / name / "descriptor.json", row.get("modifiedOn")):
+                reason = "working copy descriptor is at least as recent as the site"
+            elif str(row.get("isChanged")).lower() in ("true", "1"):
+                reason = f"modified by another user at {row.get('modifiedOn') or '?'}"
+                if difference:
+                    reason += f"; {difference}"
+                foreign.append(row)
+            elif difference:
+                reason = difference
+                foreign.append(row)
+            else:
+                reason = "same body, later date: not drift"
+            log(f"  {name}: {reason}")
         if keep:  # shared: the named schemas stay as the site has them, so the folder must already hold the site's copy
             if not force:
                 raise RuntimeError("--keep-site needs --force")
             if mode != "shared":
                 raise RuntimeError(f"--keep-site is for shared packages ({pkg_name} is {mode}-owned)")
             unknown = sorted(keep - {r["Name"] for r in rows})
-            stale = sorted(r["Name"] for r in rows if r["Name"] in keep and not _same_as_working_copy(package, r, by_body=True))
+            stale = sorted(r["Name"] for r in rows if r["Name"] in keep and _body_difference(package, r))
             if unknown or stale:
                 raise RuntimeError("--keep-site: " + "; ".join(([f"not drifted: {', '.join(unknown)}"] if unknown else [])
                                    + ([f"the folder differs from the site, refresh it first (clio pull-pkg, describe.py review): {', '.join(stale)}"] if stale else [])))
@@ -850,10 +891,16 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
     def bindings():
         if not (package / "Data").is_dir():
             return "not needed"
+        for path in sorted(package.glob("Data/*/data.json")):
+            if not (path.parent / "descriptor.json").is_file() or path.stat().st_size:
+                continue
+            empty_bindings.append(path)
         if dry_run:
+            for path in empty_bindings:
+                log(f"  {path.parent.name}: zero-byte data.json would be written as an empty binding")
             log(f'  select <key and bound columns> from "<object>" where <binding keys> -e {env}  (each Data/<Name>)')
             return "dry run"
-        lines, notes = binding_overwrites(package, via.sql)
+        lines, notes = binding_overwrites(package, via.sql, empty_bindings)
         # The install writes only the force-update columns of a row that exists (verified on the test site, S33-T01).
         forced = [line for line in lines if line.endswith("(force update)")]
         kept = [line for line in lines if not line.endswith("(force update)")]
@@ -904,11 +951,17 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             if commit is None:
                 return "skipped (no git; schema_impact is the lock between tasks)"
         if task is None:
-            raise RuntimeError("--task is required when a tasks folder is configured")
+            raise RuntimeError("--task is required when a tasks folder is configured; pass a folder name or path")
         if dry_run:
             log(f"  git status --porcelain -- {package}")
             return "dry run"
-        conflicts = _task_conflicts(folder, resolve_task(task, tasks, project), changed)
+        ignored = {path for path in changed if _descriptor_date_only(package, path)}
+        if ignored:
+            log(f"  {len(ignored)} descriptors differ by date only: ignored")
+        owned_paths = [path for path in changed if path not in ignored]
+        owned_paths.extend(path.relative_to(package).as_posix() for path in empty_bindings
+                           if path.relative_to(package).as_posix() not in changed)
+        conflicts = _task_conflicts(folder, resolve_task(task, tasks, project), owned_paths)
         if conflicts:
             raise RuntimeError("; ".join(conflicts))
         return "ok"
@@ -921,12 +974,22 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             log("  update ModifiedOnUtc for changed SQL scripts")
             return "dry run"
         git_context()
-        if commit is None:
-            return "skipped (no git)"
+        if not commit:
+            return f"skipped - no committed base for {pkg_name}"
         names = _touch_sql_dates(package, changed)
         return ", ".join(names) if names else "not needed"
 
     def process_dates():
+        if not dry_run and empty_bindings:
+            git_context()
+            for path in empty_bindings:
+                if path.stat().st_size:
+                    raise RuntimeError(f"{path.parent.name}: data.json changed during push preparation")
+                write_text(path, dump_json({"PackageData": []}), True)
+                log(f"  {path.parent.name}: zero-byte data.json written as an empty binding")
+                relative = path.relative_to(package).as_posix()
+                if relative not in changed:
+                    changed.append(relative)
         if skip_sql_dates:
             return "skipped"
         if dry_run:
@@ -934,9 +997,9 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
             log("  update ModifiedOnUtc for changed bindings")
             return "dry run"
         git_context()
-        deps = dependency_changes(package) if commit is not None else "no git"
+        deps = dependency_changes(package) if commit else "no git"
         moved = not isinstance(deps, str) and any(d.startswith("package:") for d in deps[0] + deps[1])
-        names = _touch_process_dates(package, changed if commit is not None else None, moved)
+        names = _touch_process_dates(package, changed if commit else None, moved)
         return ", ".join(names) if names else "not needed"
 
     def clear():
@@ -1185,7 +1248,7 @@ def _push(package: Path, env: str, clio: Clio, probe: bool, dry_run: bool, log, 
         log("probes: ok" + (f" ({len(skipped)} skipped: {', '.join(skipped)})" if skipped else ""))
 
     if dry_run:
-        log(f"dry run of {pkg_name} -> {env}: {ran} of {len(steps)} steps would run, nothing sent")
+        log(f"dry run of {pkg_name} -> {env}: {ran} of {len(steps)} steps selected, no writes")
         return 0
     log(f"pushed {pkg_name} to {env} in {int(time.monotonic() - start)} s")
     return 0

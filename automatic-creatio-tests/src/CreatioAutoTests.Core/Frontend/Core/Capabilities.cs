@@ -200,6 +200,13 @@ public interface IRowed : IUiElement
     Task DeleteRowAsync(IReadOnlyList<Execution.RecordAssignment> cells, CancellationToken cancellationToken = default);
 }
 
+/// <summary>The element can tell how a row is drawn: the computed style of the row and its cells (<c>check-row ... has style</c>, S63-T05).</summary>
+public interface IRowStyled : IRowed
+{
+    /// <summary>The computed value of the CSS property on the matching row and its cells, joined by <c> | </c>; null when no row matches.</summary>
+    Task<string?> RowStyleAsync(IReadOnlyList<Execution.RecordAssignment> cells, string property, CancellationToken cancellationToken = default);
+}
+
 /// <summary>
 /// The element can also name a row by its place, counted from 1, and count its rows: a list whose cells a script
 /// does not know (<c>open-row X first</c>, <c>select-row X row 3</c>, <c>check-row X count gt 0</c>).

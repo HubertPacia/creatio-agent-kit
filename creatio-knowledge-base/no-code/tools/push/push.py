@@ -4,7 +4,7 @@ Push a package to an environment: clear IsChanged, push-pkg, check compilation, 
 
     python push.py <package> -e <environment>          push and check
     python push.py <package> -e <environment> --probe  also run probes
-    python push.py <package> -e <environment> --dry-run print commands only
+    python push.py <package> -e <environment> --dry-run check drift and print planned commands
     python push.py <package> -e <environment> --bin <Terrasoft.WebApp/bin>   compile script tasks against these assemblies
     python push.py <package> -e <environment> --build [--project <project.json>]  first build Files/Bin/<Pkg>.dll against the site version's bin
     python push.py verify <package> -e <environment> [<Schema> ...] [--bin ..] [--project <project.json>]  is the site running this code: one line per schema; exit 1
@@ -145,10 +145,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("package", help="path to the package folder, or its name (packages/<name> here or next to --project)")
     p.add_argument("-e", "--env", required=True, help="clio environment name")
     p.add_argument("--probe", action="store_true", help="run probes for each schema")
-    p.add_argument("--dry-run", action="store_true", help="print commands without executing")
+    p.add_argument("--dry-run", action="store_true", help="check drift read-only and print planned commands")
     p.add_argument("--project", type=Path, help="project.json containing paths.tasks")
     p.add_argument("--tasks", type=Path, help="folder containing task folders")
-    p.add_argument("--task", type=Path, help="current task folder")
+    p.add_argument("--task", type=Path, help="current task folder name under the configured tasks folder, or a path")
     p.add_argument("--force", action="store_true", help="allow environment drift")
     p.add_argument("--keep-site", metavar="SCHEMA,...", default="",
                    help="shared package: drifted schemas that stay as the site has them (needs --force; the folder must hold the site's copy)")

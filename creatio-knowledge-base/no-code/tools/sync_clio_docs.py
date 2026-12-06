@@ -36,10 +36,10 @@ def placeholder_sites(text: str) -> str:
     return text
 
 
-_REAL_HOSTS = [
-    (re.compile(r"\b\d+-crm-bundle(-is)?\.creatio\.com\b"), lambda m: f"mysite{m.group(1) or ''}.creatio.com"),
-    (re.compile(r"\bc-dev-is\.creatio\.com\b"), "mysite-is.creatio.com"),
-    (re.compile(r"\bcreatio\.ghe\.com/[\w./-]+"), "github.com/your-org/clio-feedback"),
+_REAL_HOSTS = [  # the shapes of those sites, never their names: a numbered host, a `-is` identity host, a GHE link
+    (re.compile(r"\b\d+-[\w-]+?(-is)?\.creatio\.com\b"), lambda m: f"mysite{m.group(1) or ''}.creatio.com"),
+    (re.compile(r"\b(?!mysite-is\b)[\w-]+-is\.creatio\.com\b"), "mysite-is.creatio.com"),
+    (re.compile(r"\b[\w-]+\.ghe\.com/[\w./-]+"), "github.com/your-org/clio-feedback"),
 ]
 
 # command -> block folder. Every doc file must be mapped; an unmapped one fails the run.

@@ -9,18 +9,47 @@ namespace CreatioAutoTests.Commands;
 ///   check-row Products Product=Pump;Quantity=2 exists
 ///   check-row Products Product=Pump not exists
 ///   check-row Products count gt 0
+///   check-row Files Name=a.pdf;State="Rejected" has style "text-decoration: line-through"
+///   check-row Files Name=a.pdf exists within 10 second
+/// Any form may end in <c>within &lt;n&gt; second|minute</c>: the grid is read again until the line holds or the budget ends (S63-T05).
 /// Cells are named by the column captions; a list that is only counted takes a row count comparison.
 /// </summary>
 [Command("check-row",
     Validator = typeof(RowCheckValidator),
     SupportedTargets = new[] { typeof(IRowed) },
-    Usage = "check-row <code> Column=Value;Column=Value [not] exists | count eq|ne|gt|ge|lt|le <n>")]
+    Usage = "check-row <code> Column=Value;Column=Value [not] exists | has style \"<property>: <value>\" | count eq|ne|gt|ge|lt|le <n>, each [within <n> second|minute]")]
 public sealed class CheckRowCommand : ICommand
 {
     /// <summary>Compares the presence of the described row, or the row count, with the expectation the line ends in.</summary>
     public async Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default)
     {
+        if (WaitShapes.TrySplit(context.Command, "check-row", out var line, out var budgetMs, out _))
+        {
+            var inner = new CommandContext(context.Step with { Command = line }, context.Targets, context.Session, context.Logger);
+            await WaitPolling.PollAsync(() => CheckOnceAsync(inner, cancellationToken), budgetMs, context, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await CheckOnceAsync(context, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task CheckOnceAsync(CommandContext context, CancellationToken cancellationToken)
+    {
         var rest = context.Command.Arguments.Skip(1).ToArray();
+        if (RowValidation.StyleForm(context.Command, out var styleCells, out var property, out var wanted))
+        {
+            var styled = context.Target<IRowStyled>();
+            var cells = RowCommands.Cells(context, styleCells);
+            var actual = await styled.RowStyleAsync(cells, property, cancellationToken).ConfigureAwait(false)
+                         ?? throw new CommandFailedException("'" + styled.Code + "' has no row " + string.Join("; ", cells) + ".");
+            if (!actual.Contains(wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new CommandFailedException("'" + styled.Code + "' row " + string.Join("; ", cells) + " has " + property + " \"" + actual + "\", which does not contain \"" + wanted + "\".");
+            }
+
+            return;
+        }
+
         if (RowPositions.IsCount(rest))
         {
             if (!RowPositions.TryParseCount(rest, out var op, out var count, out var countError))
@@ -42,14 +71,14 @@ public sealed class CheckRowCommand : ICommand
         var expected = RecordCheckValidator.Expectation(context.Command, out var tokens)
                        ?? throw new CommandFailedException("'" + context.Command.RawText + "' must end in 'exists' or 'not exists'.");
 
-        var cells = RowCommands.Cells(context, tokens);
+        var rowCells = RowCommands.Cells(context, tokens);
         var element = context.Target<IRowed>();
-        var actual = await element.HasRowAsync(cells, cancellationToken).ConfigureAwait(false);
+        var found = await element.HasRowAsync(rowCells, cancellationToken).ConfigureAwait(false);
 
-        if (actual != expected)
+        if (found != expected)
         {
             throw new CommandFailedException(
-                "'" + element.Code + "' " + (actual ? "has" : "has no") + " row " + string.Join("; ", cells) +
+                "'" + element.Code + "' " + (found ? "has" : "has no") + " row " + string.Join("; ", rowCells) +
                 " but it was expected " + (expected ? "to be there." : "not to be."));
         }
     }
@@ -111,12 +140,14 @@ public sealed class DeleteRowCommand : ICommand
 ///   click ServicesAddButton
 ///   on ServiceClassic
 /// </summary>
-[Command("on", Validator = typeof(OnPageValidator), Usage = "on <page>")]
+[Command("on", Validator = typeof(OnPageValidator), Usage = "on <page> [in dialog]")]
 public sealed class OnCommand : ICommand
 {
-    /// <summary>Rebinds the open page to the named configuration and waits for it to be ready.</summary>
+    /// <summary>Rebinds the open page to the named configuration and waits for it to be ready; 'in dialog' scopes it to the modal over the page.</summary>
     public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
-        context.Session.AdoptPageAsync(context.Command.ValueAt(0)!, cancellationToken);
+        context.Command.ArgumentCount == 3
+            ? context.Session.AdoptPageInDialogAsync(context.Command.ValueAt(0)!, cancellationToken)
+            : context.Session.AdoptPageAsync(context.Command.ValueAt(0)!, cancellationToken);
 }
 
 internal static class RowCommands

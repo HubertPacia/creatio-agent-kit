@@ -5,6 +5,7 @@ Business rules of objects and Freedom UI pages stored in a package (library: ../
     python rules.py inspect  <package> <Target>
     python rules.py new      <package> <Target> [--parent-uid U] [--target-uid U --kind entity|page] [--version 8.3.2.4199]
     python rules.py add      <package> <Target> --spec rule.json        (one rule or a list; see README for the spec)
+    python rules.py apply    <package> <file> [--dry-run] [--project <project.json>] [-e <env>]  (one target from a dev DSL file)
     python rules.py replace  <package> <Target> <Rule> --spec rule.json (rebuild keeping UId, name and caption key)
     python rules.py remove   <package> <Target> <Rule>
     python rules.py enable   <package> <Target> <Rule> | disable <package> <Target> <Rule>
@@ -19,7 +20,7 @@ Business rules of objects and Freedom UI pages stored in a package (library: ../
 <Target> is the entity or page name (UsrOrder, UsrOrder_FormPage) or the addon name itself
 (UsrOrderBusinessRule). <Rule> is the rule name (BusinessRule_1a2b3c4), its UId or its caption.
 A base rule of a replacing addon is addressed by UId (enable/disable/remove-base).
-Every writing command accepts --dry-run: it prints the unified diff and changes nothing.
+Apply prints rule changes with or without --dry-run. Other editing commands with --dry-run print a unified diff.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from creatio_schemas.cli import CommandLine  # noqa: E402
 from creatio_schemas.environment import open_environment  # noqa: E402
 from creatio_schemas.files import write_text  # noqa: E402
 from creatio_schemas.platform_version import stamp  # noqa: E402
+from creatio_schemas.rules.apply import apply_file  # noqa: E402
 from creatio_schemas.rules.cases import rules_case  # noqa: E402
 from creatio_schemas.rules.engine import STATES  # noqa: E402
 from creatio_schemas.rules.storage import DEFAULT_VERSION  # noqa: E402
@@ -54,6 +56,21 @@ def new(_, a):
 
 def inspect(rs, a):
     print(rs.describe())
+
+
+def apply(_, a):
+    package = Path(a.package)
+    packages = package.resolve().parent
+    workspace = packages.parent if packages.name.lower() == "packages" else packages
+    try:
+        lines = apply_file(package, Path(a.file), workspace=workspace,
+                           dry_run=a.dry_run, env=a.env, project=a.project)
+    except (ValueError, OSError, LookupError, RuntimeError) as exc:
+        print(f"stop: {exc}", file=sys.stderr)
+        return 1
+    for line in lines:
+        print(line)
+    return 0
 
 
 def validate(rs, a):
@@ -152,6 +169,12 @@ def build() -> CommandLine:
     c("validate", validate, "problems; exit code 1 on errors (warnings do not count)")
     p = c("add", add, "add rules from a spec file", writes=True)
     p.add_argument("--spec", required=True, help="JSON file with one rule spec or a list of them")
+    p = c("apply", apply, "apply one target's rules from a dev DSL file", target=False)
+    p.add_argument("package")
+    p.add_argument("file")
+    p.add_argument("--dry-run", action="store_true", help="show rule changes without writing files")
+    p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
+    p.add_argument("-e", "--env", help="clio environment for the add-on version when no project is found")
     p = c("replace", replace, "rebuild a rule from a spec keeping its UId, name and caption", writes=True)
     p.add_argument("rule")
     p.add_argument("--spec", required=True)
@@ -178,7 +201,7 @@ def build() -> CommandLine:
 
 
 def open_schema(a):
-    if a.command in ("new", "to-case"):
+    if a.command in ("new", "to-case", "apply"):
         return None
     name = RuleSchema.name_for(a.package, a.target)
     try:

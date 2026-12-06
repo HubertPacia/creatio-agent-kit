@@ -341,6 +341,40 @@ def test_new_dry_run_lists_every_file_without_writing():
         assert list(pkg.iterdir()) == []
 
 
+def _shape(path: Path) -> str:
+    """A binding file with every GUID and the ModifiedOnUtc stamp blanked: what the designer's export and the verb must share."""
+    import re
+    text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "G", read(path))
+    return re.sub(r'"ModifiedOnUtc": "[^"]*"', '"ModifiedOnUtc": ""', text)
+
+
+def _same_as_export(pkg: Path, binding: str) -> None:
+    export = HERE / "fixtures" / "UsrExport" / "Data" / binding
+    for f in sorted(export.rglob("*.json")):
+        assert _shape(pkg / "Data" / binding / f.relative_to(export)) == _shape(f), f"{binding}/{f.relative_to(export)}"
+
+
+def test_lookup_register_writes_the_binding_the_designer_exports():
+    with workspace() as pkg:
+        assert main(["lookup-register", str(pkg), "UsrOrderStatus", "--caption", "Order status"]) == 0
+        _same_as_export(pkg, "Lookup_UsrOrderStatus")
+        assert main(["validate", str(pkg), "Lookup_UsrOrderStatus"]) == 0
+        row = DataBinding(pkg, "Lookup_UsrOrderStatus").rows()[0]
+        assert row["SysEntitySchemaUId"] == "816cf230-ad94-4057-8883-8f5cdc9e6d88" and row["SysPageSchemaUId"] == "null"
+        assert main(["lookup-register", str(pkg), "UsrNoSuchObject"]) == 2  # an object the workspace does not hold
+
+
+def test_rights_writes_the_binding_the_designer_exports_and_adds_a_row_per_role():
+    with workspace() as pkg:
+        assert main(["rights", str(pkg), "UsrOrderStatus", "--role", "All portal users", "--read"]) == 0
+        assert main(["rights", str(pkg), "UsrOrderStatus", "--role", ALL_EMPLOYEES, "--read", "--append", "--edit", "--delete"]) == 0
+        binding = DataBinding(pkg, "SysEntitySchemaOperationRight_UsrOrderStatus")
+        assert [r["CanDelete"] for r in binding.rows()] == [False, True] and [r["Position"] for r in binding.rows()] == [0, 1]
+        assert binding.validate() == [] and all(c["IsForceUpdate"] == (c["ColumnName"] != "Id") for c in binding.descriptor.data["Columns"])
+        _same_as_export(pkg, "SysEntitySchemaOperationRight_UsrOrderStatus")
+        assert main(["rights", str(pkg), "UsrOrderStatus", "--role", "Nobody"]) == 2  # not a GUID, not a stock group, no --env
+
+
 def test_merge_bindings_keeps_parent_identity_and_combines_rows_columns_and_cultures():
     from unittest.mock import patch
 

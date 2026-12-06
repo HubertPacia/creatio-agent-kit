@@ -22,10 +22,10 @@ public sealed class StartCommand : ICommand
 
         if (context.Command.ArgumentCount > 2)
         {
-            RecordAssignments.TryParse(RecordAssignments.Rejoin(context.Command.Arguments.Skip(2)), out var assignments, out _);
-            foreach (var assignment in assignments)
+            // the case's $name values are substituted (S62-T06 row 9: the alias of an insert went to RunProcess as text)
+            foreach (var assignment in context.Assignments(context.Command.Arguments.Skip(2)))
             {
-                values[assignment.Column] = context.Session.StaticValues.TryGetValue(assignment.Value, out var staticValue)
+                values[assignment.Column] = !assignment.Quoted && context.Session.StaticValues.TryGetValue(assignment.Value, out var staticValue)
                     ? staticValue
                     : assignment.Value;
             }

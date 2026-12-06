@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Resources Culture="en-US">
+	<Group Type="String">
+		<Items>
+			<Item Name="BaseElements.ScriptTaskUpdateLeadDate.Caption" Value="Update lead transfer to final state date" />
+			<Item Name="BaseElements.StartLeadStateUpdatedSignal.Caption" Value="Lead transferred to final state" />
+			<Item Name="BaseElements.StartLeadStateUpdatedSignal.Parameters.RecordId.Caption" Value="Record Id" />
+			<Item Name="Caption" Value="Set lead transfer to final state date" />
+			<Item Name="LaneSets.LaneSet1.Caption" Value="LaneSet 1" />
+			<Item Name="LaneSets.LaneSet1.Lanes.Lane1.Caption" Value="Lane 1" />
+			<Item Name="NotificationCaption.Caption" Value="Process instance caption" />
+			<Item Name="NotificationCaption.DisplayValue" Value="[#Process name#]" />
+			<Item Name="Parameters.LeadId.Caption" Value="Lead Id" />
+			<Item Name="Parameters.LeadId.DisplayValue" Value="[#Lead transferred to final state.Record Id#]" />
+		</Items>
+	</Group>
+</Resources>
