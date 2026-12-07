@@ -432,6 +432,118 @@ def test_sync_warns_without_a_fingerprint_and_the_dev_skill_names_nunit4():  # g
     skill = (Path(__file__).resolve().parents[4] / "skill" / "creatio-dev" / "SKILL.md").read_text(encoding="utf-8")
     assert "Assert.That(actual, Is.EqualTo(expected))" in skill
 
+# -- apply a project folder (S65-T06) ---------------------------------------------- #
+
+FOLDER = Path(__file__).resolve().parent / "fixtures" / "UsrProject"
+
+
+def fresh_workspace(root: Path) -> tuple[Path, Path]:
+    """A clio-style workspace with one empty package and a project.json on 8.3.2."""
+    package = root / "ws" / "packages" / "UsrPkg"
+    package.mkdir(parents=True)
+    (package / "descriptor.json").write_text(json.dumps({"Descriptor": {
+        "UId": "5d2a1c3e-0000-4000-8000-000000000001", "Name": "UsrPkg", "Type": 0, "ModifiedOnUtc": "\\/Date(1793370780000)\\/",
+        "Maintainer": "Customer", "DependsOn": [{"UId": "06d9ef10-51d8-122c-8933-9212e84236c9", "PackageVersion": "7.8.0", "Name": "CrtBase"}]}}),
+        encoding="utf-8")
+    source = root / "ws" / "project.json"
+    source.write_text(json.dumps({"environment": {"platformVersion": "8.3.2.4199"}}), encoding="utf-8")
+    return package, source
+
+
+def files_of(folder: Path) -> dict:
+    return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file() and ".creatio-index" not in p.parts}
+
+
+def test_apply_folder_dry_run_then_apply_then_rerun_is_empty():
+    with tempfile.TemporaryDirectory() as tmp:
+        package, source = fresh_workspace(Path(tmp))
+        before = files_of(package.parent.parent)
+        lines, packages, ok = project.apply_folder(package, FOLDER, dry_run=True, project=source)
+        assert ok and packages == ["UsrPkg"] and files_of(package.parent.parent) == before
+        text = "\n".join(lines)
+        # the order rule across files: the lookup's file first though it sorts after the file that uses it
+        assert text.index("objects/UsrOrderStatus.toon") < text.index("objects/UsrOrder.toon\n")
+        assert text.index("objects/UsrOrder.toon") < text.index("rules/UsrOrder.rules.toon") < text.index("processes/")
+        assert "  + column UsrOrder.UsrStatus Lookup -> UsrOrderStatus indexed" in lines
+        assert "  + rule Ship date required" in lines and "  + element Decide" in lines
+        assert any(line.startswith("dry run: nothing written; files that would change: ") for line in lines)
+        assert "schemas: 6 - object 3, rules 2, process 1" in lines and str(Path(tmp)) not in text.replace(package.as_posix(), "")
+        lines, _, ok = project.apply_folder(package, FOLDER, dry_run=False, project=source)
+        assert ok and lines[lines.index("processes/UsrOrderApproval.process.toon") - 1] == "  + rule Ship date required"
+        written = files_of(package)
+        assert {p.parts[1] for p in written if p.parts[0] == "Schemas"} == {
+            "UsrOrder", "UsrOrderStatus", "UsrShipment", "UsrOrderBusinessRule", "UsrShipmentBusinessRule", "UsrOrderApproval_Process"}
+        lines, packages, ok = project.apply_folder(package, FOLDER, dry_run=False, project=source)
+        assert ok and "written: none" in lines and packages == []
+        assert not [line for line in lines if line.startswith(("  +", "  ~"))] and files_of(package) == written
+
+
+def test_apply_folder_a_misspelt_column_stops_before_any_file_is_written():
+    with tempfile.TemporaryDirectory() as tmp:
+        package, source = fresh_workspace(Path(tmp))
+        folder = Path(tmp) / "UsrProject"
+        shutil.copytree(FOLDER, folder)
+        dsl = folder / "processes" / "UsrOrderApproval.process.toon"
+        dsl.write_text(dsl.read_text(encoding="utf-8").replace("UsrAmount,>,1000", "UsrAmout,>,1000"), encoding="utf-8")
+        lines, packages, ok = project.apply_folder(package, folder, dry_run=False, project=source)
+        assert not ok and packages == [] and lines[-1] == "stopped: 1 stop(s); nothing written"
+        stop = next(line for line in lines if line.startswith("stop:"))
+        assert stop.startswith("stop: processes/UsrOrderApproval.process.toon: ") and "UsrOrder has no column UsrAmout" in stop
+        assert "did you mean UsrAmount" in stop and [p.name for p in package.iterdir()] == ["descriptor.json"]
+        assert not (package.parent.parent / ".creatio-bases").exists()
+
+
+def test_apply_folder_stops_on_a_lookup_cycle_and_on_pages_notes_a_removed_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        package, source = fresh_workspace(Path(tmp))
+        folder = Path(tmp) / "UsrProject"
+        shutil.copytree(FOLDER, folder)
+        assert project.apply_folder(package, folder, dry_run=False, project=source)[2]
+        (folder / "rules" / "UsrShipment.rules.toon").unlink()
+        lines, _, ok = project.apply_folder(package, folder, dry_run=False, project=source)
+        assert ok and "note UsrShipmentBusinessRule is in UsrPkg and in no file of the folder; nothing deleted" in lines
+        assert (package / "Schemas" / "UsrShipmentBusinessRule").is_dir()
+        (folder / "pages").mkdir()
+        (folder / "pages" / "UsrOrder_FormPage.page.toon").write_text("UsrOrder_FormPage,[PROJ-1] the page\n", encoding="utf-8")
+        (folder / "objects" / "UsrA.toon").write_text("UsrA,A,[PROJ-1] a\nUsrB,B,UsrB\n", encoding="utf-8")
+        (folder / "objects" / "UsrB.toon").write_text("UsrB,B,[PROJ-1] b\nUsrA,A,UsrA\n", encoding="utf-8")
+        before = files_of(package)
+        lines, _, ok = project.apply_folder(package, folder, dry_run=False, project=source)
+        assert not ok and files_of(package) == before
+        assert "stop: objects: UsrA.toon, UsrB.toon use each other's objects as lookups; put them in one file" in lines
+        assert "stop: pages/UsrOrder_FormPage.page.toon: pages.py has no apply yet" in lines
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        assert project.apply_folder(package, empty, dry_run=True)[0][0].startswith("stop: no dev DSL file in ")
+
+
+def test_apply_command_pushes_each_changed_package_once_in_dependency_order():
+    fixtures = ROOT / "no-code" / "tools" / "objects" / "tests" / "fixtures" / "levels"
+    with tempfile.TemporaryDirectory() as tmp:
+        ws, folder = Path(tmp) / "levels", Path(tmp) / "UsrProject"
+        shutil.copytree(fixtures, ws)
+        shutil.copytree(FOLDER / "objects", folder / "objects")  # the 8.2 levels fixture: objects only
+        package = ws / "packages" / "UsrNoCode"
+        args = ["apply", str(package), str(folder), "--project", str(ws / "project.json"), "--push", "-e", "dev"]
+        calls = []
+
+        class Done:
+            returncode = 0
+            stdout = "push-pkg ok\nprobes: 2 ok"
+
+        out = io.StringIO()
+        with patch.object(project.subprocess, "run", lambda command, **_: calls.append(command) or Done()), contextlib.redirect_stdout(out):
+            assert project.main(args + ["--dry-run"]) == 0
+            assert calls == [] and out.getvalue().count("push.py") == 2
+            assert project.main(args + ["--skip-drift"]) == 0
+        assert [c[2:] for c in calls] == [[str(ws / "packages" / "UsrObjects"), "-e", "dev", "--probe", "--skip-drift"],
+                                          [str(package), "-e", "dev", "--probe", "--skip-drift"]]
+        assert "push UsrObjects: probes: 2 ok" in out.getvalue() and "UsrObjects/UsrOrder.UsrStatus" in out.getvalue()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert project.main(["apply", str(package), str(folder), "--push"]) == 2
+        assert "--push requires -e/--env" in err.getvalue()
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

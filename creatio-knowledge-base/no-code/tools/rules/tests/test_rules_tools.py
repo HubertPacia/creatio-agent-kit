@@ -1001,7 +1001,7 @@ def test_apply_stops_before_writing_on_bad_rows_or_validation_errors():
             (source.replace("readonly UsrAmount", "filter UsrAmount"), "row 4: use filter <Column> by <Column>"),
             (source.replace(",,filter UsrCity", ",UsrCountry is null,filter UsrCity"), "filter rows have no condition"),
             (source.replace("by UsrCountry via Country", "where UsrCountry is null"),
-             "use filter <Column> by <Column> [via <Column>]; for a static filter use rules.py add --spec"),
+             "City has no column UsrCountry"),
             (source.replace(" via Country", ""), "City's columns are unknown here - write filter UsrCity by "
              "UsrCountry via <Column> or run objects.py base <package> City --env <env> first"),
             (source.replace("UsrCity by UsrCountry via Country", "UsrAmount by UsrCountry"),
@@ -1040,6 +1040,225 @@ def test_apply_page_actions_and_set_value_spellings():
             result = rules_cli("apply", package, file)
             assert result.returncode == 1 and f"row 2: action '{verb}'" in result.stderr, result
             assert package_bytes(package) == before
+
+
+def test_apply_stops_on_every_misspelt_column_and_no_resolve_skips_the_check():
+    with tempfile.TemporaryDirectory() as tmp:
+        package = contract_package(Path(tmp))
+        file = Path(tmp) / "UsrContract.rules.toon"
+        before = package_bytes(package)
+        file.write_text("UsrContract,[S65-T04] columns\nBig,UsrAmuont > 1,required UsrOwner\n"
+                        "Owner,UsrActive = true,readonly UsrNumbr | set UsrOwner=attr:UsrStartDat\n", encoding="utf-8")
+        result = rules_cli("apply", package, file, "--dry-run")
+        assert result.returncode == 1 and package_bytes(package) == before
+        assert "stop: row 2: UsrContract has no column UsrAmuont: did you mean UsrAmount" in result.stderr, result.stderr
+        assert "stop: row 3: UsrContract has no column UsrNumbr: did you mean UsrNumber" in result.stderr, result.stderr
+        skipped = rules_cli("apply", package, file, "--dry-run", "--no-resolve")
+        assert skipped.returncode == 0 and "note columns not checked" in skipped.stdout, skipped
+        file.write_text("UsrContract,[S65-T04] columns\nBig,UsrAmount > 1,required UsrOwner\n", encoding="utf-8")
+        assert rules_cli("apply", package, file, "--dry-run").returncode == 0
+
+
+def test_apply_stops_on_an_indented_row_in_a_rules_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        package = contract_package(Path(tmp))
+        file = Path(tmp) / "UsrContract.rules.toon"
+        file.write_text("UsrContract,[S65-T04] rules\nBig,UsrAmount > 1,required UsrOwner\n  extra,,hide UsrOwner\n", encoding="utf-8")
+        result = rules_cli("apply", package, file, "--dry-run")
+        assert result.returncode == 1 and "row 2: indented rows have no meaning in a rules file" in result.stderr, result
+
+
+def test_apply_static_filter_matches_add_spec_bytes():
+    from creatio_schemas import filters
+    from creatio_schemas.data.binding import DataBinding
+    from creatio_schemas.rules.apply import apply_file
+    sys.path.insert(0, str(HERE.parent))
+    import rules as cli
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = contract_package(root)
+        EntitySchema.create(package, "UsrRegion", "Region", parent="BaseLookup", cultures=["en-US"])
+        city = EntitySchema.create(package, "UsrCity", "City")
+        city.add_column("IsActive", "Boolean")
+        city.add_column("UsrRegion", "Lookup", ref="UsrRegion")
+        city.save()
+        order = EntitySchema(package, "UsrContract")
+        order.add_column("UsrLookup", "Lookup", ref="UsrCity")
+        order.save()
+        north = "5d2a1c3e-0000-4000-8000-000000000001"
+        DataBinding.create(package, "UsrRegion", "UsrRegion", ["Id"],
+                           [{"Id": north, "Name": "North"}], cultures=["en-US"])
+        assert rules_cli("new", package, "UsrContract", "--project", root / "project.json").returncode == 0
+        equivalent = root / "UsrEquivalent" / package.name
+        shutil.copytree(package, equivalent)
+        condition = "IsActive = true; UsrRegion = North"
+        file = root / "UsrContract.rules.toon"
+        file.write_text(f"UsrContract,[S65-T05]\nUsrRule,,filter UsrLookup where {condition}\n", encoding="utf-8")
+        columns = {"IsActive": ("Boolean", None), "UsrRegion": ("Lookup", "UsrRegion")}
+        filter_keys = [f"5d2a1c3e-0000-4000-8000-00000000000{i}" for i in (2, 3)]
+        rule_keys = [f"5d2a1c3e-0000-4000-8000-00000000000{i}" for i in (4, 5, 6, 7, 8, 9)]
+        with patch.object(filters, "uuid") as filter_uuid:
+            filter_uuid.uuid4.side_effect = filter_keys
+            expected_filter = filters.load(filters.build("UsrCity", condition, columns, lookup=lambda ref, name: (north, name)))
+        spec = root / "UsrFilter.json"
+        spec.write_text(json.dumps({"caption": "UsrRule", "actions": [
+            {"type": "static-filter", "column": "UsrLookup", "filter": expected_filter}
+        ]}), encoding="utf-8")
+        with patch.object(filters, "uuid") as filter_uuid, patch("creatio_schemas.files.uuid.uuid4", side_effect=rule_keys):
+            filter_uuid.uuid4.side_effect = filter_keys
+            assert apply_file(package, file, workspace=root, dry_run=False, env=None) == ["+ rule UsrRule"]
+        with patch("creatio_schemas.files.uuid.uuid4", side_effect=rule_keys):
+            assert cli.main(["add", str(equivalent), "UsrContract", "--spec", str(spec)]) == 0
+        metadata = Path("Schemas/UsrContractBusinessRule/metadata.json")
+        assert (package / metadata).read_bytes() == (equivalent / metadata).read_bytes()
+        actual = RuleSchema(package, "UsrContractBusinessRule")
+        assert "static filter on UsrLookup: IsActive = True and UsrRegion = North" in actual.describe()
+        before = package_bytes(package)
+        assert apply_file(package, file, workspace=root, dry_run=False, env=None) == ["= rule UsrRule"]
+        assert package_bytes(package) == before
+
+
+def test_apply_static_filter_stops_on_unsupported_operands_and_targets():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = contract_package(root)
+        file = root / "UsrContract.rules.toon"
+        before = package_bytes(package)
+        for target, rule, message in (
+            ("UsrContract", "UsrCity where Country = sys:CurrentUserCountry",
+             "static filter: a system value (sys:...) is not a filter operand; use a constant or a lookup row name"),
+            ("UsrContract", "UsrCity where Country = attr:UsrCountry", "use a constant or a lookup row name"),
+            ("UsrContract", "UsrCity where ;", "where needs a condition"),
+            ("UsrContract", "UsrAmount where IsActive = true", "UsrAmount needs a lookup"),
+            ("UsrTests_FormPage", "UsrCity where IsActive = true", "action 'filter' is not available on a page rule"),
+        ):
+            file.write_text(f"{target},[S65-T05]\nUsrRule,,filter {rule}\n", encoding="utf-8")
+            result = rules_cli("apply", package, file)
+            assert result.returncode == 1 and message in result.stderr, result
+            assert package_bytes(package) == before
+
+
+def test_unknown_when_operators_name_the_designer_comparisons():
+    from creatio_schemas.rules.builder import spec_op, when_conditions
+
+    for op, right in (("between", "1 and 2"), ("in", "(1, 2)"), ("starts with", "UsrValue"), ("like", "UsrValue")):
+        for read in (lambda: when_conditions(f'UsrNumber = "UsrValue; like"; UsrAmount {op} {right}'),
+                     lambda: spec_op(op)):
+            try:
+                read()
+            except ValueError as exc:
+                assert str(exc) == (f"rules have no {op}: the designer offers equal, not-equal, less, less-or-equal, "
+                                    "greater, greater-or-equal, contain, not-contain, empty, filled")
+            else:
+                raise AssertionError(f"expected a stop for {op}")
+
+
+def test_apply_page_rules_keep_file_order_and_ids():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = contract_package(root)
+        file = root / "UsrTests_FormPage.rules.toon"
+        head = "UsrTests_FormPage,[S65-T05]\n"
+        rows = ["UsrFirst,,show UsrElement\n", "UsrSecond,,hide UsrElement\n"]
+        file.write_text(head + "".join(rows), encoding="utf-8")
+        result = rules_cli("apply", package, file)
+        assert result.returncode == 0, result
+        name = "UsrTests_FormPageBusinessRule"
+        before = RuleSchema(package, name)
+        ids = [before.rule(caption)["UId"] for caption in ("UsrFirst", "UsrSecond")]
+        assert [r["UId"] for r in before.rules if r["UId"] in ids] == ids
+        file.write_text(head + "".join(reversed(rows)), encoding="utf-8")
+        snapshot = package_bytes(package)
+        preview = rules_cli("apply", package, file, "--dry-run")
+        assert preview.returncode == 0 and "~ rule order: UsrSecond, UsrFirst" in preview.stdout, preview
+        assert package_bytes(package) == snapshot
+        result = rules_cli("apply", package, file)
+        assert result.returncode == 0 and result.stdout == preview.stdout, result
+        after = RuleSchema(package, name)
+        assert [r["UId"] for r in after.rules if r["UId"] in ids] == ids[::-1]
+        snapshot = package_bytes(package)
+        rerun = rules_cli("apply", package, file)
+        assert rerun.returncode == 0 and "~ rule order" not in rerun.stdout, rerun
+        assert package_bytes(package) == snapshot
+
+
+def test_page_reorder_preserves_replacing_addon_slots():
+    from types import SimpleNamespace
+    from creatio_schemas.rules.apply import _page_order
+    from creatio_schemas.rules.model import RULES_PATH
+    from creatio_schemas.rules.storage import DiffStorage
+
+    first, second, base = [f"5d2a1c3e-0000-4000-8000-00000000000{i}" for i in (1, 2, 3)]
+    rules = {name: {"UId": uid, "BR3": name} for name, uid in (("UsrFirst", first), ("UsrSecond", second))}
+    definitions = "\r\n".join(f"+ {RULES_PATH} {json.dumps(rule)}" for rule in rules.values())
+    for order in ("", f"\r\n~ {RULES_PATH} {json.dumps([first, base, second])}"):
+        storage = DiffStorage(definitions + order)
+        schema = SimpleNamespace(replacing=True, storage=storage, rule=rules.__getitem__)
+        captions = ["UsrSecond", "UsrFirst"]
+        assert _page_order(schema, captions)
+        if order:
+            assert json.loads(storage._order()[2]) == [second, base, first]
+        else:
+            assert [rule["UId"] for rule in storage.rules] == [second, first]
+        assert not _page_order(schema, captions)
+
+
+def test_apply_classic_page_names_the_rules_command():
+    from creatio_schemas.files import dump_json, write_text
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = contract_package(root)
+        props = package / "Schemas" / "UsrTests_FormPage" / "properties.json"
+        write_text(props, dump_json({"Properties": {"SchemaType": "EditViewModelSchema"}}), False)
+        file = root / "UsrTests_FormPage.rules.toon"
+        file.write_text("UsrTests_FormPage,[S65-T05]\nUsrRule,,show UsrElement\n", encoding="utf-8")
+        before = package_bytes(package)
+        result = rules_cli("apply", package, file)
+        assert result.returncode == 1, result
+        assert "Classic business rules are BusinessRules in the page schema: pages.py rules (S28)" in result.stderr
+        assert package_bytes(package) == before
+
+
+def test_apply_static_filter_resolves_columns_inherited_from_a_stock_parent():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = contract_package(root)
+        EntitySchema.create(package, "UsrRegion", "Region", parent="BaseLookup", cultures=["en-US"])
+        order = EntitySchema(package, "UsrContract")
+        order.add_column("UsrLookup", "Lookup", ref="UsrRegion")
+        order.save()
+        assert rules_cli("new", package, "UsrContract", "--project", root / "project.json").returncode == 0
+        file = root / "UsrContract.rules.toon"
+        file.write_text("UsrContract,[S65-T10]\nUsrRule,,filter UsrLookup where Name = North\n", encoding="utf-8")
+        result = rules_cli("apply", package, file)
+        assert result.returncode == 0 and "+ rule UsrRule" in result.stdout, result
+        file.write_text("UsrContract,[S65-T10]\nUsrRule,,filter UsrLookup where Nmae = North\n", encoding="utf-8")
+        result = rules_cli("apply", package, file)
+        assert result.returncode == 1 and "UsrRegion has no column Nmae: did you mean Name" in result.stderr, result
+
+
+def test_probe_takes_the_environment_from_the_project():
+    from creatio_schemas import Clio
+    sys.path.insert(0, str(HERE.parent))
+    import rules as cli
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        package = contract_package(root)
+        assert rules_cli("new", package, "UsrContract", "--project", root / "project.json").returncode == 0
+        project = root / "probe-project.json"
+        project.write_text(json.dumps({"environment": {"clioName": "dev"}}), encoding="utf-8")
+        seen = []
+        with patch.object(cli, "Clio", side_effect=lambda env: seen.append(env) or Clio(env)), \
+                patch.object(cli.RuleEngine, "execute", side_effect=RuntimeError("stop")):
+            for args in (["--project", str(project)], ["--env", "other"]):
+                try:
+                    cli.main(["probe", str(package), "UsrContract", *args])
+                except RuntimeError:
+                    pass
+        assert seen == ["dev", "other"], seen
 
 
 if __name__ == "__main__":

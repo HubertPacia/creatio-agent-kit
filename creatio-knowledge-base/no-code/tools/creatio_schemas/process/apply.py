@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..clio import Clio
+from ..describe.columns_resolve import ColumnStop
 from ..describe.lint import TASK_KEY, TASK_KEY_FORMS
 from ..files import DVT_OF
 from ..platform_version import stamp
@@ -22,9 +23,19 @@ KINDS = {
     "start": "start", "signal": "startSignal", "timer": "startTimer", "read": "readData",
     "add": "addData", "modify": "changeData", "delete": "deleteData", "formula": "formula",
     "if": "exclusiveGateway", "task": "readData", "sub": "subProcess", "foreach": "subProcess", "script": "script", "end": "terminate",
+    "parallel": "parallelGateway", "inclusive": "inclusiveGateway", "wait": "catchSignal", "finish": "end",
+    "throw": "throwSignal",
+}
+UNSUPPORTED = {
+    "onevent": "event sub-process: not in the toolkit: add an Event sub-process in the process designer",
+    "email": "not in the toolkit: add a Send email task in the process designer",
+    "webservice": "not in the toolkit: add a Call web service task in the process designer",
+    "lane": "not in the toolkit: add a lane in the process designer",
 }
 DATA = {"read", "add", "modify", "delete"}
 STARTS = {"start", "signal", "timer"}
+ENDS = {"end", "finish"}
+TABLES = {"filter", "map", "values"}
 PARTS = re.compile(r"""(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^;\"'])+""")
 
 
@@ -44,16 +55,47 @@ def _params(text: str) -> dict[str, str]:
     return values
 
 
+def _sub_params(rows: list) -> dict[str, str]:
+    """An element's indented rows as Params: `name,value...`; `filter`, `map`, `values` with no value open a table."""
+    values = {}
+    for row in rows:
+        name, *rest = row
+        if row.sub and (rest or name not in TABLES):
+            raise ValueError(f"rows under {name!r}: only filter, map and values with no value cell open a table")
+        if name in TABLES and not rest:
+            if not row.sub:
+                raise ValueError(f"{name}: a table needs rows indented under it")
+            if any(r.sub for r in row.sub):
+                raise ValueError(f"{name}: a table row has rows under it")
+            if name == "filter":
+                if any(not 2 <= len(r) <= 3 for r in row.sub):
+                    raise ValueError("filter rows are Column,Op,Value")
+                pairs = [("filter", " and ".join(" ".join(c for c in r if c) for r in row.sub))]
+            else:
+                if any(len(r) != 2 for r in row.sub):
+                    raise ValueError(f"{name} rows are {'Param' if name == 'map' else 'Column'},Value")
+                pairs = [tuple(r) for r in row.sub]
+        else:
+            pairs = [(name, ",".join(rest))]  # `collection,` is an empty value: read all
+        for key, value in pairs:
+            if not key or key in values:
+                raise ValueError(f"invalid or repeated parameter {key!r}")
+            values[key] = value
+    return values
+
+
 def _flows(text: str, kind: str) -> list[tuple[str, str]]:
     if not text:
-        if kind != "end":
+        if kind not in ENDS:
             raise ValueError("missing Next")
         return []
     branches = [piece.strip() for piece in re.split(r"\s+\|\s+", text)]
     result = []
     for index, branch in enumerate(branches):
         target, sep, condition = map(str.strip, branch.partition("?"))
-        if not target or bool(sep) != (index < len(branches) - 1) or (sep and not condition):
+        if kind == "parallel" and sep:
+            raise ValueError("parallel Next accepts only unconditional targets")
+        if not target or (kind != "parallel" and bool(sep) != (index < len(branches) - 1)) or (sep and not condition):
             raise ValueError("Next requires a target or conditional targets followed by a default")
         if any(target == name for name, _ in result):
             raise ValueError(f"repeated Next target {target!r}")
@@ -95,15 +137,20 @@ def _keep_filter(before: dict, after: dict, key: str) -> None:
         pass  # an older filter encoding is replaced by the toolkit's current encoding
 
 
-def _configure(proc: ProcessSchema, el: dict, kind: str, values: dict, path: Path, package: Path, env: str | None) -> None:
+def _configure(proc: ProcessSchema, el: dict, kind: str, values: dict, path: Path, package: Path, env: str | None,
+               resolve: bool = True) -> None:
     name = el["A2"]
     before = deepcopy(el)
-    if kind == "signal":
+    if kind == "wait" and "timer" in values:
+        proc.set_value(el, "StartOffset", values.pop("timer"))
+    elif kind == "throw" or (kind == "wait" and "signal" in values):
+        proc.set_message(el, values.pop("signal"))
+    elif kind in {"signal", "wait"}:
         keys = SIGNAL_KEYS[short_type(el)]
         columns = values.pop("columns", None)
         proc.set_signal(el, values.pop("entity", None), values.pop("on", None),
                         [column.strip() for column in columns.split(",") if column.strip()] if columns is not None else None,
-                        values.pop("filter", None))
+                        values.pop("filter", None), resolve)
         _keep_filter(before, el, keys["filter"])
     elif kind == "timer":
         el["PS1"] = values.pop("cron")
@@ -115,16 +162,13 @@ def _configure(proc: ProcessSchema, el: dict, kind: str, values: dict, path: Pat
         if kind != "add" and "filter" in values:
             param = proc.element_param(el, "DataSourceFilters")
             old_source = (param.get("L8") or {}).copy()
-            proc.set_filter(el, values.pop("filter"), env=env)
+            proc.set_filter(el, values.pop("filter"), env=env, resolve=resolve)
             source = param["L8"].copy()
             _keep_filter(old_source, source, "GS2")
             proc._set_source(param, source)
         if kind in {"add", "modify"} and values:
-            _, _, columns = proc._record_target(el, package=package, env=env)
-            unknown = values.keys() - columns.keys()
-            if not columns or not unknown:
-                proc.set_record_values(el, values, package=package, env=env)
-                values.clear()
+            proc.set_record_values(el, values, package=package, env=env)
+            values.clear()
     elif kind == "formula":
         proc.set_formula(name, values.pop("expr"), values.pop("result"))
     elif kind == "task":
@@ -145,20 +189,19 @@ def _configure(proc: ProcessSchema, el: dict, kind: str, values: dict, path: Pat
         raise ValueError(f"unknown Params key {next(iter(values))!r} for {kind}")
 
 
-def _same_kind(el: dict, kind: str) -> bool:
+def _same_kind(el: dict, kind: str, command: str) -> bool:
     actual = short_type(el)
-    command = KINDS[kind]
     if kind in DATA:
         return actual == "ProcessSchemaUserTask" and el.get("J6") == USER_TASKS[TASK_ALIASES[command]]["uid"]
     if kind == "task":
-        return actual == "ProcessSchemaUserTask" and not any(_same_kind(el, k) for k in DATA)
+        return actual == "ProcessSchemaUserTask" and not any(_same_kind(el, k, KINDS[k]) for k in DATA)
     if kind in ("sub", "foreach"):
         return actual == "ProcessSchemaSubProcess" and ("BP6" in el) == (kind == "foreach")
     return actual == ELEMENT_KINDS[command].cls
 
 
 def _prepare(proc: ProcessSchema, rows: list[list[str]], fresh: bool) -> tuple[list[str], list[tuple], list[tuple]]:
-    lines, elements, defaults = [], [], []
+    lines, elements, defaults, stops = [], [], [], []
     names, parameters = set(), set()
     for number, row in enumerate(rows, 2):
         try:
@@ -194,35 +237,62 @@ def _prepare(proc: ProcessSchema, rows: list[list[str]], fresh: bool) -> tuple[l
                 continue
             if not code or code in names:
                 raise ValueError("element code is required and must be unique")
+            if kind in UNSUPPORTED:
+                raise ValueError(UNSUPPORTED[kind])
             if kind not in KINDS:
                 raise ValueError(f"unknown kind {kind!r}")
-            if kind == "end" and not caption:
+            if kind in ENDS and not caption:
                 caption = "End"
+            if row.sub and raw:
+                raise ValueError(f"element {code}: parameters twice")
+            values = _sub_params(row.sub) if row.sub else _params(raw)
+            if kind == "wait":
+                modes = values.keys() & {"signal", "timer", "entity"}
+                if len(modes) != 1 or not values[next(iter(modes))]:
+                    raise ValueError("wait requires exactly one of signal=<Message>, timer=<StartOffset>, or entity=<Object>")
+            elif kind == "throw" and not values.get("signal"):
+                raise ValueError("throw requires signal=<Message>")
             names.add(code)
-            elements.append((number, code, kind, caption, _flows(nxt, kind), _params(raw)))
+            elements.append((number, code, kind, caption, _flows(nxt, kind), values))
         except ValueError as exc:
-            raise ValueError(f"row {number} {row[0]!r}: {exc}") from exc
+            stops.append(f"row {number} {row[0]!r}: {exc}")
     targets = names if fresh else names | {el["A2"] for el in proc.nodes()}
-    for number, code, _, _, flows, _ in elements:
+    starts = {(kind, values.get("entity")) for _, _, kind, _, _, values in elements if kind in STARTS}
+    for number, code, kind, _, flows, values in elements:
+        if kind == "wait" and "entity" in values:
+            entity = values["entity"]
+            if starts != {("signal", entity)}:
+                stops.append(f"{code}: a record-change wait needs the record the process was started with - "
+                             f"start the process by a signal on {entity}, or wait on a signal (wait signal=)")
         for target, _ in flows:
             if target not in targets:
-                raise ValueError(f"row {number} {code!r}: unknown Next target {target!r}")
-    if fresh:
+                stops.append(f"row {number} {code!r}: unknown Next target {target!r}")
+    if fresh and not stops:
         kinds = {row[2] for row in elements}
-        if not kinds & STARTS or "end" not in kinds:
-            raise ValueError("a new process needs a start and an end")
+        if not kinds & STARTS or not kinds & ENDS:
+            stops.append("a new process needs a start and an end")
+    if stops:
+        raise ValueError("\nstop: ".join(stops))
     return lines, elements, defaults
 
 
+def _failed(exc: Exception, number: int, code: str, stops: list[str], lines: list[str], no_resolve: bool) -> None:
+    """Collect a row's stop; with --no-resolve a column stop is a note, not a stop."""
+    if no_resolve and isinstance(exc, ColumnStop):
+        lines.append(f"note columns not checked: row {number} {code!r}")
+    else:
+        stops.append(f"row {number} {code!r}: {exc.args[0]}")
+
+
 def _update(proc: ProcessSchema, elements: list[tuple], fresh: bool, path: Path, package: Path, env: str | None,
-            defaults: list[tuple] = ()) -> list[str]:
+            defaults: list[tuple] = (), no_resolve: bool = False) -> list[str]:
     existing = {el["A2"]: el for el in proc.nodes()}
     if fresh:
         # The generated sequence is only a template. Placement must not create implicit flows.
         proc.remove_element(proc.flows()[0]["A2"])
-        for kind, name in (("start", "StartEvent1"), ("end", "TerminateEvent1")):
+        for kind, name, alternatives in (("start", "StartEvent1", STARTS), ("end", "TerminateEvent1", ENDS)):
             base = existing.pop(name)
-            row = next(r for r in elements if r[2] == kind or (kind == "start" and r[2] in STARTS))
+            row = next(r for r in elements if r[2] in alternatives)
             code = row[1]
             if row[2] == kind:
                 if code != name:
@@ -231,42 +301,55 @@ def _update(proc: ProcessSchema, elements: list[tuple], fresh: bool, path: Path,
             else:
                 proc.remove_element(name)
     seen, added, lines, before = set(), set(), [], {}
+    stops, failed = [], set()  # every stop of the block is collected; a failed element is skipped by the later passes
     prev = None
     for number, code, kind, caption, _, values in elements:
         seen.add(code)
         try:
+            command = "catchTimer" if kind == "wait" and "timer" in values else KINDS[kind]
             el = existing.get(code)
-            if el is not None and not _same_kind(el, kind):
+            if el is not None and not _same_kind(el, kind, command):
                 raise ValueError(f"existing element has a different kind than {kind!r}")
             if el is None:
                 if kind == "task" and "task" not in values:
                     raise ValueError("task requires a task Params key")
-                el = proc.add_element(KINDS[kind], code, caption)
+                el = proc.add_element(command, code, caption)
                 added.add(code)
             if fresh or code in added:
                 el["BL3"] = proc._position_after(prev) if prev is not None else "50;184"
             before[code] = deepcopy(el)
             prev = el
         except (KeyError, ValueError) as exc:
-            raise ValueError(f"row {number} {code!r}: {exc.args[0]}") from exc
+            failed.add(code)
+            _failed(exc, number, code, stops, lines, no_resolve)
     # Set entity/task first so formulas and filters can reference later elements.
     for number, code, kind, _, _, values in elements:
+        if code in failed:
+            continue
         el = proc.element(code)
         try:
             _target(proc, el, kind, values)
+            if kind == "signal":
+                _configure(proc, el, kind, dict(values), path, package, env, not no_resolve)
         except (KeyError, ValueError) as exc:
-            raise ValueError(f"row {number} {code!r}: {exc.args[0]}") from exc
-    if fresh:
+            failed.add(code)
+            _failed(exc, number, code, stops, lines, no_resolve)
+    if fresh and not failed:
         proc.elements[:] = [proc.element(row[1]) for row in elements]
     for number, code, kind, caption, flows, values in elements:
+        if code in failed:
+            continue
         try:
             el = proc.element(code)
             old_caption = proc.resources.get(proc.caption_key(code))
             if caption and caption != old_caption:
                 proc.set_caption(code, caption, ["en-US"])
-            _configure(proc, el, kind, dict(values), path, package, env)
+            if no_resolve and values.get("filter"):
+                lines.append(f"note lookup names in the filter not resolved: {code!r}")
+            if kind != "signal":
+                _configure(proc, el, kind, dict(values), path, package, env, not no_resolve)
             change = "+" if fresh or code in added else "~" if before[code] != el or (caption and caption != old_caption) else "="
-            label = f"{code} ({caption})" if kind == "end" else code
+            label = f"{code} ({caption})" if kind in ENDS else code
             lines.append(f"{change} element {label}")
             destinations = {proc.element(target)["UId"] for target, _ in flows}
             for flow in proc.flows():
@@ -276,14 +359,17 @@ def _update(proc: ProcessSchema, elements: list[tuple], fresh: bool, path: Path,
             for target, condition in flows:
                 lines.append(_flow(proc, el, target, condition))
         except (KeyError, ValueError, OSError) as exc:
-            raise ValueError(f"row {number} {code!r}: {exc.args[0]}") from exc
+            _failed(exc, number, code, stops, lines, no_resolve)
     for param, raw, change in defaults:  # reference defaults, now that every element of the file exists
         before = deepcopy(param.get("L8"))
         try:
             proc.set_param_default(param, raw)
         except (KeyError, ValueError) as exc:
-            raise ValueError(f"param {param['A2']}: {exc.args[0]}") from exc
+            stops.append(f"param {param['A2']}: {exc.args[0]}")
+            continue
         lines.append(f"{'~' if change == '=' and param['L8'] != before else change} param {param['A2']}")
+    if stops:
+        raise ValueError("\nstop: ".join(stops))
     lines.extend(f"note element {code} not in the file" for code in existing if code not in seen)
     return lines
 
@@ -324,7 +410,7 @@ def _flow(proc: ProcessSchema, el: dict, target: str, condition: str) -> str:
     dst = proc.element(target)["UId"]
     flow = next((f for f in proc.flows() if f["CI1"] == el["UId"] and f["CI2"] == dst), None)
     if flow is None:
-        proc.add_flow(el["A2"], target, condition)
+        flow = proc.add_flow(el["A2"], target, condition)
         change = "+"
     elif (proc.expressions.encode(condition) if condition else "null") == (flow.get("CI3") or "null"):
         change = "="
@@ -339,16 +425,21 @@ def _flow(proc: ProcessSchema, el: dict, target: str, condition: str) -> str:
             if key in plain:
                 flow[key] = plain[key]
         change = "~"
+    if short_type(el) == "ProcessSchemaParallelGateway" and "CI4" in flow:
+        del flow["CI4"]  # parallel branches use ordinary sequence flows
+        if change == "=":
+            change = "~"
     return f"{change} flow {el['A2']} -> {target}"
 
 
-def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, project: str | Path | None = None) -> list[str]:
-    """Build and validate every block before writing to the target package."""
+def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, project: str | Path | None = None,
+               no_resolve: bool = False) -> list[str]:
+    """Build and validate every block before writing to the target package; every stop of the file is collected and raised at once."""
     package, path = Path(package).resolve(), Path(path).resolve()
     blocks = read_file(path)
     if not blocks:
         raise ValueError("expected at least one process block")
-    lines, pending, seen = [], [], set()
+    lines, pending, seen, stops = [], [], set(), []
     with TemporaryDirectory() as tmp:
         staged = Path(tmp) / package.name
         staged.mkdir()
@@ -382,10 +473,16 @@ def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, pro
                 proc.resources.set("Caption", caption, ["en-US"])
                 proc.resources.set("Description", comment, ["en-US"])
                 proc.descriptor.set("Caption", caption)
-            block_lines, elements, defaults = _prepare(proc, rows, fresh)
+            try:
+                block_lines, elements, defaults = _prepare(proc, rows, fresh)
+            except ValueError as exc:
+                stops.append(str(exc))
+                continue
             proc.save()  # A sub-process in another block can now resolve this process and its parameters.
             pending.append((proc, fresh, [f"{change} process {code}", *block_lines], (elements, defaults), schema_dir))
 
+        if stops:
+            raise ValueError("\nstop: ".join(stops))
         workspace = Workspace(package)
         staged_schemas = Workspace(staged).schemas
         workspace.schemas = staged_schemas + [hit for hit in workspace.schemas
@@ -396,16 +493,23 @@ def apply_file(package: Path, path: Path, *, dry_run: bool, env: str | None, pro
             proc._workspace = workspace
             proc.rows_of = rows_of
             elements, defaults = elements
-            block_lines.extend(_update(proc, elements, fresh, path, package, env, defaults))
+            try:
+                block_lines.extend(_update(proc, elements, fresh, path, package, env, defaults, no_resolve))
+            except ValueError as exc:
+                stops.append(str(exc))
+                continue
             errors = proc.errors()
             if errors:
-                raise ValueError(f"{proc.name}: " + "\nstop: ".join(errors))
+                stops.append(f"{proc.name}: " + "\nstop: ".join(errors))
+                continue
             lines.extend(block_lines)
             if not dry_run and any(line.startswith(("+ ", "~ ")) for line in block_lines):
                 proc.save()
                 writes.extend(proc.files())
                 if fresh:
                     writes.append(staged / schema_dir / "properties.json")
+        if stops:
+            raise ValueError("\nstop: ".join(stops))
         for source in writes:
             dest = package / source.relative_to(staged)
             dest.parent.mkdir(parents=True, exist_ok=True)

@@ -20,6 +20,13 @@ open UsrOrderPage for $Order within 2000ms
 click SaveButton within 500ms
 ```
 
+For a percentile instead of one observation write `within <ms> over <n> [warm <k>] [p<q>]` (`ms` optional there):
+`start UsrOrder_Process within 500ms over 20 warm 2 p95` runs the command `k + n` times, discards the `k` warm-ups and compares the
+`q`-th percentile (nearest rank, default `p95`, `n >= 1`, `q` 1-100) of the `n` timings with the budget. The report line shows
+`over <n> warm <k> concurrency 1 p<q>: min, median, p<q>, max, errors, budget`; a run that fails fails the line. The command repeats as
+is, with its side effects, so `over` is refused on `insert`. The plain `within <n>ms` is one observation, labelled `single observation`
+in the report. There is no `parallel` form: every run is sequential (concurrency 1).
+
 Use a non-negative whole number and attach `ms` directly to it. The budget measures elapsed time
 while the command runs. When the call completes beyond its budget, the step fails and the report
 includes `took <n> ms`. The clause does not cancel a slow call. Validation rejects the clause on

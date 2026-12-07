@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from .. import filters
 from ..files import EMPTY_GUID, new_uid
 from .model import (A, OPS, T_ATTR, T_CASE, T_COND, T_EMPTY, T_FILTER_EXPR, T_FILTER_LOOKUP, T_RULE, T_SET_FILTER, T_SET_ITEM,
                     T_SET_VALUES, T_TRIGGER, T_VALUE, format_expr, node)
@@ -79,7 +80,10 @@ class StaticFilterAction(ActionType):
         return node(T_SET_FILTER, BRA2=node(T_ATTR, BRX1=b.attr_name(spec["column"])), BRA3=node(T_VALUE, BVE1=f)), [], []
 
     def describe(self, action, lookup=None):
-        return f"static filter on {action['BRA2'].get('BRX1')}: {action['BRA3'].get('BVE1', '')[:100]}"
+        raw = action["BRA3"].get("BVE1", "")
+        group = filters.load(raw)
+        condition = filters.filter_text(filters.read_tree(group)) if group and group.get("items") else raw[:100]
+        return f"static filter on {action['BRA2'].get('BRX1')}: {condition}"
 
 
 class FilterLookupAction(ActionType):

@@ -95,7 +95,7 @@ class ElementKind:
             el["FC1"] = []
             if self.cls != "ProcessSchemaTerminateEvent":
                 el["ED1"] = False
-        else:
+        elif self.cls != "ProcessSchemaParallelGateway":
             el["BP2"] = []
         if self.cls in ACTIVITY_CLASSES:
             el["CL2"] = "FFFFFFFF"

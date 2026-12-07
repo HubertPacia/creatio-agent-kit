@@ -6,6 +6,10 @@ the `Mutation` a write answers with.
     not_started   nothing reached the site: clio did not run, or an explicit refusal before any write (`safe_to_retry`)
     unknown       the answer did not arrive (a timeout, a dropped connection): the write may have happened - reconcile, never retry
 
+A POST to a service (`call`) and a process start (`run_process`) are writes too (S64-T02): an `unknown` one is decided by its
+postcondition - the run's `SysProcessLog` row, or the caller's `check` - never by a second request; the journal gets one
+`mutation` line: the adapter, the state, the postcondition (`effect unknown` for a failure after the request left).
+
 The adapter comes from `--transport`, else project.json `environment.transport`, else `clio`. The direct adapter does over HTTP
 what `Environment` already does (services, processes) and hands the rest to clio until S57-T03 switches an operation.
 """
@@ -16,6 +20,7 @@ import json
 import re
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -25,7 +30,9 @@ KINDS = ("clio", "direct")
 # no answer: the request may have been carried out on the site
 LOST = re.compile(r"timed? ?out|timeout|task was cancell?ed|connection (?:was )?(?:reset|closed|aborted)|forcibly closed|did not answer", re.I)
 # an explicit refusal before any write: P-9.9's busy compiler, an option this clio does not know
-REFUSED = re.compile(r"another compilation is in progress|Option '[^']+' is unknown", re.I)
+REFUSED = re.compile(r"another compilation is in progress|Option '[^']+' is unknown|actively refused|connection refused|^login to .+ refused", re.I)
+RECONCILE_WAIT_S, RECONCILE_POLL_S = 90, 5  # a run's SysProcessLog row shows once the engine commits it (live: at its end, not at its start)
+CLOCK_SKEW_S = 60  # how far the site's clock may lag this machine's when a lost process start is looked up by its start time
 
 
 @dataclass
@@ -38,10 +45,21 @@ class Mutation:
     safe_to_retry: bool = False
     ms: int = 0
     operation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    request: str = ""  # the service path or the process name
+    via: str = ""  # the adapter that executed it
+    postcondition: str = ""
+    reconciled: bool = False
 
     @property
     def ok(self) -> bool:
         return self.state == "succeeded"
+
+    @property
+    def line(self) -> str:
+        """The journal line: id, operation, state, adapter, request, postcondition."""
+        state = self.state + (" (reconciled)" if self.reconciled else "")
+        return f"mutation {self.operation_id} {self.operation} {state} via {self.via} {self.request}" + (
+            f"; {self.postcondition}" if self.postcondition else "")
 
 
 class Transport(Protocol):
@@ -55,8 +73,8 @@ class Transport(Protocol):
     def compilation_log(self) -> str: ...
     def pull_package(self, name: str, into: Path) -> Mutation: ...
     def sql(self, text: str, write: bool = False) -> list[dict] | Mutation: ...
-    def call(self, method: str, path: str, body: Any = None) -> Any: ...
-    def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict: ...
+    def call(self, method: str, path: str, body: Any = None, check=None) -> Any: ...  # a GET's Response, else a Mutation
+    def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict: ...  # with "mutation"
     def restart(self) -> Mutation: ...
     def manage_user(self, args: list[str]) -> Mutation: ...
     def update_page(self, args: list[str]) -> Mutation: ...
@@ -97,6 +115,28 @@ class ClioTransport:
         self._note(m.operation_id, operation, m.state, m.ms)
         return m
 
+    def _settle(self, m: Mutation, request: str, check=None, via: str | None = None) -> Mutation:
+        """Decide an `unknown` by `check()` (what the write was to produce, or "" when absent), never by a second request; journal it."""
+        m.request, m.via = request, via or self.name
+        if m.state == "unknown" and check is not None:
+            try:
+                found = check()
+            except (RuntimeError, OSError, ValueError) as exc:
+                m.postcondition = f"not reconciled: {exc}"
+            else:
+                if found:
+                    m.state, m.reconciled, m.postcondition = "succeeded", True, str(found)
+                else:
+                    m.postcondition = "postcondition not found"
+        if m.state == "unknown":
+            m.postcondition = f"{m.postcondition or 'no postcondition to check'}; check the site before running it again"
+        elif m.state == "failed":
+            m.postcondition = "effect unknown"
+        elif m.state == "not_started":
+            m.postcondition = "nothing sent"
+        self.log("  " + m.line)
+        return m
+
     def info(self) -> dict:
         return {"transport": self.name, "clio": self.clio.version()}
 
@@ -118,10 +158,12 @@ class ClioTransport:
             return self._mutate("sql", lambda: self.clio.execute_sql(text))
         return self._read("sql", lambda: self.clio.execute_sql_rows(text))
 
-    def call(self, method: str, path: str, body: Any = None) -> Any:
+    def call(self, method: str, path: str, body: Any = None, check=None) -> Mutation:
         if method.upper() != "POST":
             raise NotImplementedError("clio call-service posts only: --transport direct for another method")
-        return self._read("call", lambda: self.clio.call_service(path, {} if body is None else body))
+        m = self._mutate("call", lambda: json.dumps(self.clio.call_service(path, {} if body is None else body)))
+        m.postcondition = "answered" if m.ok else ""
+        return self._settle(m, f"POST {path}", check)
 
     def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict:
         raise NotImplementedError("processes run over HTTP: --transport direct (or Environment.run_process)")
@@ -156,11 +198,65 @@ class DirectTransport:
     def info(self) -> dict:
         return {**self.fallback.info(), "transport": self.name}
 
-    def call(self, method: str, path: str, body: Any = None) -> Any:
-        return self.fallback._read("call", lambda: self.environment.request(method.upper(), path, body))
+    def _write(self, operation: str, send) -> Mutation:
+        """`send()` as a mutation; an OSError after the request left (a read timeout, a reset) is a lost answer, not nothing sent."""
+        def guarded():
+            try:
+                return send()
+            except OSError as exc:
+                raise RuntimeError(f"{operation}: the site did not answer ({exc})") from exc
+
+        return self.fallback._mutate(operation, guarded)
+
+    def call(self, method: str, path: str, body: Any = None, check=None) -> Any:
+        """A GET's Response; any other method a Mutation (`output` the answer text) that `check()` reconciles when the answer is lost."""
+        method = method.upper()
+        if method == "GET":
+            return self.fallback._read("call", lambda: self.environment.request(method, path, body))
+        status = []
+
+        def send():
+            r = self.environment.request(method, path, body)
+            status.append(r.status)
+            return self.environment._need(r, f"{method} {path}").text
+
+        m = self._write("call", send)
+        m.postcondition = f"HTTP {status[0]}" if m.ok else ""
+        return self.fallback._settle(m, f"{method} {path}", check, self.name)
 
     def run_process(self, name: str, params: dict | None = None, results: list[str] | None = None) -> dict:
-        return self.fallback._read("run-process", lambda: self.environment.run_process(name, params, results))
+        """The engine's answer (`Environment.run_process`) and its `mutation`; a lost answer is decided by the run's `SysProcessLog` row."""
+        since = (datetime.now(timezone.utc) - timedelta(seconds=CLOCK_SKEW_S)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run = {"process": name, "processId": "", "success": False, "error": None, "results": {}}
+
+        def send():
+            run.update(self.environment.run_process(name, params, results))
+            return f"processId {run['processId'] or '-'}"
+
+        def started() -> str:
+            deadline = time.monotonic() + RECONCILE_WAIT_S
+            while True:
+                rows = self.fallback._read("SysProcessLog", lambda: self.environment.odata(
+                    "SysProcessLog", ("Id", "StartDate"), filter=f"SysSchema/Name eq '{name.replace(chr(39), chr(39) * 2)}' and StartDate ge {since}",
+                    expand="Status($select=Name)"))
+                if rows or time.monotonic() >= deadline:
+                    break
+                time.sleep(RECONCILE_POLL_S)
+            if len(rows) > 1:
+                raise RuntimeError(f"{len(rows)} runs of {name} since {since}: which one is this start cannot be told")
+            if not rows:
+                return ""
+            run.update(processId=rows[0]["Id"], success=True, error=None)
+            return f"SysProcessLog {rows[0]['Id']} {(rows[0].get('Status') or {}).get('Name') or ''}".rstrip()
+
+        m = self._write("run-process", send)
+        if m.ok and not run["success"]:
+            m.state, m.output = "failed", run["error"] or "not started"
+        m.postcondition = m.output if m.ok else ""
+        self.fallback._settle(m, name, started, self.name)
+        if not m.ok:
+            run.update(success=False, error=run["error"] or m.output)
+        return {**run, "mutation": m}
 
     def packages(self, where: str) -> list[dict]:
         return self.fallback._read("SysPackage", lambda: self.environment.odata(

@@ -28,14 +28,14 @@ checkout had turned them into LF.
 python rules.py inspect  <package> <Target>
 python rules.py new      <package> <Target> [--parent-uid U] [--target-uid U --kind entity|page] [--version 8.3.2.4199]
 python rules.py add      <package> <Target> --spec rule.json        (one rule or a list; see README for the spec)
-python rules.py apply    <package> <file> [--dry-run] [--project <project.json>] [-e <env>]  (one target from a dev DSL file)
+python rules.py apply    <package> <file> [--dry-run] [--no-resolve] [--project <project.json>] [-e <env>]  (one target from a dev DSL file)
 python rules.py replace  <package> <Target> <Rule> --spec rule.json (rebuild keeping UId, name and caption key)
 python rules.py remove   <package> <Target> <Rule>
 python rules.py enable   <package> <Target> <Rule> | disable <package> <Target> <Rule>
 python rules.py remove-base <package> <Target> <BaseRuleUId>        (replacing addon only)
 python rules.py caption  <package> <Target> <Rule> en-US=".." [ru-RU=".."]
 python rules.py validate <package> <Target>
-python rules.py probe    <package> <Target> Attr[:Type]=value .. --env dev [--trigger Attr ..] [--state Create]
+python rules.py probe    <package> <Target> Attr[:Type]=value .. (--env dev | --project <project.json>) [--trigger Attr ..] [--state Create]
                          entity: run the deployed rules in the platform engine; page: list the rules served to it
 python rules.py to-case  <package> <Target> [--env <env>] [--page-file <file>] [--out <folder>]
                          write a UI test .act case from the folded rules over every add-on layer
@@ -176,6 +176,7 @@ Amount required for big contracts,UsrAmount > 1000,required UsrOwner UsrStartDat
 Owner defaults to me,UsrOwner is null,set UsrOwner=sys:CurrentUserContact
 Closed contracts are read-only,UsrActive = false,readonly UsrAmount UsrStartDate | required UsrNumber
 Filter the city,,filter UsrCity by UsrCountry via Country,[PROJ-1] the city belongs to the country
+Filter active cities,,filter UsrCity where IsActive = true; UsrRegion = North
 ```
 
 | Actions | Syntax |
@@ -184,15 +185,25 @@ Filter the city,,filter UsrCity by UsrCountry via Country,[PROJ-1] the city belo
 | Page | `show`, `hide`, followed by space-separated element names |
 | Object | `set Col=value Col2=value`. Values include `sys:X`, `attr:X`, `setting:X`, numbers, booleans, `null`, and text. Quote a lookup row name containing spaces. |
 | Object | `filter <Column> by <Column> [via <Column>]` filters the first lookup by the record's second lookup. Leave `When` empty. |
+| Object | `filter <Column> where <condition>` applies a static filter to a lookup. The condition uses the lookup object's columns, the inherited ones of a stock parent included (`Name`, `Description` of a `BaseLookup` child), and accepts constants and bound lookup row names. |
 
 Join actions with ` | `. Without `via`, apply derives the lookup object's comparison
 column from the workspace or package base cache if exactly one column references
 the same object as the second lookup. Use `via <Column>` to name that comparison
-column directly. Use `rules.py add --spec` with a `static-filter` spec for static filters.
+column directly. A static filter with `Country = sys:CurrentUserCountry` stops and asks for a constant or a lookup row name.
+A `When` such as `UsrAmount between 1 and 2` stops and lists the designer's comparisons. Use `UsrAmount >= 1; UsrAmount <= 2`
+on Creatio 8.3 or later for an inclusive range.
 Apply matches rules by caption and prints `+`, `~`, or `=` for new, updated, or
-identical rules. Updates retain the rule UId. Rules missing from the file are
+identical rules. Updates retain the rule UId. Page rules appear in file order, including two rows that act on the same element.
+For example, swapping `Show city,,show UsrCity` and `Hide city,UsrActive = false,hide UsrCity` prints
+`~ rule order: Hide city, Show city`. For Classic page targets, apply directs you to `pages.py rules` (S28).
+Rules missing from the file are
 reported and kept. Dry runs print the same changes. A stop exits with code 1
-before writing the add-on. For a new add-on, apply takes the version from `--project`
+before writing the add-on. Every stop of the file is printed at once. Every column the rules name (`when`, action columns,
+`set` keys and `attr:` values, `filter` columns) must be on the target object: a misspelt one stops with the nearest names
+(`UsrContract has no column UsrAmuont: did you mean UsrAmount`); on a page only the `when` attributes are checked, and a
+target the workspace does not see whole is not checked. `--no-resolve` skips the check and prints `note columns not checked`.
+An indented row stops (`row N: indented rows have no meaning in a rules file`). For a new add-on, apply takes the version from `--project`
 or from `project.json` in the workspace or its parent. With no project and `-e` supplied,
 it reads the version from the site. With neither, it uses the default version.
 

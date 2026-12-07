@@ -654,6 +654,7 @@ def test_process_tools_run_and_read_the_log():
         answer = server.run_process("dev", "UsrOrder_Process", '{"OrderId": "o-1", "Qty": 3}', "Total")
         assert fake.started[-1] == ("UsrOrder_Process", {"OrderId": "o-1", "Qty": 3}, ["Total"])
         assert answer.splitlines()[0] == f"UsrOrder_Process: ok  processId {run}" and "  Total = 42" in answer, answer
+        assert answer.splitlines()[1].endswith(f" run-process succeeded via direct UsrOrder_Process; processId {run}"), answer  # S64-T02
         assert "log: Error (failed)" in answer and "error: Expression expected" in answer and answer.endswith("exit code 1"), answer
         fake.answers['from "SysProcessLog" l'] = [dict(row, Status="Completed", ErrorDescription=None, CompleteDate="2026-11-11T08:00:09")]
         assert server.run_process("dev", "UsrOrder_Process").endswith("exit code 0")
@@ -670,7 +671,9 @@ def test_process_tools_run_and_read_the_log():
         assert server.precommit_check(str(Path(tmp) / "none")).startswith("error: ")
     refused = ProcessEnv({}, success=False)
     with patch.object(env_module.Environment, "from_clio", staticmethod(lambda name, **kw: refused)):
-        assert server.run_process("dev", "UsrMissing") == "UsrMissing: FAILED Schema not found\nexit code 1"
+        lines = server.run_process("dev", "UsrMissing").splitlines()
+        assert lines[0] == "UsrMissing: FAILED Schema not found" and lines[2] == "exit code 1" and len(lines) == 3, lines
+        assert lines[1].startswith("mutation ") and lines[1].endswith(" run-process failed via direct UsrMissing; effect unknown"), lines
 
 
 def test_merge_run_is_a_registered_rehearsal_that_names_an_unknown_environment():
@@ -974,6 +977,13 @@ def test_role_profiles_register_their_tools_only():
     assert names == everything and "unknown CREATIO_KB_ROLE 'reviewer'" in err and first.startswith("profile: all"), err
     names, _, first = _profile_run(" Tester ")
     assert names == server.PROFILES["tester"], "the value is read case- and space-blind"
+
+
+def test_tester_profile_holds_no_package_writer():
+    # S64-T01: the tester never writes a package; the wrapper does not register these tools for it
+    writers = {"push_package", "merge_run", "ci_deploy", "ci_push_all", "ci_build"}
+    assert all(server.CAPABILITIES[w]["risk"] != "read" for w in writers), "a package writer must declare a write risk"
+    assert not writers & server.PROFILES["tester"], writers & server.PROFILES["tester"]
 
 
 def _families_run(tools, code, role=None):
@@ -1668,6 +1678,17 @@ print(json.dumps(schema))
         assert merge.call_args.kwargs["order"] == "hierarchy"
         assert merge.call_args.kwargs["decisions"] == "decisions.json"
         assert merge.call_args.kwargs["only"] == {"UsrA", "UsrB"}
+
+
+def test_ten_knowledge_base_questions_return_their_fact_ids():
+    import kb_score
+    questions = {q[0]: q for q in kb_score.load(Path(__file__).resolve().parent.parent.parent / "dev" / "benchmark" / "kb-questions.md")}
+    if not questions:  # the kitchen (dev/) is gitignored: a clone without it has no question file
+        return
+    for qid in ("Q03", "Q04", "Q06", "Q12", "Q16", "Q17", "Q19", "Q22", "Q26", "Q28"):
+        _, kind, question, expect = questions[qid]
+        fact_ids, recipes, _ = kb_score.ask(question)
+        assert all(e in fact_ids for e in expect) if kind == "C" else any(e in fact_ids for e in expect), (qid, expect, fact_ids)
 
 
 if __name__ == "__main__":

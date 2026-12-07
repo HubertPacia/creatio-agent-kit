@@ -535,12 +535,24 @@ def _write_baseline(path: Path, violations: list[Violation]) -> str:
     """`--baseline write`: every current violation as {rule, source, target} into `path`; when the file exists, only those
     it already lists stay (the ratchet: a violation that disappeared is dropped, a new one is never adopted)."""
     keys = {(v.rule, v.source, v.target) for v in violations}
+    if path.is_file() and "hash" in json.loads(read_text(path)[0]) and not _baseline_intact(path):  # a file without a hash is migrated
+        raise ValueError(f"{path.name} was edited by hand: restore it from version control, then write it again")
     old = _read_baseline(path) if path.is_file() else None
     if old is not None:
         keys &= old
     rows = [{"rule": r, "source": s, "target": t} for r, s, t in sorted(keys)]
-    write_text(path, json.dumps({"version": 1, "violations": rows}, indent=2) + "\n", False)
+    write_text(path, json.dumps({"version": 1, "hash": _rows_hash(rows), "violations": rows}, indent=2) + "\n", False)
     return f"baseline {path.name}: {len(rows)} violation(s)" + (f", {len(old - keys)} gone" if old is not None else "")
+
+
+def _rows_hash(rows: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+
+def _baseline_intact(path: Path) -> bool:
+    """False when the rows no longer match the hash `--baseline write` stored: a hand edit cannot widen the baseline."""
+    data = json.loads(read_text(path)[0])
+    return data.get("hash") == _rows_hash(data.get("violations") or [])
 
 
 def _read_baseline(path: Path | None) -> set[tuple[str, str, str]]:
@@ -575,6 +587,12 @@ def arch_report(workspace: Path | str, config: Path | str | Config, baseline: bo
         written.append(_write_baseline(path, every))
     old = _read_baseline(path)
     new = [v for v in every if (v.rule, v.source, v.target) not in old]
+    if path and path.is_file() and not _baseline_intact(path):
+        edited = Violation("baseline", BASELINE, "edited", "baseline", "declared",
+                           "restore it from version control, or write it with --baseline write", BASELINE)
+        every.append(edited)
+        new.append(edited)
+        ruled.append(edited)
     fresh = set(new)
     counts: dict[str, int] = {}
     for v in every:

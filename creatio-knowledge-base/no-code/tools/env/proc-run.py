@@ -4,7 +4,8 @@
     python proc-run.py -e <env> UsrOrder_Process OrderId=<guid> Quantity=3 --result Total --result Status
 
 A value is sent as JSON when it parses as JSON (numbers, true/false, null), otherwise as text. After the results the
-run's `SysProcessLog` row is printed (status, start, end, error; `--no-log` skips it).
+run's `SysProcessLog` row is printed (status, start, end, error; `--no-log` skips it). The start is a mutation: its `mutation` line
+says succeeded, failed (effect unknown), not_started or unknown; a lost answer is decided by the run's `SysProcessLog` row, never by a second start.
 Exit 1 when the engine did not run the process or its log is not completed; 2 on a usage error.
 """
 
@@ -47,11 +48,12 @@ def main(argv=None, **env_kw) -> int:
         params = {k: value_of(v) for k, v in (x.split("=", 1) for x in a.params)}
         env = open_environment(a.env, a.project, **env_kw)
         kind = transport_kind(a.project, a.transport)
-        run = env.run_process(a.process, params, a.result)
+        run = open_transport(None, "direct", environment=env).run_process(a.process, params, a.result)
     except (ValueError, KeyError, FileNotFoundError, RuntimeError) as e:
         print(f"error: {e.args[0] if e.args else e}", file=sys.stderr)
         return 2
     print(f"{a.process}: ok  processId {run['processId'] or '-'}" if run["success"] else f"{a.process}: FAILED {run['error']}")
+    print(run["mutation"].line)
     for name in a.result:
         print(f"  {name} = {json.dumps(run['results'].get(name), ensure_ascii=False)}")
     log = None

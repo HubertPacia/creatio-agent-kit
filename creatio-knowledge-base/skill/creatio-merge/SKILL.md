@@ -123,6 +123,12 @@ or Classic method collisions inside `<kind>:<Schema>:layer-merge` (`element:`, `
       cases for unconditional elements, no console check). Review any `proof:*` difference before recording `accept` and running `--continue`.
    8. **Last line**: `merged <child> into <parent>: N layers, M moves, tests K/K before and after, compare same` (or `compare accepted differences`), or the first stop.
 
+**The human's stop (irreversible steps).** The restore from `E/backup` returns the packages and, with the database backup, the
+rows; it cannot undo a dropped column or table and its data, a removed child application whose package nobody backed up, an
+external call a process made during the closing proof, or an `accept` already recorded. Each of these needs the human's own
+line before it runs, and no restore is promised for it. A run killed in the middle resumes with `--continue` when a pending
+marker exists (a step confirmed in `push-pending.txt` is not repeated), and with the same command otherwise.
+
 ## Never
 
 - merge without `-e`, without the backup zip, or with the test utility pointed at another site;

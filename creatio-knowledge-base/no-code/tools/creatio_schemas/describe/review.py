@@ -12,6 +12,7 @@ files git does not track. Git is only read, except `apply`.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -230,6 +231,17 @@ class NotGitTree(RuntimeError):
     """The workspace is not a git work tree (S46-T08)."""
 
 
+def secrets_hook():
+    """The kit's `.helpers/hooks/no_secrets.py` as a module (S64-T03), None when the kit folder is not around it."""
+    path = Path(__file__).resolve().parents[5] / ".helpers" / "hooks" / "no_secrets.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("no_secrets", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def precommit(workspace: Path | str, notes: list[str] | None = None, project: Path | str | None = None) -> list[str]:
     """`<path>: <reason>` for each staged file (added, copied, modified, renamed) that must not be committed: over 5 MB,
     an archive, a binary outside `packages/<P>/Files/Bin` of an assembly package, a file outside `packages/` and the
@@ -288,6 +300,7 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
     lookups = None
     references = None
     checked_sql = set()
+    secrets = secrets_hook()
     for rel in staged:
         parts, low = rel.split("/"), rel.lower()
         out += setting_bindings(workspace, rel, allowed)
@@ -305,6 +318,8 @@ def precommit(workspace: Path | str, notes: list[str] | None = None, project: Pa
             out.append(f"{rel}: a binary outside Files/Bin of an assembly package")
         if parts[0] != "packages" and parts[0] not in KNOWN_ROOTS and (not config or workspace / rel != config_path.resolve()):
             out.append(f"{rel}: outside packages/ (known roots: {', '.join(KNOWN_ROOTS)})")
+        if secrets is not None and size <= MAX_STAGED and secrets.scannable(rel):
+            out += [f"{rel}:{n}: {kind}" for n, kind in secrets.scan(rel, _git(workspace, ["show", f":./{rel}"]).lstrip("\ufeff"))]
         if len(parts) < 5 or parts[0] != "packages":
             continue
         findings = []

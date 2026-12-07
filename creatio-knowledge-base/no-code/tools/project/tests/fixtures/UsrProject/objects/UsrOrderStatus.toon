@@ -1,0 +1,2 @@
+# object:  Code,Caption,Comment,Parent,Flags
+UsrOrderStatus,Order status,[PROJ-1] order states,lookup

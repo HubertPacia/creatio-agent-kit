@@ -1,0 +1,4 @@
+# target: Target,Comment
+# rule:   Caption,When,Actions,Comment
+UsrShipment,[PROJ-1] shipment rules
+Ship date required,,required UsrShipDate

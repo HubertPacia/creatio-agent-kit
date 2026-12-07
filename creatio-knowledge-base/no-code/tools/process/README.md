@@ -56,7 +56,7 @@ python proc.py inspect   <package> <Process>
 python proc.py find      <workspace|package> "<text|regex>" [--limit N] [--offset N] [--captions]   the decoded text of every process: scripts, conditions, filters, values
 python proc.py new       <package> <Process> --caption "..." [--cultures en-US ru-RU]
 python proc.py new-version <package> <Process> [--activate]   the next version of the family, copied from its latest, into <package>
-python proc.py apply     <package> <file> [--dry-run] [-e <env>] [--project <project.json>]
+python proc.py apply     <package> <file> [--dry-run] [--no-resolve] [-e <env>] [--project <project.json>]
 python proc.py caption   <package> <Process> <target> en-US="..." [ru-RU="..."]   target: Process | Element | Element.Param | Parameter:Name
 python proc.py captions  <package> <Process> [--missing] [--from en-US]
 python proc.py fill-captions <package> <Process> [--from en-US]
@@ -108,16 +108,46 @@ Blank lines separate process blocks and lines beginning with `#` are comments. Q
 that contains a comma or a double quote, doubling embedded double quotes.
 See [the contract approval fixture](tests/fixtures/UsrContractApproval.process.toon) for a complete example.
 
+An element's parameters may instead be rows indented under the element row (S65-T02); the `Params` cell is then left
+out, and both at once stop (`element X: parameters twice`). The flat `Params` cell stays the form for simple elements.
+An indented row is `name,value`: the names and the value spellings are the `Params` keys below, a value with commas
+(a signal's `columns`) takes the rest of the row, and `collection,` is the empty value (read all). Only `filter`, `map`
+and `values` written with no value cell open a table, whose rows are indented one step deeper: `filter` rows are
+`Column,Op,Value` joined with `and` into the record filter grammar (an `or` or a group stays a one-cell `filter,<text>`; a
+lookup row given by its Name in any filter, a start signal's too, is written as its row Id, a GUID passes through, a name with no
+binding row is a stop, and `--no-resolve` keeps the text and notes it);
+`map` rows are `Param,Value` (a user task's, a sub-process's or a for-each's parameters); `values` rows are
+`Column,Value` (the columns of `add` / `modify`). References are not quoted. The file below applies to the same
+metadata as its flat twin ([the fixture](tests/fixtures/UsrDslPilot3_Process.process.toon)):
+
+```text
+ReadContract,read,Read the contract,Decide
+  entity,UsrDslPilotContract
+  filter
+    Id,=,{Element:Start.Parameter:RecordId}
+    UsrAmount,>,1000
+    UsrState,=,Draft
+Approve,task,Approve the contract,ReadItems
+  task,performTask
+  map
+    OwnerId,{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrOwner}
+    Recommendation,Big contract: check the account
+ReadItems,read,Read the line items,Recalc
+  entity,UsrDslPilotItem
+  collection,
+```
+
 - The head is `Code,Caption,Comment,Flags`. Begin the comment with a task key such as `[PROJ-1]` or `[S62-T07]`.
   Leave flags empty.
 - Parameters use `param,Name,Type,Direction,Default` and the types and directions of `param add`. A default is stored as
   `param add --default` stores it (see "Parameter defaults"): a reference such as `{Element:Read.Parameter:ResultRowsCount}`
   is an expression and may name an element of a later row; a text constant goes to the resources.
 - Elements use `Code,Kind,Caption,Next,Params`. Write `Next` as a target code or as
-  `A?<condition> | B`, where the final branch is the default. Leave it empty on an `end` row.
+  `A?<condition> | B`, where the final branch is the default. A parallel gateway uses unconditional targets joined by
+  ` | `. A join has several incoming branches and one target in its own `Next`. Leave `Next` empty on `end` and `finish` rows.
   The condition is C#. Use `==`, `!=`, `<`, `>`, `&&`, `||`, `!` and put strings in double quotes.
   For example, `Title?{Element:ReadRequest.Parameter:ResultEntity.EntityColumn:UsrUrgent} == true || {Element:ReadRequest.Parameter:ResultEntity.EntityColumn:UsrAmount} > 50000 | MarkSmall`.
-  An `end` row with an empty caption gets the caption `End`.
+  Both terminal kinds default to the caption `End`. Use `finish` for a plain end event and `end` to terminate the process.
 - Separate `Params` assignments with semicolons. Quote values containing semicolons.
   Use toolkit references such as `{Element:Start.Parameter:RecordId}` and
   `{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAmount}`. Captions are constant text.
@@ -125,6 +155,9 @@ See [the contract approval fixture](tests/fixtures/UsrContractApproval.process.t
 | Kind | Params |
 | --- | --- |
 | `start`, `if`, `end` | None |
+| `parallel`, `inclusive`, `finish` | None |
+| `wait` | `signal=<Message>`, `timer=<StartOffset>` (the value used by `element add --kind catchTimer --set StartOffset=<value>`), or `entity=<Object>` with optional `on`, `columns`, `filter`. A record-change wait stops at dry-run unless the file declares a signal start on that same object. The wait binds its `RecordId` to the signal start's `RecordId`. |
+| `throw` | `signal=<Message>` emits the named signal for a `wait signal=` row. |
 | `signal` | `entity`, `on`, `columns`, `filter` |
 | `timer` | `cron` |
 | `read`, `delete` | `entity`, `filter`; `read` also `collection=N` (read a collection, the first N records; `collection=` reads all) |
@@ -134,6 +167,19 @@ See [the contract approval fixture](tests/fixtures/UsrContractApproval.process.t
 | `sub` | `calls` and called process parameter assignments |
 | `foreach` | `collection`, `calls` and the per-item values of the called process's parameters, e.g. `Loop,foreach,For each item,Next,collection={Element:Read.Parameter:ResultCompositeObjectList};calls=UsrChild_Process;Name={Element:Read.Parameter:ResultCompositeObjectList.Parameter:UsrName}` over a `read` row with `collection=N` |
 | `script` | `file`, relative to the DSL file |
+
+```text
+Split,parallel,,WaitSignal | WaitTimer
+WaitSignal,wait,,Join,signal=UsrOrderReady
+WaitTimer,wait,,Join,timer=5
+Join,parallel,,Decide
+Decide,inclusive,,WaitRecord?{Parameter:UsrNeedsReview} == true | Done
+WaitRecord,wait,,Done,entity=UsrOrder;on=modified
+Done,finish
+```
+
+Use the process designer for `onevent` (Event sub-process), `email` (Send email), `webservice` (Call web service),
+and `lane` (lane). The file reports the corresponding designer step when it encounters these kinds.
 
 For `add` and `modify` on a stock object outside the workspace, use the package's base cache
 from `objects.py base <package> Activity --env dev` or pass `-e dev` to fetch and cache its columns.
@@ -152,6 +198,13 @@ The output marks additions with `+`, updates with `~`, and matching rows with `=
 Existing elements omitted from the file are reported as notes. For each listed element, `Next`
 sets its outgoing flows. Use `--dry-run` to review the
 changes before writing. A stop exits with status 1 and leaves package files untouched.
+
+Every stop of the file is printed at once (`stop:` lines, one per row), not the first. A column no object has stops with the
+nearest known names (`UsrOrder has no column UsrClinet: did you mean UsrClient, UsrClientType`) in `filter`, a signal's
+`columns` and `filter`, and the `values` of `add` / `modify`; the object's columns come from the workspace, then the base
+cache (`-e` fetches it once). A lookup column in `values` takes the record's Name as a filter does (`UsrState=Approved`); a
+name with no row in the workspace's bindings is a stop that names the lookup. A defect in another process file the file calls
+(`calls=`) is reported with that file's name. `--no-resolve` turns a column stop into a `note columns not checked` line.
 
 ## The loop
 

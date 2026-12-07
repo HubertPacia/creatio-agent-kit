@@ -389,7 +389,8 @@ class _Builder:
             cols = self.columns_of(entity)
             if hop not in cols:
                 where = f"{root} has no column {hop}" if not i else f"{path}: {entity} (hop {i + 1}) has no column {hop}"
-                raise KeyError(f"{where}; columns: {', '.join(sorted(cols))}")
+                from .describe.columns_resolve import unknown_column  # local: the describe package imports this module
+                raise unknown_column(where.removesuffix(f" has no column {hop}"), hop, cols)
             type_name, ref = cols[hop]
             if i < len(hops) - 1:
                 if not ref:
@@ -446,7 +447,8 @@ class _Builder:
         for col in x.link:  # from the object back to the outer record: Contact.City.TimeZone -> [City:TimeZone].[Contact:City].Id
             cols = self.columns_of(entity)
             if col not in cols:
-                raise KeyError(f"exists {x.obj}: {entity} has no column {col}; columns: {', '.join(sorted(cols))}")
+                from .describe.columns_resolve import unknown_column
+                raise unknown_column(f"exists {x.obj}: {entity}", col, cols)
             hops.append((entity, col))
             entity = cols[col][1]
             if not entity:

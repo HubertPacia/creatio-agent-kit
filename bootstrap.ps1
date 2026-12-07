@@ -7,7 +7,8 @@ Every item is checked first: present -> upgraded in place (winget upgrade / dotn
 Nothing is reinstalled from scratch. Items: Git, Python 3.12, .NET SDK 8, Node.js LTS (context7 runs through npx),
 clio (dotnet tool), the Playwright Chromium of the test framework, and with -With: the .NET SDK 10 (roslyn-codelens),
 Docker Desktop. Agent CLIs are not installed: install the one you use (Claude Code, Codex CLI or GitHub Copilot CLI),
-then run this script; it ends with agent_setup.py, which registers the servers for every agent it finds.
+then run this script; it ends with agent_setup.py, which registers the servers for every agent it finds and installs their
+virtual environments from the hash-pinned requirements.lock files (pip --require-hashes).
 
 .PARAMETER Check
 Print the table of what is present (with versions) and what is missing; change nothing.

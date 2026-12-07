@@ -28,6 +28,7 @@ Topics: every schema - files, resources [culture=], resource <key>, missing [cul
     python describe.py lookups <workspace|package>                      # every lookup object: parent chain, bindings, users
     python describe.py deps    <workspace|package> <Schema> [--in|--out] [--kind object] [--via lookup]  # typed graph
     python describe.py impact  <workspace|package> <Schema>... [--tasks <folder>] [--current <task>] [--md]  # dependents + locks
+    python describe.py graph-score <workspace> <truth.csv>    # precision and recall of the typed graph per edge class; exit 1 on a silent critical miss
     python describe.py columns-check <package> -e <env> [--schema X]  # column references the site does not have; exit 1 on a hit
     python describe.py layers  <Schema> -e <env> [--rule <UId>] [--json]  # the SysSchema copies on an environment, Custom detected
     python describe.py body    <Schema> -e <env> [--package <Pkg>] [--out <file>]  # the text of one copy as the site holds it; several copies: the list
@@ -220,6 +221,9 @@ def main(argv=None) -> int:
     i.add_argument("--md", action="store_true", help="the `## Impact` table for plan.md and the `affects:` line for schemas.json")
     i.add_argument("--kind", default="", help="only dependents of this kind (page, process, rules, dcm, data, csharp ...)")
     i.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    gs = sub.add_parser("graph-score", help="the typed graph against a reference corpus: precision, recall, latency and answer size per edge class")
+    gs.add_argument("path")
+    gs.add_argument("truth", help="truth.csv: source,target,class,layer,expected,critical")
     g = sub.add_parser("layers", help="the copies of a schema on an environment, applied first to last; exit 1 when the Custom layer has one")
     g.add_argument("schema")
     g.add_argument("-e", "--env", help="clio environment name")
@@ -421,6 +425,11 @@ def main(argv=None) -> int:
             text, conflicts = impact(args.path, args.schemas, args.tasks, args.current, args.md, args.limit, args.kind)
             print(text)
             return 1 if conflicts else 0
+        elif args.command == "graph-score":
+            from creatio_schemas.describe.graph_score import graph_score
+            text, code = graph_score(args.path, args.truth)
+            print(text)
+            return code
         elif args.command == "schema":
             print(describe_schema(args.package, args.schema, args.limit, args.offset, args.env))
         elif args.command == "export":

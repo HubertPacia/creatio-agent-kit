@@ -66,7 +66,7 @@ Templates for every file: [templates/](templates/).
 schema each maps to), `ACTORS.md` (roles and rights, the source of the rights rows), `REQUIREMENTS.md` (`REQ-nn` lines with the AC ids
 that prove each), `DECISIONS/` (one dated file per decision of `questions.md`, an assumed one marked so), `NFR.md` (`section.key: value`
 lines) and `ACCEPTANCE.md` (the AC table, moved out of `plan.md`, frozen by hash). `python no-code/tools/uitests/trace.py <task folder>
---compile` prints the acceptance rows `NFR.md` compiles into (`performance.request_p95_ms` -> a `within` case, `security.roles` -> a
+--compile` prints the acceptance rows `NFR.md` compiles into (`performance.request_p95_ms` -> a `within <ms> over 20 warm 2 p95` case, `inconclusive` without `performance.load_records` and `performance.load_concurrency`, `security.roles` -> a
 rights case per role, `audit.required_events` -> a backend case; any other line is `undecided` and exits 1); the plan step pastes the
 rows. `trace.py` reads `REQUIREMENTS.md` as the top of the chain. A small-change task keeps `task.md` and `ACCEPTANCE.md` only.
 The questions an enterprise task must cover are in [templates/questions-enterprise.md](templates/questions-enterprise.md). The human's

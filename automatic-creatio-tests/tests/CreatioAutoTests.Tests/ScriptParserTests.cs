@@ -21,6 +21,21 @@ public class ScriptParserTests
         Assert.That(command.Arguments.Select(a => a.Value), Does.Not.Contain("within").IgnoreCase);
     }
 
+    [TestCase("start UsrOrder_Process within 500ms over 20 warm 2 p90", 500, 20, 2, 90)]
+    [TestCase("open UsrOrderPage WITHIN 500 OVER 20", 500, 20, 0, 95)]
+    [TestCase("click SaveButton within 500 over 0", -1, 0, 0, 95)]
+    [TestCase("click SaveButton within 500 over 5 p101", -1, 5, 0, 101)]
+    [TestCase("click SaveButton within 500 over 5 warm", -1, 5, 0, 95)]
+    public void An_over_clause_sets_observations_warmups_and_percentile(string line, int budget, int n, int warm, int q)
+    {
+        var command = _parser.Parse(new[] { line }).Single();
+
+        Assert.That(command.BudgetMilliseconds, Is.EqualTo(budget));
+        Assert.That(command.Observations, Is.EqualTo(n));
+        Assert.That((command.Warmups, command.Percentile), Is.EqualTo((warm, q)));
+        Assert.That(command.Arguments.Select(a => a.Value), Does.Not.Contain("within").IgnoreCase.And.Not.Contain("over").IgnoreCase);
+    }
+
     [TestCase("update UsrOrder $Order set UsrName=\"Sample within 500ms\"")]
     [TestCase("open UsrOrderPage for within")]
     [TestCase("wait-count UsrOrder UsrName=Sample eq 1 within 5 second")]

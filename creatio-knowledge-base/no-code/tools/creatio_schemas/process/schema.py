@@ -11,8 +11,10 @@ import json
 import re
 import shutil
 from pathlib import Path
+from uuid import UUID, uuid5
 
 from .. import filters
+from ..describe.columns_resolve import ColumnStop, unknown_column
 from ..entity.catalog import stock
 from ..files import ALL_DATA_VALUE_TYPES, DVT_OF, DATA_VALUE_TYPES, EMPTY_GUID, dump_json, is_uid, load_json, new_uid, read_text, write_text
 from ..resources import Resources
@@ -557,7 +559,7 @@ class ProcessSchema(Schema):
         if "DataSourceFilters" in names:
             self.set_value(element, "DataSourceFilters", self.empty_filter(name))
 
-    def set_filter(self, element: dict, conditions: str, *, env: str | None = None) -> None:
+    def set_filter(self, element: dict, conditions: str, *, env: str | None = None, resolve: bool = True) -> None:
         """Read / Modify / Delete data: which records, in the filter grammar (`filters.parse_filter`; process/README.md "Record
         filter grammar"; empty = every record). A `{Parameter:X}` / `{Element:..}` right side is stored as the designer's meta
         path; L8 and the element's mapping row get the same value. Column paths and exists read the related objects' columns
@@ -571,7 +573,7 @@ class ProcessSchema(Schema):
         if not entity:
             raise ValueError(f"{element['A2']} has no entity the workspace knows" + ("" if is_uid(uid) else "; set it first (--entity)"))
         text = filters.build(entity, conditions, lambda name: self.filter_columns(name, env=env), self.expressions.encode,
-                             self.workspace.lookup_value)
+                             self.workspace.lookup_value if resolve else None)
         self._set_source(self.element_param(element, "DataSourceFilters"), {"GS1": 1, "GS2": text, "GS5": self.uid})
         if "IsMatchConditions" in names:  # Modify data applies the filter only with it (the designer sets it on every one)
             self.set_value(element, "IsMatchConditions", True)
@@ -761,10 +763,14 @@ class ProcessSchema(Schema):
             float(text)  # ValueError on anything else
             return text, text
         if kind in ("Lookup", "ImageLookup"):
-            if not is_uid(text):
-                raise ValueError(f"{column} is a lookup: give the record's UId or an expression, not {text!r}")
             ref = (col.get("S4") or EMPTY_GUID).lower()
-            return f"[#Lookup.{ref}.{text}#]", f"[#Lookup.{self.workspace.name_of(ref) or ref}.{text}.{text}#]"
+            shown, name = self.workspace.name_of(ref) or ref, text
+            if not is_uid(text):  # a row by its Name, as a filter reads it
+                found = self.workspace.lookup_value(self.workspace.name_of(ref), text)
+                if not found:
+                    raise ValueError(f"{column}: no row {text!r} in the data bindings of {shown}: give its Id, or add the binding to the workspace")
+                text, name = found
+            return f"[#Lookup.{ref}.{text}#]", f"[#Lookup.{shown}.{text}.{name}#]"
         if kind in ("Date", "DateTime", "Time"):
             raise ValueError(f"{column} is a {kind}: give it as an expression (--expr), e.g. a parameter")
         literal = json.dumps(text, ensure_ascii=False)
@@ -779,7 +785,7 @@ class ProcessSchema(Schema):
                            f"run objects.py base <package> {entity} --env <env> first, or give -e")
         missing = [c for c in values if c not in columns]
         if missing:
-            raise KeyError(f"{entity} has no column {', '.join(missing)}; columns: {', '.join(sorted(columns))}")
+            raise ColumnStop("\nstop: ".join(str(unknown_column(entity, m, columns)) for m in missing))
         raw = (param.get("L8") or {}).get("GS2")
         data = load_json(raw) if raw else {"$type": VALUES_TYPE, "$values": []}
         entity_uid = self.element_param(element, RECORD_VALUES[element["J6"]][1])["L8"]["GS2"].lower()
@@ -811,7 +817,10 @@ class ProcessSchema(Schema):
         hits = self.workspace.find(uid, "ProcessSchemaManager") if uid else []
         if not hits:
             raise KeyError(f"{element['A2']} calls {uid or 'nothing'}, which is not in the workspace" + ("" if uid else "; set it first (--calls)"))
-        return ProcessSchema(hits[0]["dir"].parent.parent, hits[0]["name"])
+        try:
+            return ProcessSchema(hits[0]["dir"].parent.parent, hits[0]["name"])
+        except (ValueError, KeyError, OSError) as exc:  # a defect of the other file says which file
+            raise ValueError(f"{hits[0]['name']} (called by {element['A2']}): {exc.args[0] if exc.args else exc}") from exc
 
     def map_params(self, element: dict, values: dict, expression: bool = False) -> None:
         """Values for the called process's parameters: {parameter: constant or {Parameter:X} expression}. The element gets a
@@ -913,10 +922,11 @@ class ProcessSchema(Schema):
             element[keys["record"]] = False
 
     def set_signal(self, element: dict, entity: str | None = None, on: str | list[str] | None = None, columns: list[str] | None = None,
-                   condition: str | None = None) -> None:
+                   condition: str | None = None, resolve: bool = True) -> None:
         """A record signal on a start or catch signal element: the entity (name from the workspace, or UId), what fires it
         (`added`, `modified`, `deleted`, several joined by a comma), which columns must change (`modified` only) and the
-        conditions the record must meet (`"UsrAmount > 100; UsrStatus is not null"`, ANDed). What is not given is kept."""
+        conditions the record must meet (`"UsrAmount > 100; UsrStatus is not null"`, ANDed; a lookup row by its name becomes
+        its Id unless `resolve` is off). What is not given is kept."""
         cls = short_type(element)
         keys = SIGNAL_KEYS.get(cls)
         if not keys:
@@ -941,14 +951,42 @@ class ProcessSchema(Schema):
             uids = self.workspace.column_uids(name) if name else {}
             missing = [c for c in columns if c not in uids]
             if missing:
-                raise KeyError(f"{name or uid} has no column {', '.join(missing)}" + (f"; columns: {', '.join(sorted(uids))}" if uids else " (entity metadata not in the workspace)"))
+                if not uids:
+                    raise KeyError(f"{name or uid} has no column {', '.join(missing)} (entity metadata not in the workspace)")
+                raise unknown_column(name or uid, missing[0], uids)
             element[keys["columns"]] = json.dumps([uids[c] for c in columns], separators=(",", ":"))
             element[keys["has_columns"]] = bool(columns)
         if condition is not None:
-            element[keys["filter"]] = filters.build(name, condition, self.workspace.columns(name)) if condition.strip() else self.empty_filter(name)
+            element[keys["filter"]] = (filters.build(name, condition, self.workspace.columns(name), None,
+                                                     self.workspace.lookup_value if resolve else None)
+                                       if condition.strip() else self.empty_filter(name))
             element[keys["has_filter"]] = bool(condition.strip())
         elif keys["filter"] not in element:
             element[keys["filter"]] = self.empty_filter(name)
+
+        if cls == "ProcessSchemaStartSignalEvent":
+            self._record_id_param(element)
+        else:
+            element["FC2"] = uid
+            element["CA8"] = True
+            start = next((node for node in self.nodes() if short_type(node) == "ProcessSchemaStartSignalEvent"
+                          and node.get("DZ3") and node.get("FC2") == uid), None)
+            if start is not None:
+                self._record_id_param(start)
+                expression = self.expressions.encode(f"{{Element:{start['A2']}.Parameter:RecordId}}")
+                self._record_id_param(element)["L8"] = {"GS1": 3, "GS2": expression, "GS5": self.uid}
+
+    def _record_id_param(self, element: dict) -> dict:
+        """Reuse the event's RecordId or give it a stable UId derived from the event."""
+        params = element.setdefault("FC1", [])
+        for param in params:
+            if param["A2"] == "RecordId":
+                return param
+        uid = element["UId"]
+        param = {"BL1": NS + "ProcessSchemaParameter", "UId": str(uuid5(UUID(uid), "RecordId")), "A2": "RecordId",
+                 "A3": self.uid, "A4": self.uid, "IL2": uid, "L1": DVT_OF["Guid"], "L8": {"GS1": 1, "GS2": ""}}
+        params.append(param)
+        return param
 
     def describe_signal(self, element: dict) -> str:
         """`record signal: UsrOrder modified (columns: UsrAmount); when UsrOrder where UsrAmount > 100`, or `signal 'Name'`."""

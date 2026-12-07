@@ -42,6 +42,20 @@ def test_too_many_cells_and_an_unknown_flag_are_named():
         assert "'z'" in str(e) and "i=indexed" in str(e)
 
 
+def test_indented_rows_belong_to_the_row_above_and_flat_rows_have_none():
+    blocks = read_blocks("Head,x\nRead,read\n  entity,UsrContract\n  filter\n    UsrAmount,>,1\n  collection,\nDone,end\n")
+    head, read, done = blocks[0]
+    assert head.sub == [] and done == ["Done", "end"] and done.sub == []
+    assert read.sub == [["entity", "UsrContract"], ["filter"], ["collection", ""]]
+    assert read.sub[1].sub == [["UsrAmount", ">", "1"]] and read.sub[0].sub == []
+    assert all(row.sub == [] for row in read_blocks(SAMPLE)[1])
+    try:
+        read_blocks("  Head,x\n")
+        raise AssertionError("an indented first row passed")
+    except ToonError as e:
+        assert "line 1: an indented row with no row above it" in str(e)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

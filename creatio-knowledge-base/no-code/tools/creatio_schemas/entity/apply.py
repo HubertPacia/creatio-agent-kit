@@ -166,6 +166,9 @@ def _parse_blocks(blocks: list[list[list[str]]]) -> tuple[list[ObjectSpec], list
     for block in blocks:
         head = block[0]
         raw_head = ",".join(head)
+        for number, row in enumerate(block, 1):
+            if getattr(row, "sub", None):
+                stops.append(f"stop: row {number}: indented rows have no meaning in an objects file")
         try:
             code, caption, comment, parent_raw, obj_flags_raw = cells(head, 5)
         except ToonError as e:

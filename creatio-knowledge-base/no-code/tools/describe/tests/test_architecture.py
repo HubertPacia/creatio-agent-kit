@@ -113,6 +113,62 @@ def test_split_moves_the_definition_and_the_columns_and_keeps_the_effective_obje
         assert EntitySchema(ws / "UsrModel", "Account").validate() == [] and EntitySchema(ws / "UsrModel", "UsrThing").validate() == []
 
 
+def _effective(ws: Path) -> dict:
+    """What a reader of the workspace sees, whatever the layer it sits in: the schema UIds, per column the identity without
+    the layer links plus the required flag and default from any layer, the captions per culture, the DependsOn closure."""
+    from creatio_schemas.describe.architecture import _folders, _reach
+    folders = _folders(ws)
+    lines: dict = {}
+    out = {"schemas": {}, "columns": {}, "captions": {}, "reach": {k: v for k, v in _reach(folders).items()}}
+    for pkg, folder in folders.items():
+        for entry in sorted((folder / "Schemas").glob("*")) if (folder / "Schemas").is_dir() else []:
+            layer = EntitySchema(folder, entry.name)
+            if not layer.replacing:
+                out["schemas"][entry.name] = layer.uid
+            for c in layer.own_columns():
+                cell = out["columns"].setdefault((entry.name, c["UId"]), {})
+                cell.update({k: v for k, v in c.items() if k not in ("A3", "A4", "A5")})  # A3-A5: the layer and package links
+            lines.setdefault(entry.name, []).append(layer)
+            for culture, items in layer.resources.cultures.items():
+                for key, value in items.items():
+                    if key.startswith("Columns."):
+                        out["captions"][(entry.name, culture, key)] = value
+    for (name, uid), cell in out["columns"].items():  # the flag and the default of a column may sit in any layer of the object
+        for layer in lines[name]:
+            for flag in (REQUIRED, DEFAULT):
+                line = layer.delta.value(f'{COLUMNS}.["{uid}"].{flag}')
+                if line is not None:
+                    cell[flag] = line
+    return out
+
+
+def test_split_keeps_uids_effective_columns_captions_dependencies_and_the_cases_of_the_package():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = workspace(Path(tmp))
+        layer = EntitySchema(ws / "UsrDomain", "Account")
+        layer.resources.set("Columns.UsrNote.Caption", "Notiz", ["de-DE"])
+        layer.save()
+        cases = ws.parent / "tests" / "UsrDomain" / "integration"
+        cases.mkdir(parents=True)
+        case = cases / "UsrThing.case.json"
+        case.write_text('{"object": "UsrThing", "columns": ["UsrKind"], "account": ["UsrRating", "UsrNote"]}', encoding="utf-8")
+        before, case_bytes = _effective(ws), case.read_bytes()
+        assert any(culture == "de-DE" for _, culture, _ in before["captions"]), before["captions"]
+        _, code = arch_split(ws, Config(CONFIG), apply=True)
+        after = _effective(ws)
+        assert code == 0 and arch_check(ws, Config(CONFIG))[1] == 0
+        assert after["schemas"] == before["schemas"], "a schema keeps its UId"
+        assert after["columns"] == before["columns"], "every column keeps its UId, identity, flag and default"
+        assert after["captions"] == before["captions"], "captions of every culture follow the column"
+        for pkg, names in before["reach"].items():
+            assert names <= after["reach"][pkg], (pkg, names, after["reach"][pkg])  # a dependency only grows
+        # the cases of the package are untouched, and every schema and column they name resolves in the split workspace
+        assert case.read_bytes() == case_bytes
+        data = json.loads(case_bytes)
+        assert data["object"] in after["schemas"]
+        assert set(data["columns"]) | set(data["account"]) <= {c["A2"] for (_, _), c in after["columns"].items()}
+
+
 def test_split_stops_on_a_lookup_that_lives_in_a_domain_and_deletes_an_emptied_layer():
     with tempfile.TemporaryDirectory() as tmp:
         ws = workspace(Path(tmp))
@@ -457,6 +513,107 @@ def test_baseline_grandfathers_the_old_refuses_the_new_and_only_shrinks():
         result = subprocess.run([sys.executable, str(HERE.parent / "describe.py"), "arch-check", str(ws), "--config", str(config),
                                  "--baseline", "write", "--json"], capture_output=True, text=True)
         assert result.returncode == 1 and [v["source"] for v in json.loads(result.stdout)["violations"]] == ["UsrSib/ExtNew"] * 2, result
+
+
+def _blocked_rules(ws: Path, config: Path) -> set[str]:
+    return {v["rule"] for v in json.loads(arch_check(ws, config, as_json=True)[0])["violations"]}
+
+
+def test_gate_blocks_a_new_violation_of_every_rule_kind_beside_the_same_kind_in_the_baseline():
+    from creatio_schemas import DataBinding, ProcessSchema
+    from creatio_schemas.sqlscript import SqlScript
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(PACK), encoding="utf-8")
+        arch_check(ws, config, baseline=True)
+        assert _blocked_rules(ws, config) == set()
+        EntitySchema.create(ws / "UsrSib", "ExtMore", "More").save()  # prefix, kinds-per-level are not touched
+        assert _blocked_rules(ws, config) == {"prefix", "level-1"}
+        SqlScript.create(ws / "UsrSib", "UsrMore", "update \"UsrOrder\" set \"ModifiedOn\" = GETDATE();\n").save()
+        assert {"sql", "kinds"} <= _blocked_rules(ws, config)
+        DataBinding.create(ws / "UsrSib", "UsrSeedMore", "UsrOrderStatus", ["Id"], [])
+        desc = ws / "UsrSib" / "Data" / "UsrSeedMore" / "descriptor.json"
+        desc.write_bytes(desc.read_bytes().replace(b'"InstallType": 0', b'"InstallType": 1'))
+        assert "seed-once" in _blocked_rules(ws, config)
+        process = ProcessSchema.create(ws / "UsrSib", "UsrRecalcMore", "RecalcMore")
+        process.add_element("script", "ScriptTask1")
+        process.save()
+        assert "kinds" in _blocked_rules(ws, config)
+        # siblings: another package replacing Account beside the grandfathered pair
+        other = add_package(ws, "UsrSib2", ["UsrPkg"])
+        layer = EntitySchema.create_replacing(other, "Account")
+        layer.add_column("UsrSib2Note", "ShortText", "Note")
+        layer.save()
+        d = json.loads(config.read_text("utf-8"))
+        d["levels"][1]["packages"].append("UsrSib2")
+        config.write_text(json.dumps(d), encoding="utf-8")  # the config hash changes, the baseline rows do not
+        assert "siblings" in _blocked_rules(ws, config)
+        # a cycle: two packages that depend on each other
+        add_package(ws, "UsrCycA", ["UsrCycB"])
+        add_package(ws, "UsrCycB", ["UsrCycA"])
+        assert "cycle" in _blocked_rules(ws, config)
+
+
+def test_gate_ratchet_blocks_a_violation_removed_and_added_again():
+    from creatio_schemas.sqlscript import SqlScript
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(PACK), encoding="utf-8")
+        arch_check(ws, config, baseline=True)
+        shutil.rmtree(ws / "UsrSib" / "SqlScripts" / "FixData")
+        arch_check(ws, config, baseline=True)  # the fixed violation leaves the baseline
+        assert _blocked_rules(ws, config) == set()
+        SqlScript.create(ws / "UsrSib", "FixData", "update \"UsrOrder\" set \"ModifiedOn\" = GETDATE();\n").save()
+        assert {"prefix", "sql", "kinds"} <= _blocked_rules(ws, config)
+
+
+def test_gate_reports_a_hand_edited_baseline_and_never_adopts_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = pack_workspace(Path(tmp))
+        config = Path(tmp) / "architecture.json"
+        config.write_text(json.dumps(PACK), encoding="utf-8")
+        arch_check(ws, config, baseline=True)
+        EntitySchema.create(ws / "UsrSib", "ExtNew", "New").save()
+        assert _blocked_rules(ws, config) == {"prefix", "level-1"}
+        path = Path(tmp) / "arch-baseline.json"
+        data = json.loads(path.read_text("utf-8"))
+        data["violations"].append({"rule": "prefix", "source": "UsrSib/ExtNew", "target": "Usr"})
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")  # the new violation written in by hand
+        text, code = arch_check(ws, config)
+        assert code == 1 and "rule baseline: arch-baseline.json -> edited" in text, text
+        assert "baseline" in _blocked_rules(ws, config)
+        try:
+            arch_check(ws, config, baseline=True)  # --baseline write does not turn the hand edit into a ratchet
+            raise AssertionError("a hand-edited baseline must not be rewritten")
+        except ValueError as e:
+            assert "edited by hand" in str(e), e
+
+
+def test_gate_gives_one_verdict_through_describe_precommit_and_the_pipeline():
+    with tempfile.TemporaryDirectory() as tmp, patch("creatio_schemas.describe.review._git", return_value=""):
+        root = Path(tmp)
+        ws = pack_workspace(root)
+        config = root / "architecture.json"
+        config.write_text(json.dumps(PACK), encoding="utf-8")
+        pipeline = HERE.parents[3].parent / "ci-cd" / "pipeline.py"
+        cli = [sys.executable, str(HERE.parent / "describe.py"), "arch-check", str(ws), "--config", str(config), "--json"]
+
+        def verdicts() -> tuple:
+            described = subprocess.run(cli, capture_output=True, text=True)
+            piped = subprocess.run([sys.executable, str(pipeline), "check", str(ws), "--architecture", str(config)],
+                                   capture_output=True, text=True, cwd=str(root))
+            via_pipeline = sorted(ln for ln in piped.stdout.splitlines() if ln.startswith("arch: "))
+            return (described.returncode, piped.returncode, sorted(precommit(root)), via_pipeline)
+
+        code_cli, code_pipe, via_precommit, via_pipeline = verdicts()
+        assert code_cli == code_pipe == 1 and via_precommit and via_precommit == via_pipeline, (verdicts(),)
+        arch_check(ws, config, baseline=True)
+        assert verdicts() == (0, 0, [], [])
+        EntitySchema.create(ws / "UsrSib", "ExtNew", "New").save()
+        code_cli, code_pipe, via_precommit, via_pipeline = verdicts()
+        assert code_cli == code_pipe == 1 and len(via_precommit) == 2 and via_precommit == via_pipeline, via_precommit
 
 
 if __name__ == "__main__":

@@ -5,14 +5,14 @@ Business rules of objects and Freedom UI pages stored in a package (library: ../
     python rules.py inspect  <package> <Target>
     python rules.py new      <package> <Target> [--parent-uid U] [--target-uid U --kind entity|page] [--version 8.3.2.4199]
     python rules.py add      <package> <Target> --spec rule.json        (one rule or a list; see README for the spec)
-    python rules.py apply    <package> <file> [--dry-run] [--project <project.json>] [-e <env>]  (one target from a dev DSL file)
+    python rules.py apply    <package> <file> [--dry-run] [--no-resolve] [--project <project.json>] [-e <env>]  (one target from a dev DSL file)
     python rules.py replace  <package> <Target> <Rule> --spec rule.json (rebuild keeping UId, name and caption key)
     python rules.py remove   <package> <Target> <Rule>
     python rules.py enable   <package> <Target> <Rule> | disable <package> <Target> <Rule>
     python rules.py remove-base <package> <Target> <BaseRuleUId>        (replacing addon only)
     python rules.py caption  <package> <Target> <Rule> en-US=".." [ru-RU=".."]
     python rules.py validate <package> <Target>
-    python rules.py probe    <package> <Target> Attr[:Type]=value .. --env dev [--trigger Attr ..] [--state Create]
+    python rules.py probe    <package> <Target> Attr[:Type]=value .. (--env dev | --project <project.json>) [--trigger Attr ..] [--state Create]
                              entity: run the deployed rules in the platform engine; page: list the rules served to it
     python rules.py to-case  <package> <Target> [--env <env>] [--page-file <file>] [--out <folder>]
                              write a UI test .act case from the folded rules over every add-on layer
@@ -64,7 +64,7 @@ def apply(_, a):
     workspace = packages.parent if packages.name.lower() == "packages" else packages
     try:
         lines = apply_file(package, Path(a.file), workspace=workspace,
-                           dry_run=a.dry_run, env=a.env, project=a.project)
+                           dry_run=a.dry_run, env=a.env, project=a.project, no_resolve=a.no_resolve)
     except (ValueError, OSError, LookupError, RuntimeError) as exc:
         print(f"stop: {exc}", file=sys.stderr)
         return 1
@@ -105,7 +105,12 @@ def caption(rs, a):
 
 def probe(rs, a):
     """Entity: run the deployed rules for a record state. Page: the rules the server hands to the page (they run in the browser)."""
-    engine = RuleEngine(Clio(a.env))
+    env = a.env
+    if not env and a.project:
+        env = (json.loads(Path(a.project).read_text(encoding="utf-8-sig")).get("environment") or {}).get("clioName")
+    if not env:
+        raise ValueError("probe needs --env <env>, or --project <project.json> with environment.clioName")
+    engine = RuleEngine(Clio(env))
     scope = rs.target or rs.target_uid
     if rs.kind == "page":
         ok, delivered = engine.page_rules(scope)
@@ -173,6 +178,7 @@ def build() -> CommandLine:
     p.add_argument("package")
     p.add_argument("file")
     p.add_argument("--dry-run", action="store_true", help="show rule changes without writing files")
+    p.add_argument("--no-resolve", action="store_true", help="do not check the columns a rule names against the target; prints a note")
     p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
     p.add_argument("-e", "--env", help="clio environment for the add-on version when no project is found")
     p = c("replace", replace, "rebuild a rule from a spec keeping its UId, name and caption", writes=True)
@@ -190,7 +196,8 @@ def build() -> CommandLine:
     p.add_argument("values", nargs="+", metavar="culture=value")
     p = c("probe", probe, "prove deployed rules on an environment")
     p.add_argument("values", nargs="*", metavar="Attr[:Type]=value")
-    p.add_argument("--env", required=True, help="clio environment name")
+    p.add_argument("--env", help="clio environment name (default: environment.clioName of --project)")
+    p.add_argument("--project", help="project.json: its environment.clioName is the environment when --env is absent")
     p.add_argument("--trigger", nargs="*", help="attributes that just changed (default: the record was loaded)")
     p.add_argument("--state", default="Update", choices=STATES, help="record state; set-values are skipped when an existing record loads")
     p = c("to-case", to_case, "write an .act UI test case from the folded rules of the target")

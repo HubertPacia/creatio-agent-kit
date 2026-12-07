@@ -1725,6 +1725,367 @@ def test_read_collection_and_map_from_the_command_line():
         assert _main("element", base, name, "add", "Bad", "--kind", "subProcess", "--collection", "5") != 0
 
 
+def test_apply_gateway_wait_and_finish_metadata_and_reapply():
+    from creatio_schemas.process.apply import apply_file
+
+    source = HERE / "fixtures" / "UsrOrderWait_Process.toon"
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _apply_package(Path(tmp))
+        apply_file(pkg, source, dry_run=False, env=None)
+        proc = ProcessSchema(pkg, source.stem)
+        export = ProcessSchema(HERE / "fixtures" / "UsrFilterProbe", "UsrFilterProbeIn_Process")
+        generated_fields = {"UId", "A2", "A3", "A4", "A5", "IL2", "BL3", "BL8"}
+        for name, sample in (("Split", "ParallelGateway1"), ("Join", "ParallelGateway2")):
+            actual = {k: v for k, v in proc.element(name).items() if k not in generated_fields}
+            expected = {k: v for k, v in export.element(sample).items() if k not in generated_fields}
+            assert actual == expected
+
+        flows = {(f["CI1"], f["CI2"]): f for f in proc.flows()}
+        for start, end in (("Split", "WaitSignal"), ("Split", "WaitTimer"), ("WaitSignal", "Join"),
+                           ("WaitTimer", "Join"), ("Join", "Decide")):
+            flow = flows[proc.element(start)["UId"], proc.element(end)["UId"]]
+            assert short_type(flow) == "ProcessSchemaSequenceFlow" and "CI4" not in flow
+        decide = proc.element("Decide")
+        assert short_type(decide) == "ProcessSchemaInclusiveGateway"
+        assert flows[decide["UId"], proc.element("WaitRecord")["UId"]]["CI4"] == 2
+        assert flows[decide["UId"], proc.element("Done")["UId"]]["CI4"] == 1
+        signal = proc.element("WaitSignal")
+        assert short_type(signal) == "ProcessSchemaIntermediateCatchSignalEvent"
+        assert (signal["CA1"], signal["CA2"], signal["CA3"]) == ("UsrOrderReady", True, False)
+        timer = proc.element("WaitTimer")
+        assert short_type(timer) == "ProcessSchemaIntermediateCatchTimerEvent"
+        assert (timer["IL3"], timer["BY3"]) == (True, 0)
+        assert proc.element_param(timer, "StartOffset")["L8"] == {"GS1": 1, "GS2": "5", "GS5": proc.uid}
+        record = proc.element("WaitRecord")
+        assert (record["CA1"], record["CA2"], record["CA3"], record["CA5"]) == ("null", False, True, 2)
+        assert record["CA7"] and record["CA8"]
+        assert short_type(proc.element("Done")) == "ProcessSchemaEndEvent"
+
+        before = _package_bytes(pkg)
+        assert all(line.startswith("= ") for line in apply_file(pkg, source, dry_run=False, env=None))
+        assert _package_bytes(pkg) == before
+
+        branch = flows[proc.element("Split")["UId"], proc.element("WaitSignal")["UId"]]
+        branch["CI4"] = 1
+        proc.save()
+        assert "~ flow Split -> WaitSignal" in apply_file(pkg, source, dry_run=False, env=None)
+        repaired = ProcessSchema(pkg, source.stem).element(branch["A2"])
+        assert "CI4" not in repaired
+
+
+def test_apply_record_wait_binds_start_record_id():
+    from creatio_schemas.files import DVT_OF
+    from creatio_schemas.process.apply import apply_file
+
+    source = HERE / "fixtures" / "UsrOrderWait_Process.toon"
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _apply_package(Path(tmp))
+        apply_file(pkg, source, dry_run=False, env=None)
+        proc = ProcessSchema(pkg, source.stem)
+        start = proc.element("Start")
+        record_id = proc.element_param(start, "RecordId")
+        wait = proc.element("WaitUnfiltered")
+        param = proc.element_param(wait, "RecordId")
+        assert wait["FC2"] == wait["CA6"] == start["FC2"]
+        assert wait["CA8"] is True
+        assert param["IL2"] == wait["UId"] and record_id["IL2"] == start["UId"]
+        assert param["L1"] == record_id["L1"] == DVT_OF["Guid"]
+        assert param["L8"] == {
+            "GS1": 3,
+            "GS2": (f"[#[IsOwnerSchema:false].[IsSchema:false].[Element:{{{start['UId']}}}]."
+                    f"[Parameter:{{{record_id['UId']}}}]#]"),
+            "GS5": proc.uid,
+        }
+
+        # Rebuilding an older wait preserves the designer's start parameter and restores the same wait UId.
+        wait.pop("FC1")
+        wait.pop("FC2")
+        wait.pop("CA8")
+        proc.save()
+        apply_file(pkg, source, dry_run=False, env=None)
+        repaired = ProcessSchema(pkg, source.stem)
+        assert repaired.element_param(repaired.element("Start"), "RecordId") == record_id
+        assert repaired.element_param(repaired.element("WaitUnfiltered"), "RecordId") == param
+
+        standalone = ProcessSchema(pkg, "UsrOrderReady_Process")
+        catch = standalone.add_element("catchSignal", "WaitRecord", "Wait")
+        standalone.set_signal(catch, "UsrContract", "modified")
+        assert catch["FC2"] == catch["CA6"] and catch["CA8"] is True
+        assert standalone.element_params(catch) == []
+
+
+def test_apply_record_wait_requires_matching_record_start():
+    from creatio_schemas.process.apply import apply_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _apply_package(root)
+        before = _package_bytes(pkg)
+        source = root / "UsrOrderWait_Process.toon"
+        for start in (
+            "Start,start,,WaitRecord",
+            "Start,signal,,WaitRecord",
+            "Start,signal,,WaitRecord,entity=UsrOrder;on=added",
+            "Start,signal,,WaitRecord,entity=UsrContract;on=added\nManual,start,,WaitRecord",
+        ):
+            source.write_text(
+                f"UsrOrderWait_Process,Wait for order,[S65-T07] Wait\n{start}\n"
+                "WaitRecord,wait,,Done,entity=UsrContract;on=modified\nDone,finish\n",
+                encoding="utf-8",
+            )
+            try:
+                apply_file(pkg, source, dry_run=True, env=None)
+            except ValueError as exc:
+                assert str(exc) == (
+                    "WaitRecord: a record-change wait needs the record the process was started with - "
+                    "start the process by a signal on UsrContract, or wait on a signal (wait signal=)"
+                )
+            else:
+                raise AssertionError(f"expected a record context stop for {start}")
+            assert _package_bytes(pkg) == before
+
+
+def test_apply_throw_signal_metadata_and_reapply():
+    from creatio_schemas.process.apply import apply_file
+
+    source = HERE / "fixtures" / "UsrOrderWait_Process.toon"
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _apply_package(Path(tmp))
+        assert "+ element ThrowReady" in apply_file(pkg, source, dry_run=False, env=None)
+        sender = ProcessSchema(pkg, "UsrOrderReady_Process")
+        throw = sender.element("ThrowReady")
+        assert short_type(throw) == "ProcessSchemaIntermediateThrowSignalEvent"
+        receiver = ProcessSchema(pkg, source.stem)
+        assert throw["CC1"] == receiver.element("WaitSignal")["CA1"] == "UsrOrderReady"
+        before = _package_bytes(pkg)
+        assert "= element ThrowReady" in apply_file(pkg, source, dry_run=False, env=None)
+        assert _package_bytes(pkg) == before
+
+
+def test_apply_reports_named_stops_and_invalid_gateway_or_wait_rows():
+    from creatio_schemas.process.apply import apply_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _apply_package(root)
+        before = _package_bytes(pkg)
+        source = root / "UsrOrderWait_Process.toon"
+        for row, message in (
+            ("onevent", "event sub-process: not in the toolkit: add an Event sub-process"),
+            ("email", "not in the toolkit: add a Send email task"),
+            ("webservice", "not in the toolkit: add a Call web service task"),
+            ("lane", "not in the toolkit: add a lane"),
+            ("parallel,,Done?true", "parallel Next accepts only unconditional targets"),
+            ("wait,,Done", "wait requires exactly one of"),
+            ("wait,,Done,signal=", "wait requires exactly one of"),
+            ("wait,,Done,signal=UsrOrderReady;timer=5", "wait requires exactly one of"),
+            ("throw,,Done,signal=", "throw requires signal=<Message>"),
+        ):
+            source.write_text(f"UsrOrderWait_Process,Wait for order,[S65-T03] Wait\n"
+                              f"Start,start,,Step\nStep,{row}\nDone,finish\n", encoding="utf-8")
+            try:
+                apply_file(pkg, source, dry_run=False, env=None)
+            except ValueError as exc:
+                assert "row 3 'Step'" in str(exc) and message in str(exc), str(exc)
+            else:
+                raise AssertionError(f"expected a stop for {row}")
+            assert _package_bytes(pkg) == before
+
+
+PILOT_FLAT = """UsrDslPilot3_Process,Contract approval,[S65-T01] contract approval pilot
+Start,signal,Contract created,ReadContract,entity=UsrDslPilotContract;on=added;filter=UsrAmount > 1000 and UsrState = Draft
+ReadContract,read,Read the contract,Decide,entity=UsrDslPilotContract;filter=Id = {Element:Start.Parameter:RecordId} and UsrAmount > 1000 and UsrState = Draft
+Decide,if,Amount above 10 000?,Approve?{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAmount} > 10000 | AutoApprove
+Approve,task,Approve the contract,ReadItems,task=performTask;OwnerId={Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrOwner};Recommendation=Big contract: check the account;Account={Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAccount}
+AutoApprove,modify,Approve automatically,ReadItems,entity=UsrDslPilotContract;filter=Id = {Element:Start.Parameter:RecordId};UsrState=5d2a1c3e-0000-4000-8000-000000000002
+ReadItems,read,Read the line items,Recalc,entity=UsrDslPilotItem;filter=UsrContract = {Element:Start.Parameter:RecordId};collection=
+Recalc,foreach,Recalculate each item,Done,collection={Element:ReadItems.Parameter:ResultCompositeObjectList};calls=UsrDslPilotItem_Process;ItemId={Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:Id};Name={Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrName};Qty={Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrQty};Price={Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrPrice}
+Done,end
+"""
+
+
+def _pilot_package(root: Path) -> Path:
+    from creatio_schemas import EntitySchema
+    from creatio_schemas.process.apply import apply_file
+
+    pkg = root / "UsrPkg"
+    shutil.copytree(FIXTURES, pkg)
+    EntitySchema.create(pkg, "UsrDslPilotState", "Contract state").save()
+    binding = pkg / "Data" / "UsrDslPilotState"
+    binding.mkdir(parents=True)
+    (binding / "descriptor.json").write_text(json.dumps({"Descriptor": {"Schema": {"Name": "UsrDslPilotState"}, "Columns": []}}), encoding="utf-8")
+    rows = [{"Row": [{"ColumnName": "Id", "Value": f"5d2a1c3e-0000-4000-8000-00000000000{n}"}, {"ColumnName": "Name", "Value": name}]}
+            for n, name in ((1, "Draft"), (2, "Approved"))]
+    (binding / "data.json").write_text(json.dumps({"PackageData": rows}), encoding="utf-8")
+    contract = EntitySchema.create(pkg, "UsrDslPilotContract", "Pilot contract")
+    contract.add_column("UsrAmount", "Integer")
+    for name, ref in (("UsrOwner", "Contact"), ("UsrAccount", "Account"), ("UsrState", "UsrDslPilotState")):
+        contract.add_column(name, "Lookup", ref=ref)
+    contract.save()
+    item = EntitySchema.create(pkg, "UsrDslPilotItem", "Pilot contract item")
+    item.add_column("UsrContract", "Lookup", ref="UsrDslPilotContract")
+    item.add_column("UsrName", "ShortText")
+    item.add_column("UsrQty", "Integer")
+    item.add_column("UsrPrice", "Integer")
+    item.save()
+    child = root / "UsrDslPilotItem_Process.toon"
+    child.write_text("UsrDslPilotItem_Process,Recalculate an item,[S65-T01] one line item\n"
+                     "param,ItemId,Guid,In\nparam,Name,ShortText,In\nparam,Qty,Integer,In\nparam,Price,Integer,In\n"
+                     "Start,start,Start,Done\nDone,end\n", encoding="utf-8")
+    apply_file(pkg, child, dry_run=False, env=None)
+    return pkg
+
+
+def test_apply_nested_parameters_equal_the_flat_rows_of_the_same_process():
+    from creatio_schemas.process.apply import apply_file
+
+    nested = HERE / "fixtures" / "UsrDslPilot3_Process.process.toon"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _pilot_package(root)
+        flat = root / "UsrDslPilot3_Process.process.toon"
+        flat.write_text(PILOT_FLAT, encoding="utf-8")
+        apply_file(pkg, flat, dry_run=False, env=None)
+        proc = ProcessSchema(pkg, "UsrDslPilot3_Process")
+        assert [el["A2"] for el in proc.nodes()] == ["Start", "ReadContract", "Decide", "Approve", "AutoApprove",
+                                                      "ReadItems", "Recalc", "Done"]
+        assert len(proc.flows()) == 8 and proc.validate() == []
+        before = _package_bytes(pkg)
+        lines = apply_file(pkg, nested, dry_run=False, env=None)  # the nested file over the flat one changes nothing
+        assert all(line.startswith("= ") for line in lines), lines
+        assert _package_bytes(pkg) == before
+
+
+def test_apply_nested_parameters_stop_on_a_wrong_shape():
+    from creatio_schemas.process.apply import apply_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _apply_package(root)
+        before = _package_bytes(pkg)
+        source = root / "UsrNested_Process.toon"
+        for rows, message in (
+            ("Read,read,Read,Done,entity=UsrContract\n  entity,UsrContract\n", "element Read: parameters twice"),
+            ("Read,read,Read,Done\n  entity,UsrContract\n  filter\n    UsrAmount\n", "filter rows are Column,Op,Value"),
+            ("Read,read,Read,Done\n  entity,UsrContract\n  filter\n", "filter: a table needs rows"),
+            ("Read,read,Read,Done\n  entity,UsrContract\n    UsrAmount,>,1\n", "rows under 'entity'"),
+            ("Read,read,Read,Done\n  entity,UsrContract\n  entity,UsrContract\n", "repeated parameter 'entity'"),
+        ):
+            source.write_text(f"UsrNested_Process,Nested,[S65-T02] nested\nStart,start,,Read\n{rows}Done,end\n", encoding="utf-8")
+            try:
+                apply_file(pkg, source, dry_run=False, env=None)
+            except ValueError as exc:
+                assert "row 3 'Read'" in str(exc) and message in str(exc), str(exc)
+            else:
+                raise AssertionError(f"expected a stop for {rows!r}")
+            assert _package_bytes(pkg) == before
+
+
+def test_apply_collects_every_column_stop_with_the_nearest_names_and_no_resolve_notes_them():
+    from creatio_schemas.process.apply import apply_file
+
+    bad = ("UsrCols_Process,Cols,[S65-T04] columns\nparam,Region,Text,Variable,\n"
+           "Start,signal,Start,ReadOrder,entity=UsrOrder;on=modified;columns=UsrTotl\n"
+           "ReadOrder,read,Read,AddOrder,entity=UsrOrder;filter=UsrNumbr = A\n"
+           "AddOrder,add,Add,Done,entity=UsrOrder;UsrTotl=1;UsrStat=Open\nDone,end\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _ledger_package(root)
+        before = _package_bytes(pkg)
+        source = root / "UsrCols_Process.toon"
+        source.write_text(bad, encoding="utf-8")
+        try:
+            apply_file(pkg, source, dry_run=True, env=None)
+        except ValueError as exc:
+            lines = str(exc).split("\nstop: ")
+        else:
+            raise AssertionError("expected stops")
+        assert lines == ["row 3 'Start': UsrOrder has no column UsrTotl: did you mean UsrTotal",
+                         "row 4 'ReadOrder': UsrOrder has no column UsrNumbr: did you mean UsrNumber",
+                         "row 5 'AddOrder': UsrOrder has no column UsrTotl: did you mean UsrTotal",
+                         "UsrOrder has no column UsrStat: did you mean UsrState, UsrTotal"], lines
+        done = apply_file(pkg, source, dry_run=True, env=None, no_resolve=True)
+        assert sum(line.startswith("note columns not checked") for line in done) == 3, done
+        assert _package_bytes(pkg) == before
+        good = bad.replace("UsrTotl", "UsrTotal").replace("UsrNumbr", "UsrNumber").replace("UsrStat=", "UsrState=")
+        source.write_text(good, encoding="utf-8")
+        assert not any(line.startswith("note") for line in apply_file(pkg, source, dry_run=True, env=None))
+
+
+def test_apply_values_take_a_lookup_row_by_name_and_stop_on_a_name_with_no_row():
+    from creatio_schemas.process.apply import apply_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _ledger_package(root)
+        source = root / "UsrNames_Process.toon"
+        source.write_text("UsrNames_Process,Names,[S65-T04] names\nStart,start,Start,ByName\n"
+                          "ByName,add,Add,ById,entity=UsrOrder;UsrState=Paid\n"
+                          f"ById,add,Add,Done,entity=UsrOrder;UsrState={STATE_ROWS['Paid']}\nDone,end\n", encoding="utf-8")
+        apply_file(pkg, source, dry_run=False, env=None)
+        p = ProcessSchema(pkg, "UsrNames_Process")
+        assert p.record_values(p.element("ByName")) == p.record_values(p.element("ById")) == [("UsrState", STATE_ROWS["Paid"])]
+        source.write_text(source.read_text(encoding="utf-8").replace("UsrState=Paid", "UsrState=Nope", 1), encoding="utf-8")
+        try:
+            apply_file(pkg, source, dry_run=True, env=None)
+        except ValueError as exc:
+            assert "row 3 'ByName'" in str(exc) and "no row 'Nope' in the data bindings of UsrOrderState" in str(exc), str(exc)
+        else:
+            raise AssertionError("expected a stop")
+
+
+def test_apply_signal_filter_takes_a_lookup_row_by_name_a_guid_as_is_and_stops_on_an_unknown_name():
+    from creatio_schemas.process.apply import apply_file
+
+    def start_filter(pkg: Path, name: str) -> str:
+        return ProcessSchema(pkg, name).element("Start")["DZ13"]
+
+    def source_of(value: str) -> str:
+        return (f"UsrSigName_Process,Sig,[S65-T08] signal\nStart,signal,Start,Done,entity=UsrOrder;on=added;filter=UsrState = {value}\n"
+                "Done,end\n")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _ledger_package(root)
+        source = root / "UsrSigName_Process.toon"
+        source.write_text(source_of("Paid"), encoding="utf-8")
+        apply_file(pkg, source, dry_run=False, env=None)
+        by_name = start_filter(pkg, "UsrSigName_Process")
+        assert STATE_ROWS["Paid"] in by_name
+        source.write_text(source_of(STATE_ROWS["Paid"]), encoding="utf-8")
+        apply_file(pkg, source, dry_run=False, env=None)
+        assert _same_filter(start_filter(pkg, "UsrSigName_Process"), by_name)
+        source.write_text(source_of("Nope"), encoding="utf-8")
+        try:
+            apply_file(pkg, source, dry_run=True, env=None)
+        except ValueError as exc:
+            assert "row 2 'Start'" in str(exc) and "no row 'Nope' in the data bindings of UsrOrderState" in str(exc), str(exc)
+        else:
+            raise AssertionError("expected a stop")
+        done = apply_file(pkg, source, dry_run=True, env=None, no_resolve=True)
+        assert any(line.startswith("note lookup names") for line in done), done
+
+
+def test_apply_a_defect_in_the_called_file_names_that_file():
+    from creatio_schemas.process.apply import apply_file
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pkg = _ledger_package(root)
+        source = root / "UsrCallee_Process.toon"
+        source.write_text("UsrCallee_Process,Callee,[S65-T04] callee\nStart,start,Start,Done\nDone,end\n", encoding="utf-8")
+        apply_file(pkg, source, dry_run=False, env=None)
+        (pkg / "Schemas" / "UsrCallee_Process" / "metadata.json").write_text("{", encoding="utf-8")
+        source.write_text("UsrCaller_Process,Caller,[S65-T04] caller\nStart,start,Start,Sub\n"
+                          "Sub,sub,Call,Done,calls=UsrCallee_Process\nDone,end\n", encoding="utf-8")
+        try:
+            apply_file(pkg, source, dry_run=True, env=None)
+        except ValueError as exc:
+            assert "row 3 'Sub': UsrCallee_Process (called by Sub):" in str(exc), str(exc)
+        else:
+            raise AssertionError("expected a stop")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

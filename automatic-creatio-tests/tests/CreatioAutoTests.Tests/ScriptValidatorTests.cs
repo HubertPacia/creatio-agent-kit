@@ -56,6 +56,8 @@ public class ScriptValidatorTests
         Assert.That(plan.Steps[2].Command.BudgetMilliseconds, Is.EqualTo(20));
     }
 
+    [TestCase("insert UsrOrder as Order set UsrName=Sample within 500ms over 5", "not supported on 'insert'")]
+    [TestCase("open TestPage within 500ms over 0", "whole number of milliseconds")]
     [TestCase("use tester within 500ms", "not supported on 'use'")]
     [TestCase("check-result UsrStatus exists within 500ms", "not supported on 'check-result'")]
     [TestCase("open TestPage within -1ms", "whole number of milliseconds")]

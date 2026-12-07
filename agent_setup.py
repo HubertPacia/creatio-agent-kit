@@ -20,6 +20,7 @@ re-registers without duplicates.
     py -3 agent_setup.py --profile lite      # lite: creatio-kb (role dev) + the creatio-kb and creatio-dev skills; team (default): everything
     py -3 agent_setup.py --doctor [--project <project.json>]   # one JSON object, ready + checks, exit 1 when not ready; update.ps1 ends with it
     py -3 agent_setup.py --skills            # refresh the installed skill copies only (update.ps1 runs it after the pull)
+    py -3 agent_setup.py --deps              # reinstall the existing venvs from their hash-pinned requirements.lock (update.ps1 runs it after the pull)
 Where each agent keeps it: Claude Code `claude mcp` (user scope) and ~/.claude/skills; Codex ~/.codex/config.toml
 and ~/.agents/skills; Copilot ~/.copilot/mcp-config.json and ~/.agents/skills (Copilot reads ~/.agents/skills too).
 """
@@ -40,6 +41,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 KB = ROOT / "creatio-knowledge-base"
 TESTS = ROOT / "automatic-creatio-tests"
+KB_LOCK = KB / "mcp-server" / "requirements.lock"  # the two venvs install from hash-pinned locks (pip-compile --generate-hashes)
+TESTS_LOCK = KB / "no-code" / "tools" / "uitests" / "requirements.lock"
 ARGS = sys.argv[1:]
 DRY_RUN = "--dry-run" in ARGS
 WIN = sys.platform == "win32"
@@ -182,13 +185,34 @@ def install_skills(agent: str) -> None:
             shutil.copytree(src, dst)
 
 
-def venv_python(server_dir: Path, launcher: list[str], install: list[str]) -> Path:
+def venv_python(server_dir: Path, launcher: list[str], lock: Path, editable: bool = False) -> Path:
+    """The venv of a server, installed from its hash-pinned lock (`--require-hashes`); the server itself only when `editable`."""
     venv = server_dir / ".venv"
     py = venv / ("Scripts/python.exe" if WIN else "bin/python")
     if not py.exists():
         run(f"{server_dir.parent.name}: venv", launcher + ["-m", "venv", str(venv)])
-    run(f"{server_dir.parent.name}: pip install", [str(py), "-m", "pip", "install", "-q", *install])
+    run(f"{server_dir.parent.name}: pip install (locked)", [str(py), "-m", "pip", "install", "-q", "--require-hashes", "-r", str(lock)])
+    if editable:
+        run(f"{server_dir.parent.name}: pip install (server)", [str(py), "-m", "pip", "install", "-q", "--no-deps", "-e", str(server_dir)])
     return py
+
+
+def locked_packages(lock: Path) -> dict[str, str]:
+    """`{name: version}` of the pins in a lock that apply to this platform (a `; sys_platform == "win32"` pin only on Windows)."""
+    pins = {}
+    for m in re.finditer(r"^([A-Za-z0-9_.-]+)==(\S+?)(?: ; (.+?))? \\$", lock.read_text(encoding="utf-8"), re.M):
+        if m.group(3) and ('"win32"' in m.group(3)) != WIN:
+            continue
+        pins[re.sub(r"[-_.]+", "-", m.group(1)).lower()] = m.group(2)
+    return pins
+
+
+def lock_drift(py: Path, lock: Path) -> list[str]:
+    """What differs between a venv and its lock: `name (have x, locked y)`, `name (missing)`; empty when they agree."""
+    out = subprocess.run([str(py), "-I", "-c", "import importlib.metadata as m, json; print(json.dumps({d.metadata['Name']: d.version for d in m.distributions()}))"],
+                         capture_output=True, text=True)
+    have = {re.sub(r"[-_.]+", "-", k).lower(): v for k, v in json.loads(out.stdout or "{}").items()}
+    return [f"{n} (have {have[n]}, locked {v})" if n in have else f"{n} (missing)" for n, v in locked_packages(lock).items() if have.get(n) != v]
 
 
 def check_result(ok: bool, detail: str, fix: str) -> dict:
@@ -223,6 +247,9 @@ def doctor(project_file: str | None = None) -> dict:
     checks = {"python": check_result(sys.version_info >= (3, 10), sys.version.split()[0], "install Python 3.10 or newer")}
     gone = [str(v) for v in [venv_of(KB / "mcp-server")] + ([venv_of(TESTS / "mcp-server")] if PROFILE == "team" else []) if not v.exists()]
     checks["venv"] = check_result(not gone, "missing: " + ", ".join(gone) if gone else "found", "py -3 agent_setup.py")
+    drift = [f"{v.parents[3].name}: {d}" for v, lock in ((venv_of(KB / "mcp-server"), KB_LOCK), (venv_of(TESTS / "mcp-server"), TESTS_LOCK))
+             if v.exists() and lock.is_file() and (PROFILE == "team" or lock == KB_LOCK) for d in lock_drift(v, lock)]
+    checks["dependencies"] = check_result(not drift, "drift from the lock: " + ", ".join(drift) if drift else "locked", "py -3 agent_setup.py --deps")
     wanted = {"creatio-kb", "context7", "microsoft-learn"} | ({"creatio-tests"} if PROFILE == "team" else set())
     found = find_agents()
     lacking = {a: sorted(wanted - registered_servers(a)) for a in found}
@@ -270,6 +297,12 @@ def main() -> None:
         for agent in find_agents():
             install_skills(agent)
         return
+    if "--deps" in ARGS:
+        launcher = python_launcher()
+        for server_dir, lock, editable in ((KB / "mcp-server", KB_LOCK, True), (TESTS / "mcp-server", TESTS_LOCK, False)):
+            if launcher and venv_of(server_dir).exists() and (PROFILE == "team" or editable):
+                venv_python(server_dir, launcher, lock, editable)
+        return
     launcher = python_launcher()
     if launcher is None:
         sys.exit("Neither " + ("py -3" if WIN else "python3") + " nor python works; install Python before registering servers.")
@@ -293,8 +326,8 @@ def main() -> None:
         sys.exit("No agent CLI found. Install Claude Code, Codex CLI or GitHub Copilot CLI, or add one to PATH.")
 
     # The servers of this kit: one venv each, created once.
-    kb_py = venv_python(KB / "mcp-server", launcher, ["-e", str(KB / "mcp-server")])
-    tests_py = venv_python(TESTS / "mcp-server", launcher, ["mcp>=2.0"]) if PROFILE == "team" else None
+    kb_py = venv_python(KB / "mcp-server", launcher, KB_LOCK, editable=True)
+    tests_py = venv_python(TESTS / "mcp-server", launcher, TESTS_LOCK) if PROFILE == "team" else None
     if roslyn:
         run("dotnet tool: RoslynCodeLens.Mcp", ["dotnet", "tool", "update", "-g", "RoslynCodeLens.Mcp"])
     else:

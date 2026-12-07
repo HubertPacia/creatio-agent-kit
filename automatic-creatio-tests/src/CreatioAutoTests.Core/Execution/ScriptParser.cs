@@ -40,7 +40,13 @@ public sealed class ScriptParser
             var arguments = tokens.Skip(1).ToArray();
 
             var command = new ParsedCommand(lineNumber, trimmed, keyword, arguments);
-            if (arguments is [.., { IsQuoted: false } marker, { IsQuoted: false } duration] &&
+            var at = Array.FindLastIndex(arguments, a => !a.IsQuoted && a.Value.Equals("within", StringComparison.OrdinalIgnoreCase));
+            if (at >= 0 && at + 2 < arguments.Length && !arguments[at + 2].IsQuoted &&
+                arguments[at + 2].Value.Equals("over", StringComparison.OrdinalIgnoreCase))
+            {
+                command = ParseOver(command, arguments, at);
+            }
+            else if (arguments is [.., { IsQuoted: false } marker, { IsQuoted: false } duration] &&
                 marker.Value.Equals("within", StringComparison.OrdinalIgnoreCase) &&
                 duration.Value.EndsWith("ms", StringComparison.OrdinalIgnoreCase))
             {
@@ -57,6 +63,39 @@ public sealed class ScriptParser
         }
 
         return result;
+    }
+
+    /// <summary><c>within &lt;ms&gt;[ms] over &lt;n&gt; [warm &lt;k&gt;] [p&lt;q&gt;]</c>; a malformed tail gives a budget of -1 (the validator says why).</summary>
+    private static ParsedCommand ParseOver(ParsedCommand command, CommandToken[] arguments, int at)
+    {
+        var tail = arguments[(at + 1)..].Select(a => a.IsQuoted ? "\"" : a.Value).ToArray();
+        int Number(string text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : -1;
+        var budget = Number(tail[0].EndsWith("ms", StringComparison.OrdinalIgnoreCase) ? tail[0][..^2] : tail[0]);
+        var n = tail.Length > 2 ? Number(tail[2]) : -1;
+        var warm = 0;
+        var q = 95;
+        var i = 3;
+        if (i + 1 < tail.Length && tail[i].Equals("warm", StringComparison.OrdinalIgnoreCase))
+        {
+            warm = Number(tail[i + 1]);
+            i += 2;
+        }
+
+        if (i < tail.Length && tail[i].Length > 1 && char.ToLowerInvariant(tail[i][0]) == 'p')
+        {
+            q = Number(tail[i][1..]);
+            i++;
+        }
+
+        var valid = budget >= 0 && n >= 1 && warm >= 0 && q is >= 1 and <= 100 && i == tail.Length;
+        return command with
+        {
+            Arguments = arguments[..at],
+            BudgetMilliseconds = valid ? budget : -1,
+            Observations = n,
+            Warmups = warm,
+            Percentile = q
+        };
     }
 
     /// <summary>

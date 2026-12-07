@@ -1321,7 +1321,8 @@ def run_process(env: str, process: str, params: str = "", results: str = "") -> 
     on). `params` is a JSON object (`{"OrderId": "<guid>", "Quantity": 3}`), `results` a comma list of result parameter
     names. Ends with `exit code 1` when the engine refused it or the run is not completed (failed, or still waiting).
     A process whose only start is a timer is refused (`only contains automatic start events`) with the line `the process starts
-    by timer: process_timers / fire_timer move its next fire to now + N s`. Runs the process: whatever it writes is written. `env`: a clio name or a project.json path."""
+    by timer: process_timers / fire_timer move its next fire to now + N s`. The second line is the start's `mutation` line (succeeded, failed -
+effect unknown, not_started, or unknown: a lost answer is decided by the run's `SysProcessLog` row, never by a second start). Runs the process: whatever it writes is written. `env`: a clio name or a project.json path."""
     import json
     from creatio_schemas.runs import render_log
     try:
@@ -1333,8 +1334,10 @@ def run_process(env: str, process: str, params: str = "", results: str = "") -> 
     names = [r.strip() for r in results.split(",") if r.strip()]
 
     def work(e):
-        run = e.run_process(process.strip(), values, names)
-        lines = [f"{process}: ok  processId {run['processId'] or '-'}" if run["success"] else f"{process}: FAILED {run['error']}"]
+        from creatio_schemas.transport import open_transport
+        run = open_transport(None, "direct", environment=e).run_process(process.strip(), values, names)
+        lines = [f"{process}: ok  processId {run['processId'] or '-'}" if run["success"] else f"{process}: FAILED {run['error']}",
+                 run["mutation"].line]
         lines += [f"  {n} = {json.dumps(run['results'].get(n), ensure_ascii=False)}" for n in names]
         log = None
         if run["processId"]:
