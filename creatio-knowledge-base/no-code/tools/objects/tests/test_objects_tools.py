@@ -231,6 +231,23 @@ def test_command_line():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_repeated_on_and_off_add_up():
+    import objects
+    tmp = copy()
+    try:
+        pkg = tmp / "UsrPkg"
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert objects.main(["set", str(pkg), "UsrOrder", "--off", "admin-columns", "--off", "admin-records"]) == 0
+        e = EntitySchema(pkg, "UsrOrder")
+        assert not e.flag("admin-columns") and not e.flag("admin-records")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert objects.main(["set", str(pkg), "UsrOrder", "--on", "admin-columns", "--on", "admin-records"]) == 0
+        e = EntitySchema(pkg, "UsrOrder")
+        assert e.flag("admin-columns") and e.flag("admin-records")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_probe_skips_a_replacing_object_whose_parent_is_not_in_the_workspace():
     import objects
     tmp = copy()  # the copy has no .creatio-bases: the base of Account is not known

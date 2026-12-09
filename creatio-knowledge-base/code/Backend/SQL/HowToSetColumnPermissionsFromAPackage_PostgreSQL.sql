@@ -4,7 +4,7 @@
 --   - Every site the package installs on must have the same column rules for an object ("only Credit management
 --     edits the credit limit"). The table cannot be data-bound and clio has no command that writes it.
 --
--- How it works (verified on 8.x, P-3.19):
+-- How it works (verified on 8.3.4, P-3.19):
 --   - One row per (column, role): RightLevel 0 denied, 1 read, 2 read and edit; Position is the priority within the
 --     column, 0 the highest. Specific roles first, the catch-all (All employees) last.
 --   - An open column is one row: All employees, 2, 0. The platform writes it for every column when the object is
@@ -12,6 +12,8 @@
 --   - The script deletes the rows of the columns it lists and inserts their rules; other columns keep their rows.
 --     To lift a restriction, keep the column with the single open row (UsrOldNotes below).
 --   - The rows do nothing unless the object's AdministratedByColumns is on (`objects.py set ... --on admin-columns`).
+--   - One statement: the DELETE and the INSERT share one snapshot and run in no fixed order, so the pattern needs a
+--     table with no unique key besides Id (true here). On a table with one it can fail with a duplicate key.
 --
 -- Customize:
 --   - '25d7c1ab-...' (twice) -> the UId of the object's root schema (Account here).

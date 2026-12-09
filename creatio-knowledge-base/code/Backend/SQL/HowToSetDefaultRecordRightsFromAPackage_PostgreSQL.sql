@@ -4,7 +4,7 @@
 --   - Every site the package installs on must apply the same "records created by role A get rights for role B" rules
 --     to an object. The table cannot be data-bound.
 --
--- How it works (verified on 8.x, P-3.20):
+-- How it works (verified on 8.3.4, P-3.20):
 --   - One row per (author, grantee, operation): Operation 0 read, 1 edit, 2 delete; RightLevel 1 granted, 2 granted
 --     with the right to delegate. An operation not granted has no row. The rules add up; Position only orders the
 --     designer.
@@ -13,6 +13,8 @@
 --     per site, destructive). Nothing happens unless the object's AdministratedByRecords is on; turning it on for an
 --     object with records leaves them without rights rows (P-3.17).
 --   - Per-record rights (Sys<Object>Right) are never written by SQL (P-3.12).
+--   - One statement: the DELETE and the INSERT share one snapshot and run in no fixed order, so the pattern needs a
+--     table with no unique key besides Id (true here). On a table with one it can fail with a duplicate key.
 --
 -- Customize:
 --   - '5d2a1c3e-...0001' (twice) -> the UId of the object's root schema; '...0202' is a project role (a binding).

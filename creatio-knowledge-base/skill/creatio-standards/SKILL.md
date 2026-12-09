@@ -182,5 +182,6 @@ first time a task creates a package on an environment.
 - One kind of start and one flow per process; integrations in their own subprocesses.
 - Page logic and overrides delegated to level-3 modules.
 - No hardcoded URL, credential or environment value.
-- No right changed by SQL; the access rights matrix updated when an object or role was added.
+- No record right (`Sys<Object>Right`) changed by SQL; column and default record rules only through the per-object
+  scripts; the access rights matrix updated when an object or role was added.
 - Unit tests added or updated for testable level-3 logic; C# and client code follow `code_style("get")`.

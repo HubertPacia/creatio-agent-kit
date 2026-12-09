@@ -87,8 +87,8 @@ def flags(a) -> dict:
 
 
 def flag_options(p, choices) -> None:
-    p.add_argument("--on", nargs="*", choices=sorted(choices), metavar="flag")
-    p.add_argument("--off", nargs="*", choices=sorted(choices), metavar="flag")
+    p.add_argument("--on", nargs="*", action="extend", choices=sorted(choices), metavar="flag")
+    p.add_argument("--off", nargs="*", action="extend", choices=sorted(choices), metavar="flag")
 
 
 def new(_, a):
