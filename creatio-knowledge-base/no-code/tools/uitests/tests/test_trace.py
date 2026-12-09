@@ -78,13 +78,20 @@ def test_requirements_and_nfr_compile() -> None:
         assert "orphan - requirements with no criterion: REQ-02" in out, out
         assert "orphan - requirements naming an unknown criterion: REQ-03" in out, out
         (task / "NFR.md").write_text(chr(10).join(["# NFR", "performance.request_p95_ms: 500", "security.roles: Supervisor, UsrManager",
-                                                   "audit.required_events: Insert, Update", "availability.retry_policy: three tries"]), encoding="utf-8")
+                                                   "audit.required_events: Insert, Update", "availability.retry_policy: three tries",
+                                                   "performance.load_records: 10000", "performance.load_concurrency: 1"]), encoding="utf-8")
         code, out = run(str(task), "--compile")
         rows = out.strip().splitlines()
         assert code == 1 and len(rows) == 5, (code, out)  # one performance, two roles, one audit, one undecided
-        assert "| performance | the request within 500 ms on the test site | process case with within |" in rows[0], rows
+        assert "| performance | the request p95 within 500 ms: `within 500ms over 20 warm 2 p95` on the test site with 10000 records, concurrency 1 | process case with within over |" in rows[0], rows
         assert rows[1].endswith("| rights |") and rows[3].endswith("| backend |") and rows[4].endswith("| undecided |"), rows
         (task / "NFR.md").write_text("performance.request_p95_ms: 500" + chr(10), encoding="utf-8")
+        code, out = run(str(task), "--compile")  # no load description: inconclusive, never a passable row
+        assert code == 1 and "inconclusive: no load description" in out and out.strip().endswith("| inconclusive |"), (code, out)
+        (task / "NFR.md").write_text(chr(10).join(["performance.request_p95_ms: 500", "performance.load_records: 10000", "performance.load_concurrency: 4"]), encoding="utf-8")
+        code, out = run(str(task), "--compile")
+        assert code == 1 and "concurrency 4 needs a parallel runner" in out, (code, out)
+        (task / "NFR.md").write_text(chr(10).join(["performance.request_p95_ms: 500", "performance.load_records: 10000", "performance.load_concurrency: 1"]), encoding="utf-8")
         assert run(str(task), "--compile")[0] == 0
 
 

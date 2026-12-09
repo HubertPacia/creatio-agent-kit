@@ -319,6 +319,7 @@ def test_call_and_proc_run_cli():
         clio = FakeClio(rows=done)
         code, out = run_cli("proc-run", ["-e", "dev", "UsrOrder_Process", "Qty=3", "--result", "Total"], settings=s, opener=opener, clio_run=clio)
         assert code == 0 and "UsrOrder_Process: ok" in out and "Total = 3" in out, out  # 3 sent as a number
+        assert out.splitlines()[1].endswith(" run-process succeeded via direct UsrOrder_Process; processId p"), out  # S64-T02
         assert "log: not read - 'p' is not an Id (a guid)" in out and clio.calls == [], out  # a non-guid id never reaches SQL
         pid = "aaaaaaaa-0000-0000-0000-000000000002"
         done[0][0]["Id"] = pid
@@ -326,7 +327,7 @@ def test_call_and_proc_run_cli():
         code, out = run_cli("proc-run", ["-e", "dev", "UsrOrder_Process"], settings=s, opener=engine, clio_run=FakeClio(rows=done))
         assert code == 0 and "log: Completed (completed)  started 2026-11-11 08:00:00 UTC" in out and "ended 2026-11-11 08:00:02 UTC" in out, out
         code, out = run_cli("proc-run", ["-e", "dev", "UsrBad", "Name=abc"], settings=s, opener=opener, clio_run=FakeClio(rows=done))
-        assert code == 1 and "FAILED boom" in out
+        assert code == 1 and "FAILED boom" in out and " run-process failed via direct UsrBad; effect unknown" in out, out
         assert run_cli("proc-run", ["-e", "dev", "UsrX", "novalue"], settings=s, opener=opener)[0] == 2
 
 
@@ -852,6 +853,115 @@ def test_apply_dependencies_uses_sql_only_for_the_archive_refusal():
         else:
             raise AssertionError("unexpected SQL fallback")
         env.sql_exec.assert_not_called()
+
+
+def test_mutations_through_call_and_run_process_never_run_twice():
+    """S64-T02: the contract table - success, refused before the request, answer lost after the write, partial failure,
+    reconciliation impossible - for `run_process` and a non-GET `call` on both adapters."""
+    from creatio_schemas.transport import open_transport
+
+    run_path, svc_path, log_path = ("/0/ServiceModel/ProcessEngineService.svc/RunProcess", "/0/rest/UsrSvc/Do",
+                                    "/0/odata/SysProcessLog")
+    stub = type("ClioStub", (), {"env": "dev"})()
+    pid = "5d2a1c3e-0000-4000-8000-000000000001"
+    row = {"Id": pid, "Name": "UsrOrder_Process", "Status": {"Name": "Running"}, "SysSchema": {"Name": "UsrOrder_Process"},
+           "StartDate": "2026-12-06T10:00:00Z", "CompleteDate": None, "ErrorDescription": None, "OwnerId": None}
+
+    def applied_then_lost(req):
+        site.append(req.full_url)  # the fake site carries the request out, then the answer never arrives
+        raise TimeoutError("timed out")
+
+    def refused(req):
+        raise urllib.error.URLError(ConnectionRefusedError("No connection could be made because the target machine actively refused it"))
+
+    engine_ok = (200, json.dumps({"success": True, "processId": pid, "resultParameterValues": {"Total": 42}}))
+    one_row, no_read = (200, json.dumps({"value": [row]})), (500, "read failed")
+    cases = (  # (case, RunProcess answer, SysProcessLog answer, state, reconciled, journal text)
+        ("success", engine_ok, one_row, "succeeded", False, f"processId {pid}"),
+        ("failure before the request", refused, one_row, "not_started", False, "nothing sent"),
+        ("lost answer after the write", applied_then_lost, one_row, "succeeded", True, f"SysProcessLog {pid}"),
+        ("partial failure", engine_ok, no_read, "succeeded", False, f"processId {pid}"),
+        ("reconciliation impossible", applied_then_lost, no_read, "unknown", False, "check the site"),
+    )
+    for case, answer, log_answer, state, reconciled, text in cases:
+        site, lines = [], []
+        e, opener = env({("POST", run_path): answer, ("GET", log_path): log_answer})
+        via = open_transport(stub, "direct", log=lines.append, environment=e)
+        run = via.run_process("UsrOrder_Process", {"Qty": 3}, ["Total"])
+        m = run["mutation"]
+        assert (m.state, m.reconciled, m.via) == (state, reconciled, "direct"), (case, m)
+        assert text in m.line and lines[-1] == "  " + m.line, (case, m.line, lines)
+        assert [r["path"] for r in opener.requests].count(run_path) == 1, case
+        if case == "partial failure":
+            assert run["success"] and run["results"] == {"Total": 42}
+            raises(lambda: via.process_log(run["processId"]), RuntimeError, "SysProcessLog")
+        if reconciled:
+            assert run["processId"] == pid and m.line.split()[3:5] == ["succeeded", "(reconciled)"], m.line
+            query = urllib.parse.parse_qs(opener.requests[-1]["query"])["$filter"][0]
+            assert query.startswith("SysSchema/Name eq 'UsrOrder_Process' and StartDate ge "), query
+        if state == "unknown":
+            assert not run["success"] and not m.safe_to_retry
+    e, opener = env({("POST", run_path): engine_ok}, login=(200, json.dumps({"Code": 1, "Message": "denied"})))
+    m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
+    assert m.state == "not_started" and not any(r["path"] == run_path for r in opener.requests), m
+    e, opener = env({("POST", run_path): engine_ok, ("GET", log_path): (200, json.dumps({"value": [row, dict(row, Id="x")]}))})
+    opener.routes[("POST", run_path)] = applied_then_lost
+    m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
+    assert m.state == "unknown" and "2 runs" in m.line, m.line
+    from creatio_schemas import transport
+    answers = iter([(200, '{"value": []}'), one_row])  # the row shows once the engine commits the run
+    e, opener = env({("POST", run_path): applied_then_lost, ("GET", log_path): lambda req: next(answers)})
+    with patch.object(transport.time, "sleep") as slept:
+        m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
+    assert m.state == "succeeded" and m.reconciled and slept.call_count == 1, m.line
+    e, opener = env({("POST", run_path): applied_then_lost, ("GET", log_path): (200, '{"value": []}')})
+    with patch.object(transport, "RECONCILE_WAIT_S", 0):
+        m = open_transport(stub, "direct", environment=e).run_process("UsrOrder_Process")["mutation"]
+    assert m.state == "unknown" and "postcondition not found" in m.line and [r["path"] for r in opener.requests].count(run_path) == 1
+
+    found = lambda: "UsrOrder o-1"  # noqa: E731 - the caller's postcondition: an OData read of what the service produced
+    calls = (  # (case, answer, check, state, reconciled, journal text)
+        ("success", (200, '{"ok": true}'), None, "succeeded", False, "HTTP 200"),
+        ("failure before the request", refused, found, "not_started", False, "nothing sent"),
+        ("lost answer after the write", applied_then_lost, found, "succeeded", True, "UsrOrder o-1"),
+        ("partial failure", (500, "Object reference not set"), found, "failed", False, "effect unknown"),
+        ("reconciliation impossible", applied_then_lost, None, "unknown", False, "check the site"),
+    )
+    for case, answer, check, state, reconciled, text in calls:
+        site, lines = [], []
+        e, opener = env({("POST", svc_path): answer})
+        via = open_transport(stub, "direct", log=lines.append, environment=e)
+        m = via.call("POST", "rest/UsrSvc/Do", {"x": 1}, check=check)
+        assert (m.state, m.reconciled) == (state, reconciled) and text in m.line and lines[-1] == "  " + m.line, (case, m.line)
+        assert [r["path"] for r in opener.requests].count(svc_path) == 1, case
+    e, opener = env({("GET", svc_path): (200, '{"ok": true}')})
+    assert open_transport(stub, "direct", environment=e).call("GET", "rest/UsrSvc/Do").json() == {"ok": True}
+
+    class Clio:
+        env = "dev"
+
+        def __init__(self, answer):
+            self.answer, self.calls = answer, []
+
+        def call_service(self, path, body):
+            self.calls.append(path)
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            return self.answer
+
+    clio_cases = (
+        ("success", {"ok": True}, None, "succeeded", False, "via clio"),
+        ("failure before the request", OSError("clio not found"), found, "not_started", False, "nothing sent"),
+        ("lost answer after the write", RuntimeError("The operation was canceled (Timeout)"), found, "succeeded", True, "UsrOrder o-1"),
+        ("partial failure", RuntimeError("clio call-service wrote no response"), found, "failed", False, "effect unknown"),
+        ("reconciliation impossible", RuntimeError("timed out"), None, "unknown", False, "check the site"),
+    )
+    for case, answer, check, state, reconciled, text in clio_cases:
+        clio, lines = Clio(answer), []
+        m = open_transport(clio, "clio", log=lines.append).call("POST", "ServiceModel/UsrSvc.svc/Do", {}, check=check)
+        assert (m.state, m.reconciled, m.via) == (state, reconciled, "clio") and text in m.line, (case, m.line)
+        assert lines[-1] == "  " + m.line and len(clio.calls) == 1, case
+    assert json.loads(open_transport(Clio({"ok": True}), "clio").call("POST", "x").output) == {"ok": True}
 
 
 if __name__ == "__main__":

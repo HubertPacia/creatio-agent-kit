@@ -30,19 +30,27 @@ HEADER = re.compile(r"^\s*(?:#|//)\s*(ac|task):\s*(.+?)\s*$")
 TIERS = {"unit": "unit", "integration": "backend", "e2e": "ui"}
 
 
+LOAD_KEYS = ("performance.load_records", "performance.load_concurrency")
 NFR_LINE = re.compile(r"^\s*(?:[-*]\s*)?`?([a-z]+\.[a-z0-9_]+)`?\s*:\s*(.+?)\s*$")
 
 
 def compile_nfr(nfr: Path) -> list[tuple[str, str, str]]:
     """(action, expected result, tier) per `section.key: value` line of NFR.md; tier `undecided` for a shape the compiler does not know."""
     rows = []
-    for line in nfr.read_text(encoding="utf-8-sig").splitlines():
-        m = NFR_LINE.match(line)
-        if not m:
+    pairs = [m.groups() for m in map(NFR_LINE.match, nfr.read_text(encoding="utf-8-sig").splitlines()) if m]
+    load = {k: v for k, v in pairs if k in LOAD_KEYS}
+    for key, value in pairs:
+        if key in LOAD_KEYS:
             continue
-        key, value = m.groups()
         if key == "performance.request_p95_ms" and value.isdigit():
-            rows.append(("performance", f"the request within {value} ms on the test site", "process case with within"))
+            records, conc = load.get("performance.load_records", ""), load.get("performance.load_concurrency", "")
+            if not (records.isdigit() and conc.isdigit()):
+                rows.append(("performance", "inconclusive: no load description (performance.load_records, performance.load_concurrency)", "inconclusive"))
+            elif int(conc) > 1:
+                rows.append(("performance", f"inconclusive: concurrency {conc} needs a parallel runner, the DSL has none", "inconclusive"))
+            else:
+                rows.append(("performance", f"the request p95 within {value} ms: `within {value}ms over 20 warm 2 p95` on the test site with {records} records, concurrency 1",
+                             "process case with within over"))
         elif key == "security.roles":
             rows += [(f"role {role}", "the role's rights hold: allowed actions pass, the others are refused", "rights")
                      for role in (x.strip() for x in value.split(",")) if role]
@@ -141,7 +149,7 @@ def main(argv=None) -> int:
         rows = compile_nfr(task / "NFR.md")
         for action, expected, tier in rows:
             print(f"| AC-?? | {action} | {expected} | {tier} |")
-        return 1 if any(t == "undecided" for _, _, t in rows) else 0
+        return 1 if any(t in ("undecided", "inconclusive") for _, _, t in rows) else 0
     if not args.project:
         p.error("--project is required")
     for name in ("plan.md", "schemas.json"):

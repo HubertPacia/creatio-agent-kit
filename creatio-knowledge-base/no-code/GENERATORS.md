@@ -26,3 +26,5 @@ terms (`describe.py diff` of the sent folder against the read-back one), then th
 - remove: unlock-package: Done | delete-pkg-remote: empty response from the server | SysPackage rows: 0; SysSchema rows UsrRt*: 0; left: the tables UsrRtOrder (0 rows) and UsrRtStatus (2 rows) - a package delete does not drop tables
 - the classic page: the 8.3.2 test site has no Classic shell, but BasePageV2 is still in CrtUIPlatform7x; the schema installed, its metadata and body read back the same and `push.py verify` says same (rendering was not tried)
 - the data binding: the site lists the key column `Id` last in `descriptor.json` Columns; the rows and the schema terms are the same (gap recorded)
+
+Use [certify.py](tools/certify/README.md) to check whether the source and declared platform build still match the recorded evidence. The generated certificate table in [COMPATIBILITY.md](../../COMPATIBILITY.md) includes the byte, semantic, install, readback and runtime results. These original rows record the create scenario.

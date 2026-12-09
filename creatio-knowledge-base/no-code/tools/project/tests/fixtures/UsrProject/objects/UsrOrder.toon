@@ -1,0 +1,13 @@
+# object:  Code,Caption,Comment,Parent,Flags
+# column:  Code,Caption,Type,Comment,Flags,Default
+# UsrOrderStatus is defined in UsrOrderStatus.toon, a file that sorts after this one: the folder applies it first
+UsrOrder,Order,[PROJ-1] orders register
+UsrNumber,Number,text,,rip
+UsrStatus,Status,UsrOrderStatus,,i
+UsrAccount,Account,Account,,i
+UsrAmount,Amount,dec2,,,0
+
+UsrShipment,Shipment,[PROJ-1] shipments of an order
+UsrOrder,Order,UsrOrder,,ri
+UsrShipDate,Ship date,date
+UsrNotes,Notes,text

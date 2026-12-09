@@ -1392,6 +1392,19 @@ def test_new_with_stock_parent_matches_export_and_fetches_missing_metadata():
         assert EntitySchema(pkg, "UsrAccount").parent_uid == base_uid
 
 
+def test_apply_stops_on_an_indented_row_in_an_objects_file():
+    from creatio_schemas.entity.apply import apply_file
+
+    tmp = copy()
+    try:
+        file = tmp / "x.toon"
+        file.write_text("UsrBad,Bad,[PROJ-1] ok\nUsrVal,Val,text\n  UsrSub,Sub,text\n", encoding="utf-8")
+        lines = apply_file(tmp / "UsrPkg", file, dry_run=True)
+        assert any("row 2: indented rows have no meaning in an objects file" in line for line in lines), lines
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

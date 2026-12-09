@@ -1,0 +1,15 @@
+UsrOrderWait_Process,Wait for order,[S65-T03] Wait for order
+Start,signal,,Split,entity=UsrContract;on=added
+Split,parallel,,WaitSignal | WaitTimer
+WaitSignal,wait,,Join,signal=UsrOrderReady
+WaitTimer,wait,,Join,timer=5
+Join,parallel,,Decide
+Decide,inclusive,,WaitRecord?false | Done
+WaitRecord,wait,,WaitUnfiltered,entity=UsrContract;on=modified;columns=UsrAmount;filter=UsrAmount > 1
+WaitUnfiltered,wait,,Done,entity=UsrContract;on=modified
+Done,finish
+
+UsrOrderReady_Process,Signal order ready,[S65-T07] Signal order ready
+Start,start,,ThrowReady
+ThrowReady,throw,,Done,signal=UsrOrderReady
+Done,finish

@@ -1210,6 +1210,147 @@ def test_impact_filters_dependents_by_kind():
     assert "dependents: none typed" in out.getvalue()
 
 
+DYNAMIC_CS = r'''namespace Terrasoft.Configuration
+{
+	public class UsrDyn
+	{
+		public void Run(UserConnection uc, string suffix, string name, EntitySchema schema, string processName) {
+			var a = uc.EntitySchemaManager.GetInstanceByName("Usr" + suffix);
+			var b = new EntitySchemaQuery(uc.EntitySchemaManager, name);
+			var c = new EntitySchemaQuery(uc.EntitySchemaManager, "UsrOrder");
+			var d = new EntitySchemaQuery(schema);
+			var p = uc.ProcessSchemaManager.GetInstanceByName(processName);
+			new CustomQuery(uc, "UPDATE \"UsrOrderStatus\" SET \"Name\" = ''").Execute();
+			const string v = @"delete from ""UsrPkg"" t using ""UsrOrder"" o where o.""Id"" = t.""Id""";
+			Log("update order failed");
+		}
+	}
+}
+'''
+
+
+def _dynamic_workspace(tmp: Path) -> Path:
+    """The pages fixture with a C# file that computes names and runs SQL, and page handlers that create models (S64-T05)."""
+    pkg = tmp / "packages" / "UsrPkg"
+    shutil.copytree(PAGES, pkg)
+    (pkg / "Files" / "cs").mkdir(parents=True)
+    (pkg / "Files" / "cs" / "UsrDyn.cs").write_text(DYNAMIC_CS, encoding="utf-8")
+    page = pkg / "Schemas" / "UsrTests_FormPage" / "UsrTests_FormPage.js"
+    page.write_text(page.read_text(encoding="utf-8").replace(
+        "/**SCHEMA_HANDLERS*/[]/**SCHEMA_HANDLERS*/",
+        '/**SCHEMA_HANDLERS*/[{request: "crt.HandleViewModelInitRequest", handler: async (request, next) => {'
+        ' await sdk.Model.create("UsrOrderStatus"); await sdk.Model.create("UsrPkg"); await sdk.Model.create(name);'
+        ' return next?.handle(request); }}]/**SCHEMA_HANDLERS*/', 1), encoding="utf-8")
+    return pkg
+
+
+def test_computed_names_sql_strings_and_page_handlers():
+    import tempfile
+    from creatio_schemas.describe.deps import impact
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _dynamic_workspace(Path(tmp))
+        out = dependencies_out(pkg, "Files/cs/UsrDyn.cs")
+        # a computed name is said, with its argument; a literal, a one-argument ESQ and another manager's call are not
+        assert '  unknown dynamic strings in C#  uncovered: "Usr" + suffix, name  [text]' in out, out
+        assert "  object UsrOrder  esq  [name]" in out and "processName" not in out and "schema" not in out.split("uncovered")[1]
+        # SQL in a string, a verbatim one with "" too; `using` names a table; a message that is not SQL names nothing
+        for line in ("  object UsrOrderStatus  table  [text]", "  object UsrPkg  table  [text]", "  object UsrOrder  table  [text]"):
+            assert line in out, out
+        assert "object Order " not in out
+        # page handlers: a literal object is a string edge unless an edge already reaches it; a variable is uncovered
+        out = dependencies_out(pkg, "UsrTests_FormPage")
+        assert "  object UsrOrderStatus  string  [text]" in out and "  object UsrPkg  string" not in out, out
+        assert "  unknown dynamic strings in JavaScript  uncovered: name  [text]" in out, out
+        text, _ = impact(pkg, ["UsrOrder"])
+        assert "not covered: dynamic strings in C# in Files/cs/UsrDyn.cs - their dependencies are not all known" in text, text
+        assert "not covered: dynamic strings in JavaScript in UsrTests_FormPage - their dependencies are not all known" in text
+    assert "not covered" not in impact(PAGES, ["UsrOrder"])[0]
+
+
+def test_graph_score_counts_found_candidates_paths_stops_and_misses():
+    import tempfile
+    from creatio_schemas.describe.graph_score import graph_score
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = _dynamic_workspace(Path(tmp))
+        truth = Path(tmp) / "truth.csv"
+        truth.write_text("source,target,class,layer,expected,critical\n"
+                         "Files/cs/UsrDyn.cs,UsrOrder,ESQ,UsrPkg,found,yes\n"
+                         "Files/cs/UsrDyn.cs,UsrOrderStatus,SQL table,UsrPkg,found as candidate,no\n"
+                         "UsrOrder_FormPage,BaseEntity,transitive,UsrPkg,found,no\n"
+                         "UsrTests_FormPage,UsrOrderStatus,transitive,UsrPkg,found as candidate,no\n"
+                         "Files/cs/UsrDyn.cs,UsrLater,dynamic string,UsrPkg,unknown,yes\n"
+                         "UsrOrder,UsrNothing,column reference,UsrPkg,found,yes\n"
+                         "UsrOrder,UsrElse,column reference,UsrPkg,found,no\n", encoding="utf-8")
+        text, code = graph_score(pkg.parent.parent, truth)
+        rows = {l.split()[0]: l.split() for l in text.splitlines() if l[:1].isalpha() and not l.startswith(("index", "class"))}
+        assert code == 1 and rows["ESQ"][1:6] == ["1", "1", "0", "0", "0"], text  # planted, found, candidate, unknown, miss
+        assert rows["SQL"][2:8] == ["1", "0", "1", "0", "0", "0.67"] and rows["transitive"][1:4] == ["2", "1", "1"], text  # UsrDyn.cs -> UsrPkg is no truth row
+        assert rows["column"][2:8] == ["2", "0", "0", "0", "2", "0.00"], text  # UsrOrder -> UsrOrderStatus is no truth row
+        assert "stop: Files/cs/UsrDyn.cs -> UsrLater (dynamic string): not covered: dynamic strings in C#" in text
+        assert "MISS: UsrOrder -> UsrNothing (column reference): critical, nothing says it" in text
+        assert "miss: UsrOrder -> UsrElse (column reference), expected found" in text and text.endswith("1 critical row(s) missed silently")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["graph-score", str(pkg.parent.parent), str(truth)]) == 1
+
+
+def test_incremental_index_equals_a_full_rebuild():
+    """Ten seeded random change sequences over two packages; after every step the store rows equal a fresh build's."""
+    import random
+    import tempfile
+    from creatio_schemas.describe import store
+    from creatio_schemas.describe.index import Indexed, index_path
+    from creatio_schemas.entity import EntitySchema
+
+    def rows(ws: Path) -> list:
+        con = store.connect(index_path(ws / "packages" / "UsrPkg"), write=False)
+        try:
+            return [sorted(con.execute(f"select * from {t}").fetchall()) for t in (
+                "(select package, kind, name, uid, caption, summary, parent from nodes)", "edges", "refs")]
+        finally:
+            con.close()
+
+    rng = random.Random(64005)
+    names = ["UsrOrder", "UsrOrderStatus", "UsrLater", "UsrLaterB"]
+    with tempfile.TemporaryDirectory() as tmp:
+        for seq in range(10):
+            ws = Path(tmp) / f"s{seq}"
+            pkg, other = ws / "packages" / "UsrPkg", ws / "packages" / "UsrPkgB"
+            shutil.copytree(PAGES, pkg)
+            (other / "Files" / "cs").mkdir(parents=True)
+            (other / "descriptor.json").write_text('{"Descriptor": {"UId": "5d2a1c3e-0000-4000-8000-000000000009", "Name": "UsrPkgB"}}', encoding="utf-8")
+            Indexed(ws)
+            for step in range(4):
+                op = rng.choice(["code", "code", "object", "drop", "column"])
+                target = rng.choice([pkg, other])
+                if op == "code":  # a new or longer C# file naming an object, maybe one not there yet
+                    cs = target / "Files" / "cs" / f"UsrCode{rng.randint(1, 3)}.cs"
+                    cs.parent.mkdir(parents=True, exist_ok=True)
+                    cs.write_text((cs.read_text(encoding="utf-8") if cs.exists() else "") + f'var e{step} = new EntitySchemaQuery(m, "{rng.choice(names)}"); '
+                                  f'e{step}.AddColumn("UsrNew"); var s{step} = "{rng.choice(names)}";\n', encoding="utf-8")
+                elif op == "object":
+                    name = rng.choice(names[2:])
+                    if not any((p / "Schemas" / name).exists() for p in (pkg, other)):
+                        EntitySchema.create(target, name, name[3:]).save()
+                elif op == "drop":  # an object this run added, or a C# file
+                    gone = [p / "Schemas" / n for p in (pkg, other) for n in names[2:] if (p / "Schemas" / n).exists()]
+                    gone += sorted((target / "Files" / "cs").glob("UsrCode*.cs")) if (target / "Files" / "cs").is_dir() else []
+                    if gone:
+                        victim = rng.choice(gone)
+                        shutil.rmtree(victim) if victim.is_dir() else victim.unlink()
+                        for res in victim.parent.parent.glob(f"Resources/{victim.name}.*"):
+                            shutil.rmtree(res)
+                else:  # a column the code above reads appears on the object
+                    order = EntitySchema(pkg, "UsrOrder")
+                    if not any(c["A2"] == "UsrNew" for c in order.columns()):
+                        order.add_column("UsrNew", "ShortText")
+                        order.save()
+                Indexed(ws)  # the incremental update every call makes
+                fresh = Path(tmp) / f"s{seq}-{step}"
+                shutil.copytree(ws, fresh, ignore=shutil.ignore_patterns(".creatio-index"))
+                Indexed(fresh)
+                assert rows(ws) == rows(fresh), (seq, step, op, target.name)
+
+
 def test_uids_resolve_both_ways_and_name_a_text():
     from creatio_schemas.describe.uids import resolve
     from creatio_schemas.process import ProcessSchema
@@ -2586,6 +2727,118 @@ def test_merge_run_calls_the_steps_in_order_and_stops_on_red_or_difference():
         _rm_tree(root)
 
 
+def test_merge_run_killed_after_any_engine_call_resumes_without_repeating_a_site_mutation():
+    import tempfile
+    from creatio_schemas.describe.merge_run import APPLICATION_PENDING, PAUSED, PENDING, PROOF_PENDING, Engines, merge_run
+
+    PLAN = "\n".join([
+        "layer   object  UsrOrder                     -> UsrBase   (2 layers: UsrChild, UsrBase)   merge",
+        "move    page    UsrOrder_FormPage            -> UsrBase   uid kept",
+        "depends UsrSibling: DependsOn UsrChild -> UsrBase"])
+
+    class Killed(BaseException):
+        """The process dies: nothing in merge_run catches it."""
+
+    class Site(Engines):
+        """A site fake that remembers every mutation across runs; `kill_at` ends the run at that engine call, before it acts."""
+        def __init__(self, state):
+            self.state = state
+
+        def _call(self, name, mutates=False):
+            self.state["calls"] += 1
+            if self.state["calls"] == self.state["kill_at"]:
+                raise Killed(name)
+            if mutates:
+                self.state["mutations"].append(name)
+
+        def validate_tests_root(self):
+            pass
+
+        def backup(self, packages, out, *, database):
+            self._call("backup")
+            return 0, "saved"
+
+        def audit(self, page):
+            return []
+
+        def merge_package(self, child, parent, apply, *, decisions=None):
+            self._call("merge" if apply else "plan", mutates=apply)
+            self.state["merged"] = self.state["merged"] or apply
+            return PLAN, 0
+
+        def cases(self, child, out):
+            self._call("cases")
+            return []
+
+        def prepare_proof(self, child, parent, plan, cases):
+            return {"tables": ["UsrOrder"], "scripts": [], "packages": [parent, child], "signals": {}, "timers": []}
+
+        def fingerprint(self, tables):
+            self._call("fingerprint")
+            return {"schemas": {}, "scripts": {}, "settings": {}, "dependencies": {}, "boundCounts": {"UsrOrder": 1}}
+
+        def expected_dependencies(self, child, proof, plan):
+            return {}
+
+        def process_proof(self, root, folder, proof):
+            return {"signals": {}, "timers": {}}, self.run_tests(root, folder / "integration", "integration")
+
+        def run_tests(self, root, dest, tier):
+            self._call("tests-" + ("after" if self.state["merged"] else "before"))
+            dest.mkdir(parents=True, exist_ok=True)
+            return 2, 0, "ok"
+
+        def snapshot(self, schema):
+            self._call("snapshot")
+            return [f"object {schema}", "column A"]
+
+        def apply_dependencies(self, package, wanted=None):
+            self._call("depends:" + package, mutates=True)
+            return 0, "rows"
+
+        def push(self, package, *, bump_date=(), allow_removed=()):
+            self._call("push:" + package, mutates=True)
+            return 0, "pushed"
+
+        def order(self, packages):
+            return packages
+
+        def remove_application(self, name):
+            self._call("uninstall:" + name, mutates=True)
+            return "uninstalled"
+
+    def drive(root: Path, kill_at):
+        """The run, killed at the `kill_at`-th engine call, then what the operator does: --continue when a pending marker is
+        there, the same command again when not. Returns the state and the journal."""
+        state = {"calls": 0, "kill_at": kill_at, "merged": False, "mutations": []}
+        ev = root / f"kill-{kill_at}"
+        try:
+            merge_run("ws", "UsrChild", "UsrBase", ev, "dev", True, engines=Site(state), no_db_backup=True)
+            return state, ev, None
+        except Killed:
+            pass
+        state["kill_at"] = None
+        pending = any((ev / m).is_file() for m in (PENDING, PAUSED, APPLICATION_PENDING, PROOF_PENDING))
+        text, code = merge_run("ws", "UsrChild", "UsrBase", ev, "dev", not pending, pending, Site(state), no_db_backup=True)
+        assert code == 0, (kill_at, text)
+        return state, ev, text
+
+    root = Path(tempfile.mkdtemp())
+    try:
+        state, ev, _ = drive(root, None)
+        total, baseline = state["calls"], state["mutations"]
+        assert baseline == ["merge", "depends:UsrBase", "push:UsrBase", "push:UsrSibling", "depends:UsrSibling", "uninstall:UsrChild"], baseline
+        for k in range(1, total + 1):  # a kill before each engine call of the full run: every phase boundary and every step inside one
+            state, ev, _ = drive(root, k)
+            assert state["mutations"] == baseline, (k, state["mutations"])  # each site mutation once, none repeated by the resume
+            journal = (ev / "run.log").read_text(encoding="utf-8").splitlines()
+            for confirmed in ("merge: written", "push: ", "child removed"):
+                assert sum(line.startswith(confirmed) for line in journal) == 1, (k, confirmed, journal)
+            assert journal[-1].startswith("merged UsrChild into UsrBase"), (k, journal)
+    finally:
+        _rm_tree(root)
+
+
 def test_merge_run_stages_only_the_requested_tier():
     import tempfile
     from creatio_schemas.describe.merge_run import Engines
@@ -2709,7 +2962,7 @@ def test_index_format_6_carries_captions_in_the_primary_culture():
     from creatio_schemas.describe.index import INDEX_FORMAT, captions_of, primary_culture
     from creatio_schemas.page import PageSchema
 
-    assert INDEX_FORMAT == 6
+    assert INDEX_FORMAT >= 6
     root = Path(tempfile.mkdtemp())
     try:
         pkg = root / "packages" / "UsrPkg"

@@ -25,6 +25,7 @@ PAUSED = "paused.txt"
 PENDING = "push-pending.txt"
 APPLICATION_PENDING = "application-pending.txt"
 PROOF_PENDING = "proof-pending.txt"
+PENDING_TEXT = "dependency or push step pending; rerun with --continue"
 COUNTS = re.compile(r"Cases:\s*(\d+)\s+passed:\s*(\d+)\s+failed:\s*(\d+)")
 TOOLS = Path(__file__).resolve().parents[2]
 TIERS = {"integration": ("integration", "ProcessCases"), "e2e": ("e2e", "Cases")}
@@ -416,19 +417,28 @@ def merge_run(workspace: Path | str, child: str, parent: str, evidence: Path | s
             return {}
         return engines.external_redirects(child, parent, dependencies)
 
-    def push_all(plan: str) -> None:
+    def push_all(plan: str, done: list[str]) -> None:
         depends = list(dict.fromkeys(re.findall(r"^depends (\S+): DependsOn", plan, re.M)))
         evidence = []
 
+        def mark(step: str) -> None:  # a confirmed step is written to the marker: a resume never repeats it
+            done.append(step)
+            _write(ev / PENDING, "\n".join([PENDING_TEXT, *done]))
+
         def reconcile(package: str, phase: str, wanted: list[str] | None = None) -> None:
+            step = f"dependencies {phase} {package}"
+            if step in done:
+                evidence.append(f"=== {phase} {package}: confirmed by an earlier run")
+                return
             rc, output = (engines.apply_dependencies(package) if wanted is None
                           else engines.apply_dependencies(package, wanted))
             evidence.append(f"=== {phase} {package}: exit {rc}\n{output}")
             _write(ev / "dependencies.log", "\n".join(evidence))
             if rc:
                 raise Stop(f"stop: {phase} dependencies for {package} (dependencies.log)")
+            mark(step)
 
-        _write(ev / PENDING, "dependency or push step pending; rerun with --continue")
+        _write(ev / PENDING, "\n".join([PENDING_TEXT, *done]))
         reconcile(parent, "before")
         pushed, text = [], []
         regenerate = ()
@@ -438,6 +448,10 @@ def merge_run(workspace: Path | str, child: str, parent: str, evidence: Path | s
         if retain_child:
             packages.append(child)
         for pkg in packages:
+            if f"push {pkg}" in done:
+                text.append(f"=== {pkg}: confirmed by an earlier run")
+                pushed.append(pkg)
+                continue
             rc, out = engines.push(pkg, allow_removed=folded) if pkg == child else engines.push(pkg)
             text.append(f"=== {pkg}: exit {rc}\n{out}")
             _write(ev / "push.log", "\n".join(text))
@@ -446,13 +460,18 @@ def merge_run(workspace: Path | str, child: str, parent: str, evidence: Path | s
                     regenerate = folded
                 if pkg != parent or not regenerate:
                     raise Stop(f"stop: push {pkg}: exit {rc} (push.log)")
+            if not rc:
+                mark(f"push {pkg}")
             pushed.append(pkg)
-        if regenerate:
+        if regenerate and "push bump-date" in done:
+            text.append(f"=== {parent} (bump-date): confirmed by an earlier run")
+        elif regenerate:
             rc, out = engines.push(parent, bump_date=regenerate)
             text.append(f"=== {parent} (bump-date): exit {rc}\n{out}")
             _write(ev / "push.log", "\n".join(text))
             if rc:
                 raise Stop(f"stop: bump-date push {parent}: exit {rc} (push.log)")
+            mark("push bump-date")
             pushed.append(parent)
         for pkg in depends:
             if pkg != parent:
@@ -515,7 +534,7 @@ def merge_run(workspace: Path | str, child: str, parent: str, evidence: Path | s
                       (line.split(": ") for line in (before / "passed.txt").read_text(encoding="utf-8").splitlines())}
             if (ev / PENDING).is_file():
                 say(f"continue: applying dependencies and pushing {parent}")
-                push_all(plan)
+                push_all(plan, (ev / PENDING).read_text(encoding="utf-8").splitlines()[1:])
             elif (ev / PAUSED).is_file():
                 say(f"continue: {child} removed from the site; {len(names)} snapshots to compare")
         else:
@@ -566,7 +585,7 @@ def merge_run(workspace: Path | str, child: str, parent: str, evidence: Path | s
             if code:
                 raise Stop(f"stop: merge: {merged.splitlines()[-1]}")
             say("merge: written (merge.txt)")
-            push_all(plan)
+            push_all(plan, [])
 
         if (ev / APPLICATION_PENDING).is_file() and not application(plan):
             return "\n".join(log), 3

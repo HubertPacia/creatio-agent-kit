@@ -30,7 +30,7 @@ from .core import DEFAULT_LIMIT, _caption, cut, kind_of, missing_schema_descript
 from .deps import Edge, Resolver, deps_of
 
 INDEX_DIR = ".creatio-index"
-INDEX_FORMAT = 6  # 3: typed `deps` edges per item (describe/deps.py); 4: the text extractors (S20-T02); 5: parse_diff forms, located errors (S22-T03); 6: captions in the package's primary culture (S31-T01)
+INDEX_FORMAT = 7  # 3: typed `deps` edges per item (describe/deps.py); 4: the text extractors (S20-T02); 5: parse_diff forms, located errors (S22-T03); 6: captions in the package's primary culture (S31-T01); 7: SQL in C# strings, page handlers, `uncovered` (S64-T05)
 TYPE_NAME_RE = re.compile(r"\b(?:class|interface|struct|enum|record)\s+(\w+)")
 # Identifiers and GUIDs: the two ways a file names another schema.
 TOKEN_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z_][A-Za-z0-9_]{2,}")  # GUID first: one may start with a letter
@@ -183,6 +183,7 @@ class PackageIndex:
         self.reset = ""  # why the store file was deleted and is rebuilt (a corrupt or foreign file), for `index` to say
         self._data: dict | None = None  # the entries, read from the store on first use: an up-to-date package never is (S26-T04)
         self._head, self._unreadable_n = {}, 0
+        self.touched: frozenset[str] = frozenset()  # what the last refresh added, removed or changed (an object), for the other packages
         if store.drop_json(self.path, self.package.name):  # the JSON index before S26: the store is built from disk instead
             print(f"index: {self.package.name}.json replaced by {store.STORE_NAME}", file=sys.stderr)
         try:
@@ -429,8 +430,12 @@ class PackageIndex:
         return {"schema": schema, "columns": [c["ColumnName"] for c in columns],
                 "rows": rows, "keys": keys, "files": files, "refs": self._refs(files, name), "deps": deps}
 
-    def refresh(self, rebuild: bool = False) -> dict:
-        """Bring the index in line with the disk; returns {"added": [...], "changed": [...], "removed": [...]}."""
+    def refresh(self, rebuild: bool = False, touched: frozenset[str] = frozenset()) -> dict:
+        """Bring the index in line with the disk; returns {"added": [...], "changed": [...], "removed": [...]}.
+
+        An item whose text names a schema that was added, removed or (an object) changed is read again, so its edges
+        resolve as a full rebuild would (S64-T05): those of this package, and `touched` - the lower-case names another
+        package's refresh left in its `touched`."""
         t0 = time.time()
         from .registry import KINDS  # the kinds and their order: a registry change must re-read every item (R01 finding 1)
 
@@ -452,7 +457,8 @@ class PackageIndex:
             if rebuild or label not in stored or stored[label] != files_now[label]:
                 todo_data.append(name)
                 changes["added" if label not in stored else "changed"].append(label)
-        if not any(changes.values()) and not self._format_mismatch:
+        self.touched = frozenset()
+        if not any(changes.values()) and not self._format_mismatch and not touched:
             return changes
         schemas, data = self.data.get("schemas", {}), self.data.get("data", {})
         counts = culture_counts(self.package)
@@ -467,6 +473,22 @@ class PackageIndex:
         self._load_names()
         for name in changes["removed"]:
             (data if name.startswith("Data/") else schemas).pop(name.removeprefix("Data/"), None)
+        if not rebuild:
+            self.touched = frozenset(n.lower() for n in changes["added"] + changes["removed"] if not n.startswith("Data/")) | frozenset(
+                n.lower() for n in changes["changed"] if (schemas.get(n) or {}).get("kind") == "object")
+        names, old_refs = self.touched | touched, {}
+        if rebuild or changes["added"] or changes["removed"] or touched:
+            # The set of names changed: every item may now refer to a new name, or to one that is gone.
+            todo = dict(todo_schemas)
+            for label, name, entry in [*((n, n, e) for n, e in schemas.items() if n not in todo),
+                                       *((f"Data/{n}", n, e) for n, e in data.items() if n not in todo_data)]:
+                old_refs[label] = entry.get("refs", [])
+                entry["refs"] = self._refs(entry["files"], name)
+        if names and not rebuild:  # an item that names a schema that came, went or changed: its edges resolve again
+            todo = dict(todo_schemas)
+            reread = lambda label, e: names & {r.lower() for r in old_refs.get(label, []) + e.get("refs", [])}  # noqa: E731
+            todo_schemas += [(n, on_disk[n]) for n, e in schemas.items() if n not in todo and reread(n, e)]
+            todo_data += [n for n, e in data.items() if n not in todo_data and reread(f"Data/{n}", e)]
         for name, folder in todo_schemas:
             schemas[name] = self._build_schema(name, files_now[name])
         for name in todo_data:
@@ -474,14 +496,6 @@ class PackageIndex:
                 data[name] = self._build_data(name, files_now[f"Data/{name}"])
             except Exception as e:  # an empty data.json, a folder without its descriptor, a shape the reader did not expect: one entry, not a crash
                 data[name] = {"error": located(self.package, files_now[f"Data/{name}"], e), "files": files_now[f"Data/{name}"], "refs": []}
-        if rebuild or changes["added"] or changes["removed"]:
-            # The set of names changed: every item may now refer to a new name, or to one that is gone.
-            for name, entry in schemas.items():
-                if name not in dict(todo_schemas):
-                    entry["refs"] = self._refs(entry["files"], name)
-            for name, entry in data.items():
-                if name not in todo_data:
-                    entry["refs"] = self._refs(entry["files"], name)
         desc = load_json(read_text(self.package / "descriptor.json")[0])["Descriptor"]
         self.data = {"format": INDEX_FORMAT, "registry": registry_fp, "package": desc.get("Name", self.package.name), "version": desc.get("PackageVersion"), "platform": self.platform,
                      "depends_on": [d["Name"] for d in desc.get("DependsOn", [])],
@@ -581,6 +595,12 @@ def _parent_of(item) -> str | None:
     return None
 
 
+def _touched_by_others(indexes: list) -> list[frozenset[str]]:
+    """Per package, the names every other package's last refresh added, removed or changed (all read before any refresh again)."""
+    touched = [getattr(idx, "touched", frozenset()) for idx in indexes]
+    return [frozenset().union(*(t for j, t in enumerate(touched) if j != i)) for i in range(len(indexes))]
+
+
 class Indexed:
     """The packages a path means with every index refreshed; the workspace-wide lookups are statements over their rows
     in the store (S26-T02). `:pkgs` in a statement is the JSON list of the call's package folders."""
@@ -593,11 +613,15 @@ class Indexed:
         shared = self.con if len({index_path(p) for p in self.pkgs}) == 1 else None
         self.indexes = [PackageIndex(p, shared) for p in self.pkgs]
         self.stale: list[str] = []  # the first line of every answer when the store could not take the fresh rows
-        for idx in self.indexes:
-            try:
-                idx.refresh()
-            except (sqlite3.OperationalError, PermissionError) as exc:  # a read-only checkout: `idx.data` is fresh, unsaved
-                self.stale = [f"(index stale: built from disk - the store cannot be written here: {exc})"]
+        for second in (False, True):  # the second pass: what one package changed re-reads the items of the others that name it
+            others = _touched_by_others(self.indexes)
+            for idx, touched in zip(self.indexes, others):
+                if second and not touched:
+                    continue
+                try:
+                    idx.refresh(touched=touched) if second else idx.refresh()
+                except (sqlite3.OperationalError, PermissionError) as exc:  # a read-only checkout: `idx.data` is fresh, unsaved
+                    self.stale = [f"(index stale: built from disk - the store cannot be written here: {exc})"]
         self.db, self._scratch = self.indexes[0].path if self.indexes else None, None
         if self.stale:  # the statements read a throwaway store of the fresh data
             if self.con is not None:
@@ -705,6 +729,9 @@ def index_workspace(path: Path | str, rebuild: bool = False, stats: bool = False
             out.append(f"    unreadable ({len(broken)}): " + "; ".join(f"{n} - {err[:100]}" for n, err in broken[:5])
                        + (f" ... +{len(broken) - 5} (describe_package kind=error lists all)" if len(broken) > 5 else "")
                        + f"; errors.log: {idx.path.parent / 'errors.log'}")
+    for idx, touched in zip(built, _touched_by_others(built)):  # what one package changed re-reads the items of the others that name it
+        if touched:
+            idx.refresh(touched=touched)
     platform_dir = platform.project_platform(pkgs[0]) if pkgs else None
     if platform_dir is not None:  # S31-T09: the install's captions, once per path, version and cultures
         try:
@@ -729,7 +756,7 @@ def _site_pass(pkgs: list[Path], built: list, db: Path, env_name: str, path) -> 
     for idx in built:
         for name, e in idx.data.get("schemas", {}).items():
             if e.get("kind") == "object" and name not in objects:
-                objects[name] = (idx.package.name, set(ws.columns(name)))
+                objects[name] = (idx.package.name, set(ws.columns(name, inherited=False)))
     schemas = {s["name"]: s["base"] for s in ws.schemas}
     prefixes = site.prefixes_of(Path(path), [s["name"] for s in ws.schemas if s["uid"] == s["base"]])
     culture = next((idx.data.get("culture") for idx in built if idx.data.get("culture")), "en-US")

@@ -2,7 +2,7 @@
 """The CI/CD pipeline of a Creatio package repository, one stage per subcommand. Standard library and clio only.
 
     python pipeline.py check   <packages dir> [--package A,B] [--cyrillic] [--base <git ref>] [--architecture <file>]
-                                        the package rules, no site needed; --base also refuses a data binding or SQL
+                                        the package rules, no site needed (and no credential shape in the folder: no_secrets.py); --base also refuses a data binding or SQL
                                         script changed since <ref> whose descriptor ModifiedOnUtc did not change
     python pipeline.py build   <packages dir> --out Build [--package A,B]       clio compress -> Build/<pkg>.gz + Build/Pkg.zip
     python pipeline.py register <env> --url URL --login L --password P          clio reg-web-app on a runner (from secrets)
@@ -29,6 +29,7 @@ a failure, so a pipeline step fails with it.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 from datetime import datetime
 import os
@@ -162,6 +163,17 @@ def check(packages: list[Path], cyrillic: bool) -> list[str]:
         if len(where) > 1:
             errors.append(f"duplicate schema UId {uid}: " + ", ".join(where))
     return errors
+
+
+def secrets(folder: Path) -> list[str]:
+    """`path:line: kind` for a credential shape in the packages folder (the kit's `.helpers/hooks/no_secrets.py`); nothing when the hook is not there."""
+    hook = KIT / ".helpers" / "hooks" / "no_secrets.py"
+    if not hook.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("no_secrets", hook)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.check([str(folder)])
 
 
 def changed_without_date(packages: list[Path], base: str) -> list[str]:
@@ -451,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.stage in ("deploy", "backup") and not a.packages and not (a.stage == "deploy" and a.artifact) and not a.package and not (a.stage == "backup" and a.db):
         p.error(f"{a.stage}: give the packages folder" + (", --artifact" if a.stage == "deploy" else "") + " or --package A,B")
     if a.stage == "check":
-        errors = check(packages, a.cyrillic) + (changed_without_date(packages, a.base) if a.base else [])
+        errors = check(packages, a.cyrillic) + (changed_without_date(packages, a.base) if a.base else []) + secrets(Path(a.packages).resolve())
         if a.architecture:
             sys.path.insert(0, str(UNIT_PY.parent.parent))
             try:

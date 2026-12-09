@@ -1,3 +1,7 @@
+---
+description: The project of a Creatio task - write the test framework's environment from project.json (sync), bootstrap the unit-test project (tests-init), and apply a project folder of dev DSL files (objects, rules, processes) to a package as one unit with one dry-run report, every unknown column and one push (apply).
+---
+
 # Project environment synchronization
 
 `python no-code/tools/project.py sync <project.json> | --project <project.json> [--framework <folder>]`
@@ -52,10 +56,62 @@ outside the project (`--bin` overrides `paths.platformBin` for one push).
 ## Commands
 
 <!-- commands:start -->
+```
+python project.py apply <package> <folder> [--dry-run] [--project <project.json>] [--push -e <env>]  objects, rules, processes: one report, one push
+```
+
 | command | what it does |
 | --- | --- |
 | `sync` | write the framework environment from project.json |
 | `tasks-from-csv` | one task folder per row of a tracker's CSV export |
 | `tests-init` | make the workspace run the package's unit tests; write the run command into project.json |
+| `apply` | apply a project folder (objects/, rules/, processes/, pages/) to a package: one report, one push |
 <!-- commands:end -->
 
+## Apply a project folder: `apply` (S65-T06)
+
+`python no-code/tools/project.py apply <package> <folder> [--dry-run] [--project <project.json>] [--push -e <env>]` builds a
+task's structure from a folder of dev DSL files in one command; the site sees one push.
+
+### How it is stored
+
+```
+<folder>/objects/*.toon             objects and columns    (format: tools/objects README, "The dev DSL file")
+<folder>/rules/*.rules.toon         one target's rules     (tools/rules README)
+<folder>/processes/*.process.toon   processes, nested rows (tools/process README)
+<folder>/pages/*.page.toon          a stop: pages.py has no apply yet
+```
+
+The order is objects, rules, processes, pages; inside `objects/` file name order, except that a file defining an object
+another file uses as a lookup goes first (the S60 rule across files); two files using each other's objects are a stop (put
+them in one file). Every file runs through its toolkit's `apply_file` - nothing of the format is implemented here.
+
+### What the tool writes
+
+- Every file applies in a scratch copy of the workspace (the packages without `Files/` and `Assemblies/`, and
+  `.creatio-bases`), so the objects of `objects/` are known to `rules/` and `processes/` in the same run - the column
+  resolver (`describe/columns_resolve.py`) sees them as it sees any object of the workspace.
+- The report: per file its path and the lines `apply --dry-run` prints for it, then the stops of the whole folder
+  (`stop: <kind>/<file>: ...`, every unknown column with its nearest names), then `stopped: N stop(s); nothing written`.
+  A stop anywhere writes nothing anywhere; exit 1.
+- No stop: the changed files of the scratch copy are copied into the workspace (`written: <n> in <Pkg>, ...`); `--dry-run`
+  prints `dry run: nothing written; files that would change: ...` instead. The last lines are `describe.py brief` of the
+  result (of the scratch copy on a dry run).
+- Re-run is the per-file diff: add and change, never delete. An object, rules or process schema of the package that no file
+  of the folder defines is a line `note <Schema> is in <Pkg> and in no file of the folder; nothing deleted`.
+- `--push -e <env>`: `push.py <pkg> -e <env> --probe` (and `--skip-drift`, `--skip-sql-dates` when given) once per changed
+  package, in DependsOn order - with `paths.architecture` the objects land in their structure package and the replacing
+  copies in the package given, so the structure package is pushed first; no file changed: the package given. A failed push
+  stops the rest. `--dry-run --push` prints the commands.
+- `--project` gives the version stamp of new schemas (`environment.platformVersion`) and `paths.architecture`; `-e` also lets
+  a process file read lookup rows from the site, as `proc.py apply -e` does.
+
+### Verified
+
+Offline: `tests/fixtures/UsrProject` (two objects and a lookup in two files, rules on both objects, a process with a
+signal start, a nested filter, a gateway and a modify) on a fresh package: the dry run writes nothing, the apply writes six
+schemas, the re-run prints only `=` lines and writes nothing. The live run on the 8.3.2 test site is the story's next step.
+
+### Checks
+
+`python no-code/tools/project/tests/test_project_tools.py` (the `test_apply_*` functions).

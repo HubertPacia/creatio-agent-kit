@@ -1,0 +1,4 @@
+# target: Target,Comment
+# rule:   Caption,When,Actions,Comment
+UsrOrder,[PROJ-1] order rules
+Account required for big orders,UsrAmount > 1000,required UsrAccount

@@ -81,8 +81,10 @@ public sealed class ScriptValidator
             {
                 var timingError = registration.Keyword.ToLowerInvariant() switch
                 {
+                    "insert" when parsed.Observations is not null =>
+                        "'within <ms> over <n>' repeats the command and is not supported on 'insert'.",
                     "start" or "insert" or "update" or "open" or "click" =>
-                        budget < 0 ? "'within' requires a non-negative whole number of milliseconds, for example 'within 500ms'." : null,
+                        budget < 0 ? "'within' requires a non-negative whole number of milliseconds, for example 'within 500ms' or 'within 500ms over 20 warm 2 p95' (n >= 1, p 1-100)." : null,
                     _ => "'within <n>ms' is not supported on '" + registration.Keyword + "'."
                 };
 

@@ -6,7 +6,7 @@ Inspect and change business processes stored in a package (library: ../creatio_s
     python proc.py find      <workspace|package> "<text|regex>" [--limit N] [--offset N] [--captions]   the decoded text of every process: scripts, conditions, filters, values
     python proc.py new       <package> <Process> --caption "..." [--cultures en-US ru-RU]
     python proc.py new-version <package> <Process> [--activate]   the next version of the family, copied from its latest, into <package>
-    python proc.py apply     <package> <file> [--dry-run] [-e <env>] [--project <project.json>]
+    python proc.py apply     <package> <file> [--dry-run] [--no-resolve] [-e <env>] [--project <project.json>]
     python proc.py caption   <package> <Process> <target> en-US="..." [ru-RU="..."]   target: Process | Element | Element.Param | Parameter:Name
     python proc.py captions  <package> <Process> [--missing] [--from en-US]
     python proc.py fill-captions <package> <Process> [--from en-US]
@@ -67,7 +67,8 @@ def new_version(_, a):
 def apply(_, a):
     from creatio_schemas.process.apply import apply_file
     try:
-        lines = apply_file(resolve_package(a.target_package), Path(a.file), dry_run=a.dry_run, env=a.env, project=a.project)
+        lines = apply_file(resolve_package(a.target_package), Path(a.file), dry_run=a.dry_run, env=a.env, project=a.project,
+                          no_resolve=a.no_resolve)
     except (ValueError, KeyError, OSError, RuntimeError) as exc:
         print(f"stop: {exc.args[0]}", file=sys.stderr)
         return 1
@@ -247,6 +248,7 @@ def build() -> CommandLine:
     p.add_argument("target_package", metavar="package")
     p.add_argument("file")
     p.add_argument("--dry-run", action="store_true", help="show changes without writing to the package")
+    p.add_argument("--no-resolve", action="store_true", help="a column no object has is a note, not a stop (the object is not in the workspace and the site is unreachable)")
     p.add_argument("-e", dest="env", help="resolve entities, record columns or user tasks missing from the workspace")
     p.add_argument("--project", help="project.json: its environment.platformVersion is the version written")
     c("inspect", inspect, "elements, parameters, flows and problems, with decoded names")

@@ -224,8 +224,8 @@ class Workspace:
 
     # -- entities ------------------------------------------------------------ #
 
-    def columns(self, entity: str) -> dict[str, tuple[str, str | None]]:
-        """name -> (data value type name, reference schema name), over every copy of the entity."""
+    def columns(self, entity: str, inherited: bool = True) -> dict[str, tuple[str, str | None]]:
+        """name -> (data value type name, reference schema name), over every copy of the entity and, with `inherited`, its parent chain."""
         out = dict(BASE_COLUMNS)
         for s in self.find(entity, "EntitySchemaManager"):
             text = read_text(s["dir"] / "metadata.json")[0]
@@ -235,6 +235,15 @@ class Workspace:
                 cols = [load_json(v) for op, path, v in parse_diff(text) if op in "+=" and path == "MetaData.Schema.D2" and v.startswith("{")]
             for c in cols:
                 out[c["A2"]] = (DATA_VALUE_TYPES.get(c.get("S2", ""), c.get("S2")), self.ref_name(c.get("S4")))
+        own = next((s for s in self.find(entity, "EntitySchemaManager") if s["uid"] == s["base"]), None) if inherited else None
+        if own:
+            from .entity import EntitySchema  # local: the entity package imports this module
+            try:  # the parent chain's columns (a stock BaseLookup, a cached base, a parent of the workspace), as `objects.py inspect` lists them
+                parents = EntitySchema(own["dir"].parent.parent, own["name"]).columns()
+            except (OSError, ValueError, KeyError):
+                parents = []
+            for c in parents:
+                out.setdefault(c["A2"], (DATA_VALUE_TYPES.get(c.get("S2", ""), c.get("S2")), self.ref_name(c.get("S4"))))
         return out
 
     def ref_name(self, uid: str | None) -> str | None:

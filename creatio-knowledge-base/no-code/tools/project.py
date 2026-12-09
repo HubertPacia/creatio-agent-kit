@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Synchronize the test framework's environment configuration from project.json; bootstrap the unit-test project."""
+"""
+Synchronize the test framework's environment configuration from project.json; bootstrap the unit-test project; apply a project folder.
+
+    python project.py apply <package> <folder> [--dry-run] [--project <project.json>] [--push -e <env>]  objects, rules, processes: one report, one push
+"""
 
 import argparse
 import csv
@@ -348,8 +352,165 @@ def tests_init(project_file: Path, run=None) -> tuple[list[str], bool]:
     return lines, ok
 
 
+# -- apply a project folder (S65-T06) -------------------------------------------- #
+
+FOLDER = (("objects", "*.toon"), ("rules", "*.rules.toon"), ("processes", "*.process.toon"), ("pages", "*.page.toon"))
+SKIP_TOP = {".git", ".creatio-index", ".application"}  # never read by the three applies; .application holds the binaries
+SKIP_PACKAGE = {"Files", "Assemblies", ".git"}
+
+
+def _heads(path: Path) -> list[list[str]]:
+    """The blocks of a dev DSL file, or none when it does not parse (its own apply reports the error)."""
+    from creatio_schemas.toon import ToonError, read_file
+    try:
+        return read_file(path)
+    except (ToonError, OSError):
+        return []
+
+
+def _object_order(files: list[Path]) -> tuple[list[Path], list[str]]:
+    """objects/ files in name order, a file defining a lookup's object before the files whose columns use it; a cycle is a stop."""
+    defined = {f: {b[0][0].lower() for b in _heads(f) if b[0]} for f in files}
+    used = {f: {row[2].lower() for b in _heads(f) for row in b[1:] if len(row) > 2} for f in files}
+    needs = {f: {g for g in files if g != f and used[f] & defined[g]} for f in files}
+    order, left = [], sorted(files)
+    while left:
+        ready = next((f for f in left if needs[f] <= set(order)), None)
+        if ready is None:
+            return order, [f"stop: objects: {', '.join(f.name for f in left)} use each other's objects as lookups; put them in one file"]
+        order.append(ready)
+        left.remove(ready)
+    return order, []
+
+
+def _push_order(root: Path, names: set[str]) -> list[str]:
+    """The packages in dependency order (DependsOn inside the set first), name order otherwise."""
+    deps = {n: {d["Name"] for d in json.loads((root / n / "descriptor.json").read_text(encoding="utf-8-sig"))["Descriptor"].get("DependsOn") or []} & names
+            for n in names}
+    order, left = [], sorted(names)
+    while left:
+        ready = next((n for n in left if deps[n] <= set(order)), left[0])  # a cycle: name order (the layer gate reports it)
+        order.append(ready)
+        left.remove(ready)
+    return order
+
+
+def _not_in_folder(package: Path, defined: set[str]) -> list[str]:
+    """A note per object, rules or process schema of the package that no file of the folder defines: re-run never deletes."""
+    notes = []
+    for desc in sorted(package.glob("Schemas/*/descriptor.json")):
+        name = desc.parent.name
+        manager = json.loads(desc.read_text(encoding="utf-8-sig")).get("Descriptor", {}).get("ManagerName")
+        if name.lower() not in defined and (manager in ("EntitySchemaManager", "ProcessSchemaManager") or name.endswith("BusinessRule")):
+            notes.append(f"note {name} is in {package.name} and in no file of the folder; nothing deleted")
+    return notes
+
+
+def apply_folder(package: Path, folder: Path, *, dry_run: bool, env: str | None = None,
+                 project: Path | None = None) -> tuple[list[str], list[str], bool]:
+    """(report lines, changed packages in push order, ok). Every file applies in a scratch copy of the workspace, in the order
+    objects, rules, processes, pages, so the objects of objects/ are known to the files after them; files reach the workspace only
+    when no file stopped and not `dry_run`."""
+    from creatio_schemas.entity.apply import apply_file as apply_objects
+    from creatio_schemas.platform_version import stamp
+    from creatio_schemas.process.apply import apply_file as apply_process
+    from creatio_schemas.rules.apply import apply_file as apply_rules
+
+    package, folder = Path(package).resolve(), Path(folder).resolve()
+    if not (package / "descriptor.json").is_file():
+        return [f"stop: {package} is not a package (no descriptor.json)"], [], False
+    files = {kind: sorted((folder / kind).glob(pattern)) for kind, pattern in FOLDER}
+    if not any(files.values()):
+        return [f"stop: no dev DSL file in {folder} (" + ", ".join(f"{k}/{p}" for k, p in FOLDER) + ")"], [], False
+    files["objects"], stops = _object_order(files["objects"])
+    root = package.parent
+    top = root.parent if root.name.lower() == "packages" else root
+    lines: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        work_top = Path(tmp) / top.name
+
+        def ignore(where, names):
+            if Path(where) == top:
+                return [n for n in names if n in SKIP_TOP or (top != root and n not in (root.name, ".creatio-bases"))]
+            return [n for n in names if n in SKIP_PACKAGE] if Path(where).parent == root else []
+
+        shutil.copytree(top, work_top, ignore=ignore)
+        work = work_top / root.relative_to(top) / package.name
+        runs = {
+            "objects": lambda f: apply_objects(work, f, version=stamp(None, project), project=project),
+            "rules": lambda f: apply_rules(work, f, workspace=work_top, dry_run=False, env=env, project=project),
+            "processes": lambda f: apply_process(work, f, dry_run=False, env=env, project=project),
+            "pages": lambda f: ["stop: pages.py has no apply yet"],
+        }
+        defined: set[str] = set()
+        for kind, _ in FOLDER:
+            for f in files[kind]:
+                label = f"{kind}/{f.name}"
+                try:
+                    out = runs[kind](f)
+                except (ValueError, KeyError, LookupError, OSError, RuntimeError) as exc:
+                    out = [f"stop: {exc.args[0] if exc.args else exc}"]
+                out = "\n".join(out).splitlines()
+                lines.append(label)
+                lines += [f"  {line}" for line in out if not line.startswith(("stop:", "note: files stay written"))]  # scratch files
+                stops += [f"stop: {label}: {line.removeprefix('stop: ')}" for line in out if line.startswith("stop:")]
+                defined |= {b[0][0].lower() + ("businessrule" if kind == "rules" else "") for b in _heads(f) if b[0]}
+        lines += _not_in_folder(package, defined)
+        if stops:
+            return lines + stops + [f"stopped: {len(stops)} stop(s); nothing written"], [], False
+        changed = [p.relative_to(work_top) for p in sorted(work_top.rglob("*"))
+                   if p.is_file() and ".creatio-index" not in p.parts
+                   and (not (top / p.relative_to(work_top)).is_file() or (top / p.relative_to(work_top)).read_bytes() != p.read_bytes())]
+        inside = [c.relative_to(root.relative_to(top)).parts[0] for c in changed if c.parts[0] != ".creatio-bases"]
+        packages = _push_order(work_top / root.relative_to(top), set(inside))  # the DependsOn the apply wrote
+        where = ", ".join(f"{inside.count(p)} in {p}" for p in packages) or "none"
+        if dry_run:
+            lines.append(f"dry run: nothing written; files that would change: {where}")
+        else:
+            for c in changed:
+                (top / c).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(work_top / c, top / c)
+            lines.append(f"written: {where}")
+        lines += _brief(work if dry_run else package, project, (work.as_posix(), package.as_posix()) if dry_run else None)
+    return lines, packages, True
+
+
+def _brief(package: Path, project: Path | None, rename: tuple[str, str] | None) -> list[str]:
+    """`describe.py brief` of the result; a dry run's brief reads the scratch copy and names the real package."""
+    from creatio_schemas.describe.brief import brief
+    try:
+        text = brief(package, project)
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        return [f"brief: {exc}"]
+    return ["", *(text.replace(*rename) if rename else text).splitlines()]
+
+
+def apply_command(args) -> int:
+    """`project.py apply`: the folder's report, then one push per changed package (the package itself when none changed)."""
+    if args.push and not args.env:
+        print("apply: --push requires -e/--env", file=sys.stderr)
+        return 2
+    lines, packages, ok = apply_folder(args.package, args.folder, dry_run=args.dry_run, env=args.env, project=args.project)
+    print("\n".join(lines))
+    if not ok or not args.push:
+        return 0 if ok else 1
+    root = Path(args.package).resolve().parent
+    for name in packages or [Path(args.package).resolve().name]:
+        command = [sys.executable, str(Path(__file__).resolve().parent / "push" / "push.py"), str(root / name), "-e", args.env, "--probe"]
+        command += [flag for flag, on in (("--skip-drift", args.skip_drift), ("--skip-sql-dates", args.skip_sql_dates)) if on]
+        if args.dry_run:
+            print(subprocess.list2cmdline(command))
+            continue
+        sys.stdout.flush()
+        result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
+        print(f"push {name}: {result.stdout.rstrip().rpartition(chr(10))[2]}")
+        if result.returncode:
+            return result.returncode
+    return 0
+
+
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     command = sub.add_parser("sync", help="write the framework environment from project.json")
     command.add_argument("project", type=Path, nargs="?")
@@ -367,7 +528,18 @@ def main(argv=None) -> int:
     cmd.add_argument("--dry-run", action="store_true")
     cmd = sub.add_parser("tests-init", help="make the workspace run the package's unit tests; write the run command into project.json")
     cmd.add_argument("project", type=Path)
+    cmd = sub.add_parser("apply", help="apply a project folder (objects/, rules/, processes/, pages/) to a package: one report, one push")
+    cmd.add_argument("package", type=Path)
+    cmd.add_argument("folder", type=Path)
+    cmd.add_argument("--dry-run", action="store_true", help="print the report, write nothing (with --push: print the push commands)")
+    cmd.add_argument("--project", type=Path, help="project.json: the version stamp and paths.architecture")
+    cmd.add_argument("--push", action="store_true", help="push the changed packages after a successful apply, with --probe")
+    cmd.add_argument("-e", "--env", help="clio environment name (required with --push; lookups of a process file)")
+    cmd.add_argument("--skip-drift", action="store_true", help="skip the drift check as part of --push")
+    cmd.add_argument("--skip-sql-dates", action="store_true", help="skip date stamping as part of --push")
     args = parser.parse_args(argv)
+    if args.command == "apply":
+        return apply_command(args)
     if args.command == "tests-init":
         try:
             lines, ok = tests_init(args.project)

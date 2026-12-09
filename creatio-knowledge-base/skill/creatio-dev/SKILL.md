@@ -40,7 +40,7 @@ Solo case (the `lite` setup profile, no author): with only a `task.md` and a `pr
    wrong is a question to the author, not a silent move. A new object's `Rights` cell in the plan is part of the build: bind its `SysEntitySchemaOperationRight` data, or keep the `inherits` note. Use the toolkits, not hand-written metadata: `recipe("get", "tools/objects")`,
    `tools/pages`, `tools/rules`, `tools/process`, `tools/sqlscripts`, `tools/dcm`,
    `tools/usertask`. A new object, or a set of columns, is a dev DSL file applied
-   with `objects.py apply` (format: `tools/objects` README); a single later change is an `objects.py column` command.
+   with `objects.py apply` (format: `tools/objects` README); a single later change is an `objects.py column` command. A task's structure is a project folder (`objects/`, `rules/`, `processes/` of dev DSL files) applied as one unit: `project.py apply <pkg> <folder> --dry-run`, then `--push -e <env>` (one report, one push; `tools/project` README).
    Use `describe("schema")` / `describe("item")` before reading any file. When the project has `paths.architecture`, `describe.py arch-place <config> <kind> <name>` confirms the plan's `Package` cell. A new object with its
    lookup, seed rows and pages starts with `tools/scaffold` (`scaffold.py entity <pkg> <Object> --caption ...
    --column Name:Type[:flags] --lookup Column:Lookup:Row,Row --pages --dry-run`, read the diff, run it, then refine

@@ -5,8 +5,11 @@ An edge goes from the item to another schema: `to_kind to_name [to_uid] via ref 
 - `via` says the relation, one closed word per kind: object `parent`, `lookup`; process `signal`, `read-data`,
   `add-data`, `modify-data`, `delete-data`, `sub-process`, `user-task`, `param`; dcm `entity`, `step`; rules
   `target`, `column`; page `parent`, `data-source`, `module`; classic `parent`, `entity`, `detail`, `mixin`, `module`,
-  `lookup`, `rule`; data `binds`; sql `after`, `table`; csharp `listener`, `esq`, `query`, `string`; user-task `param`.
-  A process script task's code gives the csharp words, the element name first in `detail`.
+  `lookup`, `rule`; data `binds`; sql `after`, `table`; csharp `listener`, `esq`, `query`, `string`, `table`; user-task `param`.
+  A process script task's code gives the csharp words, the element name first in `detail`; a page's handlers give `string`.
+- `uncovered` (kind `unknown`, name the area, e.g. `dynamic strings in C#`) is not an edge to a schema: the item names an
+  object by a computed string (`GetInstanceByName(prefix + x)`, an ESQ or `sdk.Model.create` of a variable), so its
+  dependencies are not all known; `impact` says so (S64-T05).
 - `ref` says how sure the edge is: `uid` (the metadata stores the UId), `name` (a name resolved in a context that
   names the object: the page's data source, the listener's SchemaName), `text` (a word in code or SQL - a suspicion,
   reserved for the text extractors).
@@ -184,6 +187,10 @@ CODE_ROOTS = [  # (regex over the masked code, via): the literal names the objec
 _QUERY_COLUMNS = [re.compile(r"\.\s*Column\s*\(\s*(?:\"[^\"]*\"\s*,\s*)?" + _LIT + r"\s*\)"), re.compile(r"\.\s*Set\s*\(\s*" + _LIT)]
 _ENTITY_COLUMN = re.compile(r"\b(?:GetTyped(?:Old)?ColumnValue\s*<[^<>()]*>|GetColumnValue|SetColumnValue|IsColumnValueLoaded)\s*\(\s*" + _LIT)
 _OTHER_MANAGER = re.compile(r"(?:Process|ClientUnit|SourceCode|ProcessUserTask)\w*$")
+# calls that take an object's name; an argument other than one literal is a name the code computes (S64-T05)
+_NAMED_CALLS = re.compile(r"(?P<recv>[\w.]*)\s*\.\s*GetInstanceByName\s*\(|\bnew\s+(?P<esq>EntitySchemaQuery)\s*\(|\bModel\s*\.\s*create\s*\(")
+# shortcut: a literal that starts as a SQL statement; the tail of a concatenated one ("... " + "FROM X") is not read - a constant folder would read it
+_SQL_START = re.compile(r"\s*(?:select\b.*?\bfrom|update\s+\S+\s+set|insert\s+into|delete\s+from|merge\s+into|with\s+\w+\s+as)\b", re.I | re.S)
 
 
 def _block_end(masked: str, pos: int) -> int:
@@ -195,10 +202,38 @@ def _block_end(masked: str, pos: int) -> int:
     return len(masked)
 
 
-def _code(text: str, r: Resolver, listeners: list[tuple[str, str | None, int, int]] = ()) -> list[Edge]:
+def _arg_end(masked: str, pos: int) -> int:
+    """The offset of the `)` that closes the call whose arguments start at `pos`."""
+    depth = 0
+    for i in range(pos, len(masked)):
+        depth += {"(": 1, ")": -1}.get(masked[i], 0)
+        if depth < 0 or masked[i] == ";":
+            return i
+    return len(masked)
+
+
+def _dynamic(text: str, masked: str, lang: str) -> list[Edge]:
+    """The `uncovered` edge of code that passes a computed name where an object's name goes; its arguments in `detail`."""
+    args = []
+    for m in _NAMED_CALLS.finditer(masked):
+        if m.group("recv") and _OTHER_MANAGER.search(m.group("recv")):
+            continue
+        a, b = m.end(), _arg_end(masked, m.end())
+        if m.group("esq"):  # `new EntitySchemaQuery(manager, name)`; one argument is an EntitySchema, not a name
+            comma = masked.find(",", a, b)
+            if comma < 0:
+                continue
+            a = comma + 1
+        if not re.fullmatch(r'\s*"[^"]*"\s*', masked[a:b]):
+            args.append(" ".join(text[a:b].split()))
+    return [Edge("unknown", f"dynamic strings in {lang}", None, "uncovered", "text", list(dict.fromkeys(args)))] if args else []
+
+
+def _code(text: str, r: Resolver, listeners: list[tuple[str, str | None, int, int]] = (), lang: str = "C#") -> list[Edge]:
     """Edges of C# code: objects an ESQ / GetInstanceByName / Select-Update-Insert-Delete names (ref name) with the columns
-    the query names, the columns a listener reads or sets on its own object (`listeners`: name, uid, span), and a bare
-    string that is a workspace object's name (ref text)."""
+    the query names, the columns a listener reads or sets on its own object (`listeners`: name, uid, span), the tables of
+    a string that is SQL and a bare string that is a workspace object's name (ref text), and the `uncovered` edge of a
+    computed name."""
     from ..text import mask
     masked = mask(text)
     lit = lambda m: text[m.start("lit"):m.end("lit")]  # noqa: E731
@@ -233,20 +268,26 @@ def _code(text: str, r: Resolver, listeners: list[tuple[str, str | None, int, in
         edges.append(Edge("object", name, uid, "listener", "name", _cols(r, name, [lit(h) for h in hits])))
     reached = {e.to_name.lower() for e in edges}
     for m in re.finditer(_LIT, masked):
-        hit = None if m.start("lit") in used else r.object_named(lit(m), stock=False)
+        if m.start("lit") in used:
+            continue
+        sql = lit(m).removeprefix('"').replace('\\"', '"').replace('""', '"')  # a verbatim literal's span starts at its quote
+        if _SQL_START.match(sql):  # `new CustomQuery(uc, "UPDATE \"UsrOrder\" ...")`, a verbatim `""UsrOrder""`
+            edges += _sql_tables(sql, r)
+            continue
+        hit = r.object_named(lit(m), stock=False)
         if hit and hit[0].lower() not in reached:
             reached.add(hit[0].lower())
             edges.append(Edge("object", hit[0], hit[1], "string", "text"))
-    return edges
+    return edges + _dynamic(text, masked, lang)
 
 
 _SQL_NOISE = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.S)
-_SQL_TABLE = re.compile(r"\b(?:from|join|update|into|alter\s+table(?:\s+if\s+exists)?)\s+(?:only\s+)?(?:(?:\"\w+\"|\[\w+\]|\w+)\s*\.\s*)?"
+_SQL_TABLE = re.compile(r"\b(?:from|join|update|into|using|alter\s+table(?:\s+if\s+exists)?)\s+(?:only\s+)?(?:(?:\"\w+\"|\[\w+\]|\w+)\s*\.\s*)?"
                         r"(?:\"(\w+)\"|\[(\w+)\]|(\w+))", re.I)
 
 
 def _sql_tables(body: str, r: Resolver) -> list[Edge]:
-    """Tables after from / join / update / insert into / delete from / alter table that are objects (a CTE or a temp table is not)."""
+    """Tables after from / join / update / insert into / delete from / using / alter table that are objects (a CTE or a temp table is not)."""
     edges = []
     for m in _SQL_TABLE.finditer(_SQL_NOISE.sub(" ", body)):
         word = m.group(1) or m.group(2) or m.group(3)
@@ -389,7 +430,8 @@ def _page(item, r: Resolver) -> list[Edge]:
         if isinstance(dep, str) and dep != item.name and r.ws.find(dep, "ClientUnitSchemaManager"):
             name, uid = r.schema(dep, "ClientUnitSchemaManager")
             edges.append(Edge("page", name, uid, "module", "name"))
-    return edges
+    reached = {e.to_name.lower() for e in edges}  # the handlers' code: `sdk.Model.create("UsrX")`, or of a computed name
+    return edges + [e for e in _code(item.raw_sections().get("SCHEMA_HANDLERS") or "", r, lang="JavaScript") if e.to_name.lower() not in reached]
 
 
 def _classic(item, r: Resolver) -> list[Edge]:
@@ -578,6 +620,11 @@ def impact(path: Path | str, schemas: list[str], tasks: Path | str | None = None
             out.append(head + (f"  [{'; '.join(notes)}]" if notes else ""))
             out.append(f"  dependents ({len(lines)}):" if lines else "  dependents: none typed in the workspace")
             out += ["    " + l for l in cut(lines, limit)]
+    uncovered: dict[str, list[str]] = {}  # an item that computes an object's name may depend on these schemas unseen
+    for _, area, node in ws.rows("select package, to_name, node from edges where {pkgs} and via = 'uncovered' order by node"):
+        uncovered.setdefault(area, []).append(node)
+    out += [f"not covered: {area} in {', '.join(nodes[:5])}{f' +{len(nodes) - 5} more' if len(nodes) > 5 else ''} - their dependencies are not all known"
+            for area, nodes in sorted(uncovered.items())]
     out.append("")
     out.append(f"affects: {', '.join(all_dependents) if all_dependents else '(none)'}")
     out.append(f"{len(all_dependents)} dependents of {len(schemas)} schema(s); {conflicts} conflict(s) with other active tasks"

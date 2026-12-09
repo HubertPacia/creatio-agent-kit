@@ -158,7 +158,8 @@ tool is `push_package`.
 
 [tools/project.py](tools/project.py) - `project.py sync <project.json>` writes the test framework's
 environment configuration from the loop's `project.json` (`skill/creatio-loop`), so one file names
-the environment for both repositories.
+the environment for both repositories. `project.py apply <package> <folder>` applies a project folder of dev DSL files
+(`objects/`, `rules/`, `processes/`) as one unit: one dry-run report, every unknown column, one push ([README](tools/project/README.md)).
 
 ## The schema library
 

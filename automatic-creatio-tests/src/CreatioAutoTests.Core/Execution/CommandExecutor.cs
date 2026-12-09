@@ -197,11 +197,20 @@ public sealed class CommandExecutor
                 callStarted = Stopwatch.GetTimestamp();
             }
 
-            await command.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
-
-            if (callStarted is long started)
+            var verdict = string.Empty;
+            if (step.Command.Observations is int observations)
             {
-                callDuration = Stopwatch.GetElapsedTime(started);
+                (callDuration, verdict) = await ObserveAsync(step, context, command, observations, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await command.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+                if (callStarted is long started)
+                {
+                    callDuration = Stopwatch.GetElapsedTime(started);
+                }
+
+                verdict = budget.HasValue ? "single observation" : string.Empty;
             }
 
             TrackTab(step, session);
@@ -212,11 +221,12 @@ public sealed class CommandExecutor
 
             if (budget is int milliseconds && callDuration > TimeSpan.FromMilliseconds(milliseconds))
             {
-                throw new CommandFailedException("Exceeded the performance budget of " + milliseconds + " ms.");
+                throw new CommandFailedException("Exceeded the performance budget of " + milliseconds + " ms" +
+                                                 (verdict.Length > 0 ? " (" + verdict + ")" : string.Empty) + ".");
             }
 
             stopwatch.Stop();
-            return Outcome(true, null);
+            return Outcome(true, verdict.Length > 0 ? verdict : null);
         }
         catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
         {
@@ -239,6 +249,50 @@ public sealed class CommandExecutor
             _logger.LogError(ex, "line {Line} threw.", step.Command.LineNumber);
             return outcome;
         }
+    }
+
+    /// <summary>
+    /// Runs the command <c>warm</c> + <c>over</c> times (the warm-ups are not measured) and returns the chosen percentile and a one-line
+    /// distribution for the report; any failed run fails the line. The command is repeated as is: its side effects repeat with it.
+    /// </summary>
+    private static async Task<(TimeSpan Percentile, string Summary)> ObserveAsync(
+        ExecutionStep step, CommandContext context, ICommand command, int observations, CancellationToken cancellationToken)
+    {
+        var command0 = step.Command;
+        var times = new List<double>();
+        var errors = 0;
+        string? firstError = null;
+        for (var run = 0; run < command0.Warmups + observations; run++)
+        {
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                await command.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            }
+            catch (CommandFailedException ex)
+            {
+                errors++;
+                firstError ??= ex.Message;
+                continue;
+            }
+
+            if (run >= command0.Warmups)
+            {
+                times.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+        }
+
+        times.Sort();
+        var rank = times.Count == 0 ? 0 : Math.Max(1, (int)Math.Ceiling(command0.Percentile / 100.0 * times.Count));
+        var chosen = times.Count == 0 ? 0 : times[rank - 1];
+        var summary = FormattableString.Invariant(
+            $"over {observations} warm {command0.Warmups} concurrency 1 p{command0.Percentile}: min {(times.Count == 0 ? 0 : times[0]):0.#} median {(times.Count == 0 ? 0 : times[times.Count / 2]):0.#} p{command0.Percentile} {chosen:0.#} max {(times.Count == 0 ? 0 : times[^1]):0.#} ms, errors {errors}, budget {command0.BudgetMilliseconds} ms");
+        if (errors > 0)
+        {
+            throw new CommandFailedException(errors + " run(s) failed (" + summary + "); first: " + firstError);
+        }
+
+        return (TimeSpan.FromMilliseconds(chosen), summary);
     }
 
     // How long a toggle panel gets to show the element before its tab is clicked once more.

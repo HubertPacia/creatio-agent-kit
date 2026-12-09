@@ -1,0 +1,19 @@
+# process:   Code,Caption,Comment,Flags
+# element:   Code,Kind,Caption,Next (parameters indented below)
+UsrOrderApproval_Process,Order approval,[PROJ-1] approval of big orders
+Start,signal,Order added,ReadOrder
+  entity,UsrOrder
+  on,added
+ReadOrder,read,Read the order,Decide
+  entity,UsrOrder
+  filter
+    Id,=,{Element:Start.Parameter:RecordId}
+    UsrAmount,>,1000
+Decide,if,Big order?,Approve?{Element:ReadOrder.Parameter:ResultEntity.EntityColumn:UsrAmount} > 10000 | Done
+Approve,modify,Approve the order,Done
+  entity,UsrOrder
+  filter
+    Id,=,{Element:Start.Parameter:RecordId}
+  values
+    UsrStatus,5d2a1c3e-0000-4000-8000-000000000002
+Done,end

@@ -50,15 +50,16 @@ with its file; one that does not exist is listed as missing.
 | `--doctor` | one JSON object with the readiness of the machine (venvs, registered servers, skills identical to the repository's, clio, the site, the fingerprint) and a fix per failed check | `agent_setup.py` (`doctor`) |
 | Credentials in one place | a project.json is kept outside the repository; the README lists what stays out | README "What is not in the repository" |
 | The self-scan of tool descriptions | `--scan` lists the smells of an injected description (an instruction to the model, a URL, a credential-shaped string, a real name); a test asserts zero over both tool lists | `dev/measure/tool_defs.py`, `dev/measure/test_tool_defs_scan.py` |
+| The secrets hook | flags a private key, a well-known token, a basic-auth URL and a real-looking `password` / `secret` / `token` value in JSON, YAML, `.env`, PowerShell, Python and C#; prints `path:line: kind`, never the value. It runs in `precommit_check` (staged content), in `pipeline.py check` (the packages folder) and as the end step of the executors' `run.sh`; gitignored local files are not scanned | `.helpers/hooks/no_secrets.py`, `.helpers/hooks/test_no_secrets.py`, `creatio_schemas/describe/review.py` (`secrets_hook`), `ci-cd/pipeline.py` (`secrets`), `dev/agents/*/run.sh` |
+| Pinned dependency hashes | the two virtual environments install with `pip --require-hashes` from locks made by `pip-compile --generate-hashes`; `--doctor` reports `dependencies: locked`, or the packages that drifted; `update.ps1` reinstalls from the locks after a pull | `creatio-knowledge-base/mcp-server/requirements.lock`, `creatio-knowledge-base/no-code/tools/uitests/requirements.lock` (the tests server), `agent_setup.py` (`venv_python`, `lock_drift`, `--deps`), `bootstrap.ps1`, `update.ps1` |
 
 ## Controls that do not exist
 
 - Signed releases or signed tags: nothing proves that a clone is what the maintainer published. Decided after S56 question 1.
-- A scanner in CI: no dependency audit, no secret scan, no static analysis of the kit runs on a commit. The self-scan above
-  is run by hand and by its test, not by a pipeline.
+- A dependency audit and static analysis in CI: no advisory scan of the locked packages and no static analysis of the kit runs
+  on a commit. The self-scan above is run by hand and by its test, not by a pipeline.
 - A sandbox for agent-written code: the C# the agent writes, the SQL scripts and the `.act` cases run with the rights of the
   site user the project names. `kind` and `mayBreak` limit which site, not what the code does there.
-- Pinned dependency hashes: the virtual environments install by version range.
 - Isolation of the credential from the agent: the agent runs the tools that read the project.json and can ask a tool to
   print what it reads.
 - Identities for the roles of the loop.

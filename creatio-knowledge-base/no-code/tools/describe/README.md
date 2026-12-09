@@ -66,6 +66,7 @@ python describe.py find-text <workspace|package> <regex> [--kind page|object|...
 | `lookups` | every lookup object (parent chain reaches BaseLookup) with bindings and users |
 | `deps` | typed dependencies of a schema over the workspace: what it builds on and who builds on it |
 | `impact` | the dependents of the schemas a task changes, and the other active tasks that change or affect them; exit 1 on a conflict |
+| `graph-score` | the typed graph against a reference corpus: precision, recall, latency and answer size per edge class |
 | `layers` | the copies of a schema on an environment, applied first to last; exit 1 when the Custom layer has one |
 | `columns-check` | the column references of a package (Freedom attributes, process filters and values, C# AddColumn paths) that the site lacks; read-only, exit 1 on a hit |
 | `body` | the text of one copy of a schema as the site holds it (.js / .cs, or MetaData for an object or process); several copies and no --package: one line per copy, exit 1 |
@@ -249,7 +250,7 @@ The date is the pass's: a pass replaces its env's rows; without `-e` nothing is 
   `add-data`, `modify-data`, `delete-data`, `sub-process`, `user-task`, `param`; dcm `entity`,
   `step`; rules `target`, `column`; page `parent`, `data-source`, `module`; classic `parent`,
   `entity`, `detail`, `mixin`, `module`, `lookup`, `rule`; data `binds`; sql `after`, `table`;
-  csharp/source `listener`, `esq`, `query`, `string`.
+  csharp/source `listener`, `esq`, `query`, `string`, `table`; `uncovered` (below, S64-T05).
 - The words of code: `esq` - `new EntitySchemaQuery(esm, "X")` or `GetInstanceByName("X")`, with
   the columns `esq.AddColumn("Y")` names until the block ends; `query` - `Select ... From("X")`,
   `Into("X")`, `new Update(uc, "X")`, a join, with the `Column` / `Set` columns when the statement
@@ -302,6 +303,30 @@ dependents, and - with the loop's tasks folder - the other active task folders (
 exit 1) or depend on it (`affects`: a heads-up). `--md` prints the `## Impact` table the author
 pastes into `plan.md` and the `affects:` line that fills `schemas.json`; the tester reads the
 table to pick what to regression-test. What the task changes is never listed as what it affects.
+
+## What the graph cannot see, and how well it sees the rest (S64-T05)
+
+Code that computes an object's name (`GetInstanceByName("Usr" + x)`, `new EntitySchemaQuery(esm, name)`, a page
+handler's `sdk.Model.create(name)`) gets the edge `unknown dynamic strings in C#` (or `in JavaScript`), via
+`uncovered`, its arguments in `detail`: not a schema, a statement that the item's dependencies are not all known.
+`impact` ends with `not covered: <area> in <items> - their dependencies are not all known` whenever the workspace
+holds such an item, so "no dependents" is never said with more confidence than the index has. A C# string that
+starts as a SQL statement (`"UPDATE \"UsrOrder\" SET ..."`, a verbatim `@"delete from ""UsrX"" ..."`) gives its
+tables as `table` edges (ref `text`), as a SQL script does; `using` counts as a table keyword. A Freedom page's
+handlers give `string` edges for literal object names no other edge reaches.
+
+The index follows the disk incrementally; an item whose text names a schema that was added, removed or (an object)
+changed - in its own package or another one - is read again, so the incremental store equals a full rebuild
+(`test_incremental_index_equals_a_full_rebuild`: ten seeded random change sequences, row by row).
+
+`describe.py graph-score <workspace> <truth.csv>` measures the graph against a reference corpus: rows `source,
+target,class,layer,expected,critical` (expected `found`, `found as candidate`, `unknown`). Per class: planted, found
+(a `uid`/`name` edge), candidate (only a `text` edge), unknown (no edge, the source is `uncovered`), miss (silent),
+precision (edges from the class's sources into the workspace's own schemas that a truth row names), recall, the
+time and length of `impact` on the class's targets; the cold (full rebuild) and warm (up-to-date check) index time.
+`transitive` and `cyclic` rows count a path of edges. A critical row not found is a `stop:` line when its source is
+uncovered, a `MISS:` line and exit 1 when nothing says it. The synthetic corpus and its scoreboard:
+`dev/benchmark/graph-corpus/` of the kit (`build.py` writes it from the kit's own generators).
 
 ## Schema diff
 

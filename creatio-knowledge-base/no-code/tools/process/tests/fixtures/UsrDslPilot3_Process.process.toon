@@ -1,0 +1,43 @@
+# S65-T02: the pilot's shape B (parameters indented under the element row); the flat twin is in the test
+# process:   Code,Caption,Comment,Flags
+# element:   Code,Kind,Caption,Next (parameters indented below)
+UsrDslPilot3_Process,Contract approval,[S65-T01] contract approval pilot
+Start,signal,Contract created,ReadContract
+  entity,UsrDslPilotContract
+  on,added
+  filter
+    UsrAmount,>,1000
+    UsrState,=,Draft
+ReadContract,read,Read the contract,Decide
+  entity,UsrDslPilotContract
+  filter
+    Id,=,{Element:Start.Parameter:RecordId}
+    UsrAmount,>,1000
+    UsrState,=,Draft
+Decide,if,Amount above 10 000?,Approve?{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAmount} > 10000 | AutoApprove
+Approve,task,Approve the contract,ReadItems
+  task,performTask
+  map
+    OwnerId,{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrOwner}
+    Recommendation,Big contract: check the account
+    Account,{Element:ReadContract.Parameter:ResultEntity.EntityColumn:UsrAccount}
+AutoApprove,modify,Approve automatically,ReadItems
+  entity,UsrDslPilotContract
+  filter
+    Id,=,{Element:Start.Parameter:RecordId}
+  values
+    UsrState,5d2a1c3e-0000-4000-8000-000000000002
+ReadItems,read,Read the line items,Recalc
+  entity,UsrDslPilotItem
+  filter
+    UsrContract,=,{Element:Start.Parameter:RecordId}
+  collection,
+Recalc,foreach,Recalculate each item,Done
+  collection,{Element:ReadItems.Parameter:ResultCompositeObjectList}
+  calls,UsrDslPilotItem_Process
+  map
+    ItemId,{Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:Id}
+    Name,{Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrName}
+    Qty,{Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrQty}
+    Price,{Element:ReadItems.Parameter:ResultCompositeObjectList.Parameter:UsrPrice}
+Done,end

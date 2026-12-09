@@ -23,6 +23,15 @@ public sealed record ParsedCommand(
     /// <summary>Trailing performance budget in milliseconds, or -1 for an invalid budget.</summary>
     public int? BudgetMilliseconds { get; init; }
 
+    /// <summary>Observations of <c>within &lt;ms&gt; over &lt;n&gt;</c>; null for the single-observation form.</summary>
+    public int? Observations { get; init; }
+
+    /// <summary>Warm-up runs before the observations (<c>warm &lt;k&gt;</c>), not measured.</summary>
+    public int Warmups { get; init; }
+
+    /// <summary>The percentile (1-100) of the observations compared with the budget; 95 unless <c>p&lt;q&gt;</c> is given.</summary>
+    public int Percentile { get; init; } = 95;
+
     /// <summary>Number of command arguments after its keyword.</summary>
     public int ArgumentCount => Arguments.Count;
 

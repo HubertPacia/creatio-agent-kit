@@ -36,7 +36,7 @@ read both once, so that your briefs name what each role already knows.
    [creatio-standards](../creatio-standards/SKILL.md) once: a task that names a process, a lookup, a column or an
    integration gets the standard's naming (the process suffix, the `Lookup` suffix, columns in level 1, defaults in
    level 4) written into the plan, not left to the dev. Write `plan.md` with its `## Preconditions` as commands (run
-   them), the approach, the artifacts table with a `Package` cell and a `Rights` cell for every new object (`inherits <Parent>` or `operations: <role>: read, add, edit, delete`; one `rights` AC row per new object: a user without the role cannot insert, a user with it can read) and a `How` column (the kit tool or toolkit command that builds each,
+   them), the approach, the artifacts table with a `Package` cell and a `Rights` cell for every new object (`inherits <Parent>` or `operations: <role>: read, add, edit, delete`; one `rights` AC row per new object: a user without the role cannot insert, a user with it can read) and a `How` column (the kit tool or toolkit command that builds each; a task's objects, rules and processes are one project folder of dev DSL files built by `project.py apply`, `tools/project` README,
    or `by hand: <reason>` - the reason is decided here, where it still exists, and becomes a `report_gap` line when
    the dev reaches the step), the acceptance criteria table with tiers (`AC-nn`, the action, the expected result, the
    tier: unit, integration, probe, backend, process, rights, ui - the folder of the tester's test follows from it: unit, integration (backend and process too) and e2e (ui) under `<workspace>/tests/<Pkg>/`; every behaviour the task names has a criterion, every

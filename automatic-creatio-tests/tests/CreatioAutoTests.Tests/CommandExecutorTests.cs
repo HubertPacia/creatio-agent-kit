@@ -81,6 +81,38 @@ public sealed class CommandExecutorTests
         Assert.That(text, Does.Match(@"line 1: test \(took [\d.]+ ms\)"));
     }
 
+    [TestCase(1, false)]
+    [TestCase(3, true)]
+    public async Task An_over_budget_compares_the_percentile_and_reports_the_distribution(int outliers, bool fails)
+    {
+        OutlierTestCommand.Calls = 0;
+        OutlierTestCommand.SlowFrom = 23 - outliers; // the last <outliers> of 20 measured runs after 2 warm-ups are slow
+        var step = Step(typeof(OutlierTestCommand), 1);
+        step = step with { Command = step.Command with { BudgetMilliseconds = 40, Observations = 20, Warmups = 2, Percentile = 95 } };
+        var plan = ExecutionPlan.Valid("case", "case.act", new[] { step });
+
+        var result = await CreateExecutor().ExecuteAsync(plan, new FakeExecutionSession());
+        Assert.That(OutlierTestCommand.Calls, Is.EqualTo(22));
+        Assert.That(result.Success, Is.EqualTo(!fails));
+        var text = TextReportWriter.Render(new RunResult { Cases = new[] { result } });
+        Assert.That(text, Does.Contain("over 20 warm 2 concurrency 1 p95: min").And.Contain("errors 0, budget 40 ms"));
+    }
+
+    [Test]
+    public async Task A_single_budget_is_labelled_single_and_a_failed_run_fails_an_over_line()
+    {
+        var single = Step(typeof(SucceedingTestCommand), 1);
+        single = single with { Command = single.Command with { BudgetMilliseconds = 10000 } };
+        var ok = await CreateExecutor().ExecuteAsync(ExecutionPlan.Valid("case", "case.act", new[] { single }), new FakeExecutionSession());
+        Assert.That(ok.Outcomes.Single().Message, Is.EqualTo("single observation"));
+
+        var over = Step(typeof(FailedTestCommand), 1);
+        over = over with { Command = over.Command with { BudgetMilliseconds = 10000, Observations = 3 } };
+        var failed = await CreateExecutor().ExecuteAsync(ExecutionPlan.Valid("case", "case.act", new[] { over }), new FakeExecutionSession());
+        Assert.That(failed.Success, Is.False);
+        Assert.That(failed.FailureSummary, Does.Contain("3 run(s) failed").And.Contain("expected command failure"));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task Timings_include_unbudgeted_successes_and_failures_when_enabled(bool timings)
@@ -151,6 +183,16 @@ public sealed class CommandExecutorTests
     {
         public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
             Task.Delay(40, cancellationToken);
+    }
+
+    /// <summary>Fast, except from call number <c>SlowFrom</c> on: the slow runs are the outliers.</summary>
+    public sealed class OutlierTestCommand : ICommand
+    {
+        public static int Calls;
+        public static int SlowFrom;
+
+        public Task ExecuteAsync(CommandContext context, CancellationToken cancellationToken = default) =>
+            Task.Delay(Interlocked.Increment(ref Calls) >= SlowFrom ? 120 : 1, cancellationToken);
     }
 
     private static async Task<TestCaseResult> Execute(bool continueOnFailure, params Type[] commandTypes)

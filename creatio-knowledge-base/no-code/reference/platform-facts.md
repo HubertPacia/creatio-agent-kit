@@ -42,7 +42,7 @@ Keep `\r\n` escapes in the files; read with `strict=False`. 8.3, run. used by: `
 (S25).
 
 **P-A7 Who a process runs as.** Signal-started: `SysProcessLog.OwnerId` is the user who saved the record and the
-records it creates have that `CreatedById`. From a Quartz job: the job user. Quartz tables are lower-case on
+records it creates have that `CreatedById`. From a Quartz job (a process started by a timer): the job user, so a timer-started process runs as the job user. Quartz tables are lower-case on
 PostgreSQL (`qrtz_job_details`), `job_data` is binary with `UserName` and `IsSystemUser`. 8.3, sql. used by:
 `process_timers` (S33-T06).
 
